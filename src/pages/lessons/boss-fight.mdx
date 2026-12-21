@@ -1,0 +1,684 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Boss fights"
+world: a
+module: a6
+meta: about 2 hours · after lessons 3-3 and 4-4 · 5 scripts · 5-question quiz · 3 exercises
+lede: "You'll build a two-phase boss: a ground slam with a warning ring, a fan of projectiles, and in the second phase a charge across the arena. It's armoured everywhere except a glowing weak point, roars and changes its music and camera at half health, and has its own health bar. Every attack is telegraphed and followed by a moment of recovery, because a boss is fun when the player can learn it."
+video: m1bERQKLt78
+videoNote: "Prime Knight builds a boss whose attacks are driven by a state machine. This lesson drives attacks with coroutines and adds phases, telegraphs and weak points."
+buildsOn:
+  - state-machines
+  - projectiles
+next:
+  href: lessons/main-menu/
+  label: "Next: World 5, a main menu"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Readable, learnable, fair
+
+<Fig name="a6-boss" wide caption="The boss has a handful of attacks, each with a long warning, a quick strike and a recovery. Phase 2 starts at half health and adds an attack. Damage goes through colliders that multiply it: tiny through armour, triple on the weak point." />
+
+A normal enemy is about numbers: many of them, a bit of challenge each. A boss is the opposite: one opponent the player has to *study*. That changes the design:
+
+- **Telegraphs.** Every attack announces itself: a ring on the ground, a glow, a roar, a wind-up animation. The player dies the first time, understands why, and dodges the second time.
+- **Recovery windows.** After each attack the boss pauses. That's when the player gets to hurt it, so the rhythm is *dodge, then punish*.
+- **Phases.** At a health threshold the fight changes: a new attack, faster pacing, new music. It turns one long fight into two shorter, more memorable ones.
+- **A place to aim.** A weak point rewards accuracy and gives the player something to do besides holding the trigger.
+
+## <span class="sec-tag">Step 1</span>Armour and weak points
+
+The boss's `Health` lives on its root, with no collider of its own. Each collider on the boss forwards damage to it, multiplied.
+
+<Script file="DamageZone.cs" on="each collider of the boss">
+```csharp
+using System;
+using UnityEngine;
+
+[RequireComponent(typeof(Collider))]
+public class DamageZone : MonoBehaviour, IDamageable
+{
+    [Tooltip("3 for a weak point, 0.25 for armour.")]
+    [SerializeField] float multiplier = 1f;
+    [SerializeField] Health health;
+
+    public event Action<DamageInfo> Hit;          // for flashes, sounds, hit markers
+    public bool Blocked { get; set; }             // the boss sets this while invulnerable
+
+    void Awake()
+    {
+        if (health == null) health = GetComponentInParent<Health>();
+    }
+
+    public void TakeDamage(DamageInfo info)
+    {
+        if (Blocked) return;
+        Hit?.Invoke(info);
+        health.TakeDamage(new DamageInfo(info.Amount * multiplier, info.Point, info.Direction, info.Source));
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 2</span>Telegraphs
+
+<Script file="Telegraph.cs" on="a flat cylinder (the warning ring) or a long thin cube (the charge lane)">
+```csharp
+using UnityEngine;
+
+public class Telegraph : MonoBehaviour
+{
+    [SerializeField] Renderer shape;
+    [SerializeField] Color warnColour = new Color(1f, 0.6f, 0.1f, 0.35f);
+    [SerializeField] Color strikeColour = new Color(1f, 0.15f, 0.1f, 0.7f);
+
+    static readonly int ColourId = Shader.PropertyToID("_BaseColor");
+    MaterialPropertyBlock block;
+    Vector3 fullScale;
+    float start, duration;
+    bool showing;
+
+    void Awake()
+    {
+        block = new MaterialPropertyBlock();
+        gameObject.SetActive(false);
+    }
+
+    // Grows from nothing to full size over `seconds`, then flashes the strike colour.
+    public void Show(Vector3 position, Quaternion rotation, Vector3 size, float seconds)
+    {
+        transform.SetPositionAndRotation(position, rotation);
+        fullScale = size;
+        start = Time.time;
+        duration = seconds;
+        showing = true;
+        gameObject.SetActive(true);
+    }
+
+    public void Hide()
+    {
+        showing = false;
+        gameObject.SetActive(false);
+    }
+
+    void Update()
+    {
+        if (!showing) return;
+        float t = Mathf.Clamp01((Time.time - start) / duration);
+
+        // Width grows to full; length (Z) is full at once, so a lane shows where it goes straight away.
+        transform.localScale = new Vector3(fullScale.x * t, fullScale.y, fullScale.z * Mathf.Max(t, 0.999f));
+        block.SetColor(ColourId, t < 1f ? warnColour : strikeColour);
+        shape.SetPropertyBlock(block);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 3</span>The boss
+
+<Script file="Boss.cs" on="the boss root">
+```csharp
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.AI;
+
+[RequireComponent(typeof(NavMeshAgent), typeof(Health))]
+public class Boss : MonoBehaviour
+{
+    public enum Attack { Slam, Volley, Charge }
+
+    [SerializeField] string displayName = "The Warden";
+    [SerializeField] Animator animator;
+    [SerializeField] AudioSource voice;
+    [SerializeField] AudioClip roarClip;
+
+    [Header("Pacing")]
+    [SerializeField] float pauseBetweenAttacks = 2f;
+    [SerializeField] float phaseTwoPause = 1.2f;
+    [SerializeField, Range(0f, 1f)] float phaseTwoAt = 0.5f;
+    [SerializeField] float roarSeconds = 2f;
+    [SerializeField] float walkSpeed = 3f;
+
+    [Header("Slam")]
+    [SerializeField] Telegraph ring;
+    [SerializeField] float slamRadius = 6f;
+    [SerializeField] float slamWindUp = 1.2f;
+    [SerializeField] float slamDamage = 35f;
+    [SerializeField] float slamRecover = 1.5f;
+
+    [Header("Volley")]
+    [SerializeField] Projectile projectilePrefab;
+    [SerializeField] Transform launchPoint;
+    [SerializeField] int projectilesPerVolley = 7;
+    [SerializeField] float volleyArc = 60f;
+    [SerializeField] float volleyWindUp = 0.8f;
+    [SerializeField] int volleysPerAttack = 2;
+
+    [Header("Charge (phase 2)")]
+    [SerializeField] Telegraph lane;
+    [SerializeField] float chargeDistance = 18f;
+    [SerializeField] float chargeSpeed = 18f;
+    [SerializeField] float chargeWindUp = 1f;
+    [SerializeField] float chargeDamage = 40f;
+    [SerializeField] float chargeRecover = 2f;
+
+    [SerializeField] LayerMask playerMask;
+
+    public string DisplayName => displayName;
+    public Health Health { get; private set; }
+    public int Phase { get; private set; } = 1;
+    public bool Fighting { get; private set; }
+
+    public event Action<int> PhaseChanged;
+    public event Action<Attack> AttackStarted;
+    public event Action Defeated;
+
+    NavMeshAgent agent;
+    Transform player;
+    DamageZone[] zones;
+    readonly Collider[] hits = new Collider[8];
+    Attack? lastAttack;
+
+    void Awake()
+    {
+        agent = GetComponent<NavMeshAgent>();
+        Health = GetComponent<Health>();
+        zones = GetComponentsInChildren<DamageZone>();
+        GameObject p = GameObject.FindWithTag("Player");
+        if (p != null) player = p.transform;
+    }
+
+    void OnEnable()
+    {
+        Health.Damaged += OnDamaged;
+        Health.Died += OnDied;
+    }
+
+    void OnDisable()
+    {
+        Health.Damaged -= OnDamaged;
+        Health.Died -= OnDied;
+    }
+
+    // Called by the arena when the player walks in.
+    public void Begin()
+    {
+        if (Fighting || Health.IsDead) return;
+        Fighting = true;
+        StartCoroutine(FightLoop());
+    }
+
+    IEnumerator FightLoop()
+    {
+        while (Fighting)
+        {
+            // Walk toward the player during the pause, then attack.
+            float pause = Phase == 1 ? pauseBetweenAttacks : phaseTwoPause;
+            float until = Time.time + pause;
+            while (Time.time < until)
+            {
+                agent.isStopped = false;
+                agent.speed = walkSpeed;
+                agent.SetDestination(player.position);
+                yield return null;
+            }
+            agent.isStopped = true;
+
+            Attack next = ChooseAttack();
+            lastAttack = next;
+            AttackStarted?.Invoke(next);
+            switch (next)
+            {
+                case Attack.Slam: yield return Slam(); break;
+                case Attack.Volley: yield return Volley(); break;
+                case Attack.Charge: yield return Charge(); break;
+            }
+        }
+    }
+
+    Attack ChooseAttack()
+    {
+        var options = new List<Attack> { Attack.Slam, Attack.Volley };
+        if (Phase >= 2) options.Add(Attack.Charge);
+        if (lastAttack.HasValue && options.Count > 1) options.Remove(lastAttack.Value);   // never the same twice
+
+        // Close up, slam is likelier; far away, the others.
+        float distance = Vector3.Distance(transform.position, player.position);
+        if (distance < slamRadius && options.Contains(Attack.Slam) && UnityEngine.Random.value < 0.6f) return Attack.Slam;
+        return options[UnityEngine.Random.Range(0, options.Count)];
+    }
+
+    // ---------- attacks ----------
+
+    IEnumerator Slam()
+    {
+        if (animator != null) animator.SetTrigger("Slam");
+        ring.Show(transform.position + Vector3.up * 0.05f, Quaternion.identity, new Vector3(slamRadius * 2f, 0.02f, slamRadius * 2f), slamWindUp);
+        yield return new WaitForSeconds(slamWindUp);
+
+        int count = Physics.OverlapSphereNonAlloc(transform.position, slamRadius, hits, playerMask, QueryTriggerInteraction.Ignore);
+        for (int i = 0; i < count; i++) DamagePlayer(hits[i], slamDamage);
+
+        yield return new WaitForSeconds(0.2f);
+        ring.Hide();
+        yield return new WaitForSeconds(slamRecover);     // the punish window
+    }
+
+    IEnumerator Volley()
+    {
+        for (int v = 0; v < volleysPerAttack; v++)
+        {
+            if (animator != null) animator.SetTrigger("Volley");
+            float windUpEnd = Time.time + volleyWindUp;
+            while (Time.time < windUpEnd) { FacePlayer(); yield return null; }
+
+            // A fan of shots, spread evenly across the arc, centred on the player.
+            Vector3 toPlayer = player.position + Vector3.up - launchPoint.position;
+            for (int i = 0; i < projectilesPerVolley; i++)
+            {
+                float t = projectilesPerVolley == 1 ? 0.5f : i / (projectilesPerVolley - 1f);
+                float yaw = Mathf.Lerp(-volleyArc * 0.5f, volleyArc * 0.5f, t);
+                Vector3 direction = Quaternion.Euler(0f, yaw, 0f) * toPlayer;
+                Projectile shot = Instantiate(projectilePrefab, launchPoint.position, Quaternion.LookRotation(direction));
+                shot.Launch(direction, gameObject);
+            }
+            yield return new WaitForSeconds(0.6f);
+        }
+        yield return new WaitForSeconds(1f);
+    }
+
+    IEnumerator Charge()
+    {
+        if (animator != null) animator.SetTrigger("ChargeWindUp");
+        Vector3 direction = player.position - transform.position;
+        direction.y = 0f;
+        direction.Normalize();
+
+        // Aim the lane, then commit: the charge goes where it warned, not where the player moved to.
+        float aimEnd = Time.time + chargeWindUp;
+        while (Time.time < aimEnd)
+        {
+            FacePlayer();
+            direction = transform.forward;
+            lane.Show(transform.position + direction * chargeDistance * 0.5f + Vector3.up * 0.05f,
+                      Quaternion.LookRotation(direction), new Vector3(2.5f, 0.02f, chargeDistance), chargeWindUp);
+            yield return null;
+        }
+
+        if (animator != null) animator.SetTrigger("Charge");
+        bool hitPlayer = false;
+        float travelled = 0f;
+        while (travelled < chargeDistance)
+        {
+            float step = chargeSpeed * Time.deltaTime;
+            agent.Move(direction * step);           // stays on the NavMesh: stops at walls
+            travelled += step;
+
+            if (!hitPlayer)
+            {
+                int count = Physics.OverlapSphereNonAlloc(transform.position + Vector3.up, 1.5f, hits, playerMask, QueryTriggerInteraction.Ignore);
+                for (int i = 0; i < count; i++) { DamagePlayer(hits[i], chargeDamage); hitPlayer = true; }
+            }
+            yield return null;
+        }
+        lane.Hide();
+        yield return new WaitForSeconds(chargeRecover);
+    }
+
+    // ---------- phases and death ----------
+
+    void OnDamaged(DamageInfo info)
+    {
+        if (Phase != 1 || Health.IsDead || Health.Current > Health.Max * phaseTwoAt) return;
+        Phase = 2;
+        // Stop the fight loop and the attack in progress from out here, not from inside
+        // a coroutine: StopAllCoroutines would stop that coroutine too.
+        StopAllCoroutines();
+        StartCoroutine(EnterPhaseTwo());
+    }
+
+    IEnumerator EnterPhaseTwo()
+    {
+        ring.Hide();
+        lane.Hide();
+        agent.isStopped = true;
+
+        SetInvulnerable(true);
+        if (animator != null) animator.SetTrigger("Roar");
+        if (voice != null && roarClip != null) voice.PlayOneShot(roarClip);
+        PhaseChanged?.Invoke(2);
+
+        yield return new WaitForSeconds(roarSeconds);
+        SetInvulnerable(false);
+        if (Fighting) StartCoroutine(FightLoop());
+    }
+
+    void SetInvulnerable(bool value)
+    {
+        foreach (DamageZone zone in zones) zone.Blocked = value;
+    }
+
+    void OnDied(Health h)
+    {
+        Fighting = false;
+        StopAllCoroutines();
+        ring.Hide();
+        lane.Hide();
+        agent.isStopped = true;
+        if (animator != null) animator.SetTrigger("Die");
+        foreach (DamageZone zone in zones) zone.GetComponent<Collider>().enabled = false;
+        Defeated?.Invoke();
+    }
+
+    // ---------- helpers ----------
+
+    void DamagePlayer(Collider c, float amount)
+    {
+        IDamageable target = c.GetComponentInParent<IDamageable>();
+        if (target == null) return;
+        Vector3 away = c.transform.position - transform.position;
+        target.TakeDamage(new DamageInfo(amount, c.ClosestPoint(transform.position), away.normalized, gameObject));
+    }
+
+    void FacePlayer()
+    {
+        Vector3 flat = player.position - transform.position;
+        flat.y = 0f;
+        if (flat.sqrMagnitude < 0.01f) return;
+        transform.rotation = Quaternion.RotateTowards(transform.rotation, Quaternion.LookRotation(flat), 240f * Time.deltaTime);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 4</span>The arena and the health bar
+
+<Script file="BossArena.cs" on="a trigger box covering the arena's entrance">
+```csharp
+using Unity.Cinemachine;
+using UnityEngine;
+
+public class BossArena : MonoBehaviour
+{
+    [SerializeField] Boss boss;
+    [SerializeField] GameObject[] gates;                 // walls that rise behind the player
+    [SerializeField] CinemachineCamera bossCamera;       // wider, framing the boss
+    [SerializeField] GameObject healthBar;
+    [SerializeField] AudioSource calmMusic, phaseOneMusic, phaseTwoMusic;
+    [SerializeField] float musicFade = 1.5f;
+
+    AudioSource playing;
+    AudioSource fadingOut;
+    bool started;
+
+    void Start()
+    {
+        foreach (GameObject g in gates) g.SetActive(false);
+        healthBar.SetActive(false);
+        bossCamera.Priority = 0;
+        playing = calmMusic;
+    }
+
+    void OnEnable()
+    {
+        boss.PhaseChanged += OnPhaseChanged;
+        boss.Defeated += OnDefeated;
+    }
+
+    void OnDisable()
+    {
+        boss.PhaseChanged -= OnPhaseChanged;
+        boss.Defeated -= OnDefeated;
+    }
+
+    void OnTriggerEnter(Collider other)
+    {
+        if (started || !other.CompareTag("Player")) return;
+        started = true;
+        foreach (GameObject g in gates) g.SetActive(true);
+        healthBar.SetActive(true);
+        bossCamera.Priority = 20;           // above the player camera: Cinemachine blends to it
+        CrossfadeTo(phaseOneMusic);
+        boss.Begin();
+    }
+
+    void OnPhaseChanged(int phase)
+    {
+        if (phase == 2) CrossfadeTo(phaseTwoMusic);
+    }
+
+    void OnDefeated()
+    {
+        foreach (GameObject g in gates) g.SetActive(false);
+        bossCamera.Priority = 0;
+        CrossfadeTo(calmMusic);
+        Invoke(nameof(HideBar), 3f);
+    }
+
+    void HideBar() => healthBar.SetActive(false);
+
+    void CrossfadeTo(AudioSource next)
+    {
+        if (next == playing || next == null) return;
+        fadingOut = playing;
+        playing = next;
+        playing.volume = 0f;
+        if (!playing.isPlaying) playing.Play();
+    }
+
+    void Update()
+    {
+        float step = Time.deltaTime / musicFade;
+        if (playing != null) playing.volume = Mathf.MoveTowards(playing.volume, 1f, step);
+        if (fadingOut != null)
+        {
+            fadingOut.volume = Mathf.MoveTowards(fadingOut.volume, 0f, step);
+            if (fadingOut.volume <= 0f) { fadingOut.Stop(); fadingOut = null; }
+        }
+    }
+}
+```
+</Script>
+
+<Script file="BossHealthBar.cs" on="the boss bar in a screen-space Canvas">
+```csharp
+using TMPro;
+using UnityEngine;
+using UnityEngine.UI;
+
+public class BossHealthBar : MonoBehaviour
+{
+    [SerializeField] Boss boss;
+    [SerializeField] TMP_Text nameLabel;
+    [SerializeField] Image fill;          // Image Type: Filled, Horizontal
+    [Tooltip("A pale bar behind the fill that catches up slowly, showing the last hit.")]
+    [SerializeField] Image recentDamage;
+    [SerializeField] float catchUpDelay = 0.5f;
+    [SerializeField] float catchUpSpeed = 0.6f;
+    [SerializeField] Color phaseTwoColour = new Color(1f, 0.35f, 0.2f);
+
+    float lastHitTime;
+
+    void OnEnable()
+    {
+        nameLabel.text = boss.DisplayName;
+        boss.Health.Damaged += OnDamaged;
+        boss.PhaseChanged += OnPhaseChanged;
+    }
+
+    void OnDisable()
+    {
+        boss.Health.Damaged -= OnDamaged;
+        boss.PhaseChanged -= OnPhaseChanged;
+    }
+
+    void OnDamaged(DamageInfo info) => lastHitTime = Time.time;
+
+    void OnPhaseChanged(int phase)
+    {
+        if (phase == 2) fill.color = phaseTwoColour;
+    }
+
+    void Update()
+    {
+        float target = boss.Health.Current / boss.Health.Max;
+        fill.fillAmount = target;
+
+        // The pale bar waits a moment, then slides down to meet the real value.
+        if (Time.time - lastHitTime > catchUpDelay)
+        {
+            recentDamage.fillAmount = Mathf.MoveTowards(recentDamage.fillAmount, target, catchUpSpeed * Time.deltaTime);
+        }
+    }
+}
+```
+</Script>
+
+<Steps title="Build the boss">
+
+1. **Body.** A large capsule or model, about 4 m tall, on its own NavMesh agent type (lesson 4-2). Add a **NavMeshAgent**, `Health` (max 1500, **Destroy On Death** off) and `Boss`. Remove the root's collider.
+2. **Zones.** Add child colliders that cover the body, each with `DamageZone`, **Multiplier** 0.25. Add a sphere on the chest or back with an emissive glowing material and `DamageZone` **Multiplier** 3: the weak point.
+3. **Telegraphs.** Make a flat cylinder (`0, 0.02, 0` thick) with a transparent unlit material and no collider: `SlamRing`, with `Telegraph`. Make a thin cube the same way: `ChargeLane`. Keep both as children of the arena, not of the boss, so they don't move with it. Drag them into **Ring** and **Lane**.
+4. **Volley.** Use the rocket or bullet prefab from lesson 3-3 with a lower **Direct Damage** (around 12) and **Explodes** off. Add an empty `LaunchPoint` at the boss's chest. Set **Player Mask** to the player's layer.
+5. **Arena.** Walls around a large flat area, a gap to enter by, gate walls for that gap, and a trigger box just inside with `BossArena`. Make a second Cinemachine camera framing the arena (lesson 1-8), Priority 0. Three AudioSources with looping music, all volume 0 except the calm one.
+6. **Bar.** In a Canvas, top centre: a name text, a dark background Image, a pale `RecentDamage` Image and a coloured `Fill` Image, both **Image Type** Filled, **Fill Method** Horizontal. Add `BossHealthBar` to the bar's root and drag everything in.
+7. Animations are optional: the `Boss` script triggers `Slam`, `Volley`, `ChargeWindUp`, `Charge`, `Roar` and `Die` if they exist.
+
+</Steps>
+
+Walk in. The gates close, the camera widens, the music starts and the bar appears. Watch the ring: get out before it turns red. Strafe the volleys. Shoot the glowing point while the boss recovers after a slam: the bar drops much faster than when you hit armour. At half health it roars (your shots do nothing then), the bar turns red, the music changes, and it starts charging along the lanes it warns you about.
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Attacks as coroutines
+
+Each attack is a coroutine that reads like a script: show the ring, wait, check for the player, hide, wait some more. `FightLoop` waits for each attack to finish with `yield return Slam();` (a coroutine can wait for another simply by yielding it). One loop and a few small attack methods is easier to read than a state machine with a state per wind-up, strike and recovery.
+
+### Interrupting for the phase change
+
+When health crosses half, `OnDamaged` calls `StopAllCoroutines`, which ends both the current attack and the fight loop, wherever they were. It's called here, in an ordinary method, on purpose: called from inside a coroutine it would stop that coroutine as well. Then `EnterPhaseTwo` cleans up what an attack might have left behind (telegraphs, a stopped agent), roars while invulnerable, and starts a fresh loop. Any boss with interruptible attacks needs this "stop, clean up, restart" step.
+
+### Damage zones
+
+`DamageZone` implements `IDamageable`, just like the block zone in lesson 3-7. Bullets, grenades and swords all call `GetComponentInParent<IDamageable>()` and find the nearest zone, which multiplies and forwards to the single `Health`. None of the weapons know about armour or weak points. Invulnerability is one flag on every zone.
+
+### Committing to a direction
+
+During the charge wind-up the boss turns to follow you and the lane follows it. When the wind-up ends, the direction is fixed. A charge that keeps steering towards the player can't be dodged; one that commits rewards the player for moving at the right moment. That single choice is the difference between a fair attack and a cheap one.
+
+### agent.Move for the charge
+
+`NavMeshAgent.Move` moves the agent by an offset but keeps it on the NavMesh, so the charge stops at walls instead of passing through them. It also skips path planning, which is right for a straight dash.
+
+### Cinemachine priority
+
+The arena doesn't move the camera; it raises the boss camera's **Priority** above the player camera's. Cinemachine's brain notices and blends between them using its default blend. Lowering it again after the fight blends back.
+
+<Callout kind="core" title="Tune by playing, in this order">
+First make every attack dodgeable with no damage taken: if you can't, the player can't either. Then make the punish windows long enough to land a few hits on the weak point. Only then tune health: aim for a first-try fight of about three minutes for a skilled player. Keep the numbers in the Inspector so you can change them while the game runs.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Shots do nothing | The root has the only collider and no `DamageZone`, or zones lack a `Health` above them | Put `DamageZone` on every child collider; remove the root collider |
+| Phase 2 starts twice | `OnDamaged` keeps firing below half health | It checks `Phase == 1` first, as in the code |
+| The ring moves with the boss | It's a child of the boss | Keep telegraphs outside the boss's hierarchy |
+| The charge goes through walls | Moving the transform directly | Use `agent.Move` |
+| The volley hits the boss itself | Projectiles don't know their owner | `Launch(direction, gameObject)` passes the boss as owner |
+| The camera doesn't change | Both cameras have the same priority | Raise the boss camera above the player camera's value |
+| Music cuts instead of fading | Each source isn't looping, or starts at volume 1 | Tick **Loop**; start other sources at 0 |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why does every attack have a long wind-up?', o:['To save CPU','So the player can see it coming, learn it and dodge','Animations need it','To let the NavMesh update'], a:1, w:'Telegraphs make the fight learnable; dying to something you could not see feels unfair.'},
+  {q:'How does a weak point take triple damage without changing any weapon code?', o:['Weapons check for weak points','A DamageZone on its collider multiplies the damage and forwards it to the boss Health','Health checks the hit position','It has more health'], a:1, w:'The nearest IDamageable is the zone; it applies the multiplier.'},
+  {q:'What does StopAllCoroutines do in EnterPhaseTwo?', o:['Stops the music','Ends the current attack and the fight loop wherever they were, so phase 2 can start cleanly','Kills the boss','Pauses the game'], a:1, w:'Then the code cleans up and starts a fresh loop.'},
+  {q:'Why does the charge fix its direction when the wind-up ends?', o:['A limitation of agent.Move','So the player can dodge by moving at the right time; a charge that keeps homing cannot be dodged','To save CPU','The lane cannot rotate'], a:1, w:'Committing to the warned direction makes the attack fair.'},
+  {q:'How does the arena switch to the boss camera?', o:['It moves the main camera','It raises the boss Cinemachine camera\'s Priority, and the brain blends to it','It disables the player','It loads a new scene'], a:1, w:'Cinemachine always shows the highest priority camera, blending on change.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Weak point that opens
+
+Make the weak point only exposed (multiplier 3) during recovery windows; the rest of the time it's armoured like the body.
+
+<details>
+<summary>Show a solution</summary>
+
+Give `DamageZone` a public setter: `public float Multiplier { get => multiplier; set => multiplier = value; }`. In `Boss`, add `[SerializeField] DamageZone weakPoint;` and a helper:
+
+```csharp
+void SetWeakPointOpen(bool open)
+{
+    weakPoint.Multiplier = open ? 3f : 0.25f;
+    weakPoint.GetComponent<Renderer>().enabled = open;     // show the glow only when it's open
+}
+```
+
+Call `SetWeakPointOpen(true)` right before each recovery wait (`yield return new WaitForSeconds(slamRecover);`) and `SetWeakPointOpen(false)` after it. The player now has a clear "now!" moment every time.
+</details>
+
+### 2. Adds in phase 2
+
+When phase 2 starts, spawn four small enemies from lesson 4-5's waves.
+
+<details>
+<summary>Show a solution</summary>
+
+Reuse `WaveSpawner`'s pool logic, or keep it simple with `Instantiate`:
+
+```csharp
+[SerializeField] PooledEnemy addPrefab;
+[SerializeField] Transform[] addPoints;
+
+// in EnterPhaseTwo, after the roar starts:
+foreach (Transform p in addPoints)
+{
+    PooledEnemy add = Instantiate(addPrefab, p.position, p.rotation);
+    add.Respawn(p.position, p.rotation);
+}
+```
+
+Adds give the player something to deal with while the boss roars, and a reason to move. Keep them weak: they're pressure, not the main event.
+</details>
+
+### 3. A desperation attack
+
+Below 15% health, the boss does a final, huge slam (radius 12, with a 2-second wind-up) once, then continues.
+
+<details>
+<summary>Show a solution</summary>
+
+Add a flag and check it at the top of the fight loop, before choosing an attack:
+
+```csharp
+bool usedDesperation;
+
+// in FightLoop, after the pause:
+if (!usedDesperation && Health.Current <= Health.Max * 0.15f)
+{
+    usedDesperation = true;
+    float normalRadius = slamRadius, normalWindUp = slamWindUp;
+    slamRadius = 12f;
+    slamWindUp = 2f;
+    yield return Slam();
+    slamRadius = normalRadius;
+    slamWindUp = normalWindUp;
+    continue;
+}
+```
+
+Play a different roar first so players learn the bigger ring means *run*. A memorable last move is often what players talk about afterwards.
+</details>

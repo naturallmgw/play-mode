@@ -1,0 +1,653 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "State machines and behaviour trees"
+world: a
+module: a4
+meta: about 2 hours · after lesson 4-3 · 6 scripts · 5-question quiz · 3 exercises
+lede: "Lesson 4-1's enemy was one class with an enum and a switch. That's the right start, and it stops scaling once an enemy has eight states. You'll write the same patrol, chase, attack and search enemy two more ways: as small state classes wired together by a table of transitions, and as a behaviour tree built from a handful of reusable nodes. Then you'll see where Unity's Behavior package fits, and how to choose."
+video: 1H9jrKyWKs0
+videoNote: "TheKiwiCoder moves enemy logic into state classes with enter, update and exit. The StateMachine here adds a transition table so the states don't need to know about each other."
+more:
+  - aR6wt5BlE-E
+  - n5m2aI6Wk8E
+buildsOn:
+  - senses
+next:
+  href: lessons/waves/
+  label: "Next: spawners and waves"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Where the decisions live
+
+<Fig name="a4-decisions" wide caption="The same enemy organised three ways. An enum and a switch keeps everything in one place. State classes split each behaviour into its own small class, with the rules for moving between them in one table. A behaviour tree asks a fixed list of questions, top to bottom, every frame." />
+
+Every AI has two parts that are worth keeping apart:
+
+- **The body**: what the enemy *can* do. Walk to a point, face something, fire, see the player, remember where it was.
+- **The brain**: what it *decides* to do, moment to moment.
+
+Lesson 4-1 mixed the two in one class. This lesson first pulls the body out into `EnemyBody`, and then writes two different brains that drive the same body. Because the body is shared, the brains are short, and you can swap one for the other on the same prefab.
+
+## <span class="sec-tag">Step 1</span>The body
+
+<Script file="EnemyBody.cs" on="the enemy, next to GuardSenses and EnemyGun">
+```csharp
+using UnityEngine;
+using UnityEngine.AI;
+
+[RequireComponent(typeof(NavMeshAgent), typeof(GuardSenses), typeof(Health))]
+public class EnemyBody : MonoBehaviour
+{
+    [SerializeField] Transform[] waypoints;
+    [SerializeField] float walkSpeed = 2f;
+    [SerializeField] float runSpeed = 4.5f;
+    [SerializeField] float turnSpeed = 300f;
+
+    public NavMeshAgent Agent { get; private set; }
+    public GuardSenses Senses { get; private set; }
+    public Health Health { get; private set; }
+    public EnemyGun Gun { get; private set; }
+
+    // Questions the brain asks.
+    public bool IsDead => Health.IsDead;
+    public bool SeesTarget => Senses.CanSeeTarget && Senses.Awareness >= 1f;
+    public float TimeSinceClue => Time.time - Senses.LastKnownTime;
+    public Vector3 LastKnownPosition => Senses.LastKnownPosition;
+    public float DistanceToTarget => Senses.Target != null ? Vector3.Distance(transform.position, Senses.Target.position) : float.MaxValue;
+    public Vector3 TargetChest => Senses.Target.position + Vector3.up * 1.2f;
+    public bool Arrived => !Agent.pathPending && Agent.remainingDistance <= Agent.stoppingDistance + 0.2f;
+
+    int waypointIndex;
+
+    void Awake()
+    {
+        Agent = GetComponent<NavMeshAgent>();
+        Senses = GetComponent<GuardSenses>();
+        Health = GetComponent<Health>();
+        Gun = GetComponent<EnemyGun>();
+    }
+
+    // Things the brain tells it to do.
+    public void Walk(Vector3 point) => Go(point, walkSpeed);
+    public void Run(Vector3 point) => Go(point, runSpeed);
+
+    void Go(Vector3 point, float speed)
+    {
+        if (!Agent.enabled) return;
+        Agent.isStopped = false;
+        Agent.speed = speed;
+        Agent.SetDestination(point);
+    }
+
+    public void Stop()
+    {
+        if (Agent.enabled) Agent.isStopped = true;
+    }
+
+    public void WalkToNextWaypoint()
+    {
+        if (waypoints.Length == 0) return;
+        waypointIndex = (waypointIndex + 1) % waypoints.Length;
+        Walk(waypoints[waypointIndex].position);
+    }
+
+    public void Face(Vector3 point)
+    {
+        Vector3 flat = point - transform.position;
+        flat.y = 0f;
+        if (flat.sqrMagnitude < 0.01f) return;
+        transform.rotation = Quaternion.RotateTowards(transform.rotation, Quaternion.LookRotation(flat), turnSpeed * Time.deltaTime);
+    }
+
+    public void ShootAtTarget()
+    {
+        if (Gun != null) Gun.TryFireAt(TargetChest);
+    }
+
+    public void LookAround()
+    {
+        transform.Rotate(0f, 90f * Time.deltaTime, 0f);
+    }
+
+    public void Die()
+    {
+        if (Agent.enabled) { Agent.isStopped = true; Agent.enabled = false; }
+        foreach (Collider c in GetComponentsInChildren<Collider>()) c.enabled = false;
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 2</span>State classes and a transition table
+
+A state machine has two jobs: run the current state, and decide when to change. Here each state is a plain C# class (not a component) with three methods, and the rules for changing live in a table owned by the machine.
+
+<Script file="StateMachine.cs" on="nothing: used by other scripts">
+```csharp
+using System;
+using System.Collections.Generic;
+
+public interface IState
+{
+    void Enter();   // once, when the state starts
+    void Tick();    // every frame while it's current
+    void Exit();    // once, when it ends
+}
+
+public class StateMachine
+{
+    struct Transition
+    {
+        public IState To;
+        public Func<bool> Condition;
+    }
+
+    readonly Dictionary<IState, List<Transition>> fromState = new Dictionary<IState, List<Transition>>();
+    readonly List<Transition> fromAny = new List<Transition>();
+
+    public IState Current { get; private set; }
+    public event Action<IState, IState> Changed;      // from, to
+
+    public void AddTransition(IState from, IState to, Func<bool> condition)
+    {
+        if (!fromState.TryGetValue(from, out List<Transition> list))
+        {
+            list = new List<Transition>();
+            fromState[from] = list;
+        }
+        list.Add(new Transition { To = to, Condition = condition });
+    }
+
+    // Checked first, from whatever state is current: "if dead, go to Dead".
+    public void AddAnyTransition(IState to, Func<bool> condition)
+    {
+        fromAny.Add(new Transition { To = to, Condition = condition });
+    }
+
+    public void SetState(IState next)
+    {
+        if (next == Current) return;
+        IState previous = Current;
+        previous?.Exit();
+        Current = next;
+        Current.Enter();
+        Changed?.Invoke(previous, next);
+    }
+
+    public void Tick()
+    {
+        IState next = FindTransition();
+        if (next != null) SetState(next);
+        Current?.Tick();
+    }
+
+    IState FindTransition()
+    {
+        foreach (Transition t in fromAny)
+        {
+            if (t.To != Current && t.Condition()) return t.To;
+        }
+        if (Current != null && fromState.TryGetValue(Current, out List<Transition> list))
+        {
+            foreach (Transition t in list)
+            {
+                if (t.Condition()) return t.To;
+            }
+        }
+        return null;
+    }
+}
+```
+</Script>
+
+<Script file="EnemyStates.cs" on="nothing: the states, used by FsmEnemy">
+```csharp
+using UnityEngine;
+
+public class PatrolState : IState
+{
+    readonly EnemyBody body;
+    public PatrolState(EnemyBody body) { this.body = body; }
+
+    public void Enter() => body.WalkToNextWaypoint();
+    public void Tick() { if (body.Arrived) body.WalkToNextWaypoint(); }
+    public void Exit() { }
+}
+
+public class ChaseState : IState
+{
+    readonly EnemyBody body;
+    public ChaseState(EnemyBody body) { this.body = body; }
+
+    public void Enter() { }
+    public void Tick() => body.Run(body.LastKnownPosition);
+    public void Exit() { }
+}
+
+public class AttackState : IState
+{
+    readonly EnemyBody body;
+    readonly float preferredDistance;
+    public AttackState(EnemyBody body, float preferredDistance) { this.body = body; this.preferredDistance = preferredDistance; }
+
+    public void Enter()
+    {
+        body.Agent.updateRotation = false;           // we aim ourselves
+        if (body.Gun != null) body.Gun.BeginEngagement();
+    }
+
+    public void Tick()
+    {
+        if (body.DistanceToTarget > preferredDistance) body.Run(body.LastKnownPosition);
+        else body.Stop();
+        body.Face(body.LastKnownPosition);
+        body.ShootAtTarget();
+    }
+
+    public void Exit() => body.Agent.updateRotation = true;
+}
+
+public class SearchState : IState
+{
+    readonly EnemyBody body;
+    readonly float seconds;
+    float startTime;
+    public bool Finished => Time.time - startTime >= seconds;
+
+    public SearchState(EnemyBody body, float seconds) { this.body = body; this.seconds = seconds; }
+
+    public void Enter()
+    {
+        startTime = Time.time;
+        body.Walk(body.LastKnownPosition);
+    }
+
+    public void Tick()
+    {
+        if (body.Arrived) body.LookAround();
+    }
+
+    public void Exit() { }
+}
+
+public class DeadState : IState
+{
+    readonly EnemyBody body;
+    public DeadState(EnemyBody body) { this.body = body; }
+
+    public void Enter() => body.Die();
+    public void Tick() { }
+    public void Exit() { }
+}
+```
+</Script>
+
+<Script file="FsmEnemy.cs" on="the enemy: brain number two">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(EnemyBody))]
+public class FsmEnemy : MonoBehaviour
+{
+    [SerializeField] float attackRange = 15f;
+    [SerializeField] float preferredDistance = 8f;
+    [SerializeField] float memorySeconds = 4f;
+    [SerializeField] float searchSeconds = 6f;
+    [Tooltip("Show the current state in the Console.")]
+    [SerializeField] bool logChanges;
+
+    StateMachine machine;
+
+    void Awake()
+    {
+        EnemyBody body = GetComponent<EnemyBody>();
+
+        var patrol = new PatrolState(body);
+        var chase = new ChaseState(body);
+        var attack = new AttackState(body, preferredDistance);
+        var search = new SearchState(body, searchSeconds);
+        var dead = new DeadState(body);
+
+        machine = new StateMachine();
+
+        // Every rule in one place, readable as sentences.
+        machine.AddAnyTransition(dead, () => body.IsDead);
+        machine.AddTransition(patrol, chase, () => body.SeesTarget);
+        machine.AddTransition(chase, attack, () => body.SeesTarget && body.DistanceToTarget <= attackRange);
+        machine.AddTransition(chase, search, () => body.TimeSinceClue > memorySeconds);
+        machine.AddTransition(attack, chase, () => body.DistanceToTarget > attackRange * 1.2f);
+        machine.AddTransition(attack, search, () => !body.SeesTarget);
+        machine.AddTransition(search, chase, () => body.SeesTarget);
+        machine.AddTransition(search, patrol, () => search.Finished);
+
+        if (logChanges) machine.Changed += (from, to) => Debug.Log($"{name}: {from?.GetType().Name} -> {to.GetType().Name}", this);
+        machine.SetState(patrol);
+    }
+
+    void Update() => machine.Tick();
+}
+```
+</Script>
+
+Put `EnemyBody` and `FsmEnemy` on a guard instead of `Guard` (keep `GuardSenses`, `EnemyGun`, `Health`), tick **Log Changes**, and play. It behaves like lesson 4-1's enemy, and the Console narrates every change of mind.
+
+## <span class="sec-tag">Step 3</span>A behaviour tree
+
+A behaviour tree doesn't have states at all. Every frame it asks a fixed list of questions from the top, and does the first thing whose conditions hold. It's built from tiny nodes, each of which reports back **Success**, **Failure** or **Running** (still busy).
+
+<Script file="BehaviourTree.cs" on="nothing: node classes used by BtEnemy">
+```csharp
+using System;
+
+public enum NodeStatus { Success, Failure, Running }
+
+public abstract class Node
+{
+    public abstract NodeStatus Tick();
+}
+
+// Tries children in order and returns the first one that doesn't fail. "Or".
+public class Selector : Node
+{
+    readonly Node[] children;
+    public Selector(params Node[] children) { this.children = children; }
+
+    public override NodeStatus Tick()
+    {
+        foreach (Node child in children)
+        {
+            NodeStatus status = child.Tick();
+            if (status != NodeStatus.Failure) return status;
+        }
+        return NodeStatus.Failure;
+    }
+}
+
+// Runs children in order while they succeed; stops at the first that doesn't. "And then".
+public class Sequence : Node
+{
+    readonly Node[] children;
+    public Sequence(params Node[] children) { this.children = children; }
+
+    public override NodeStatus Tick()
+    {
+        foreach (Node child in children)
+        {
+            NodeStatus status = child.Tick();
+            if (status != NodeStatus.Success) return status;
+        }
+        return NodeStatus.Success;
+    }
+}
+
+// A question: Success if true, Failure if false.
+public class Condition : Node
+{
+    readonly Func<bool> test;
+    public Condition(Func<bool> test) { this.test = test; }
+    public override NodeStatus Tick() => test() ? NodeStatus.Success : NodeStatus.Failure;
+}
+
+// Something to do. The function says how it went.
+public class Act : Node
+{
+    readonly Func<NodeStatus> action;
+    public Act(Func<NodeStatus> action) { this.action = action; }
+    public Act(Action action) { this.action = () => { action(); return NodeStatus.Running; }; }
+    public override NodeStatus Tick() => action();
+}
+```
+</Script>
+
+<Script file="BtEnemy.cs" on="the enemy: brain number three">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(EnemyBody))]
+public class BtEnemy : MonoBehaviour
+{
+    [SerializeField] float attackRange = 15f;
+    [SerializeField] float preferredDistance = 8f;
+    [SerializeField] float memorySeconds = 4f;
+    [SerializeField] float searchSeconds = 6f;
+
+    EnemyBody body;
+    Node root;
+    bool engaged;
+
+    void Awake()
+    {
+        body = GetComponent<EnemyBody>();
+
+        // Read it top to bottom: the first branch that applies wins.
+        root = new Selector(
+            new Sequence(new Condition(() => body.IsDead), new Act(BeDead)),
+
+            new Sequence(new Condition(() => body.SeesTarget),
+                new Selector(
+                    new Sequence(new Condition(() => body.DistanceToTarget <= attackRange), new Act(Attack)),
+                    new Act(() => body.Run(body.LastKnownPosition)))),
+
+            new Sequence(new Condition(() => body.TimeSinceClue < memorySeconds),
+                new Act(() => body.Run(body.LastKnownPosition))),
+
+            new Sequence(new Condition(() => body.TimeSinceClue < memorySeconds + searchSeconds),
+                new Act(Search)),
+
+            new Act(Patrol));
+    }
+
+    void Update()
+    {
+        bool wasEngaged = engaged;
+        engaged = false;              // Attack sets it again if it runs this frame
+        root.Tick();
+        if (wasEngaged && !engaged) body.Agent.updateRotation = true;
+    }
+
+    NodeStatus BeDead()
+    {
+        if (body.Agent.enabled) body.Die();
+        return NodeStatus.Running;
+    }
+
+    void Attack()
+    {
+        if (!engaged && body.Agent.updateRotation)
+        {
+            body.Agent.updateRotation = false;
+            if (body.Gun != null) body.Gun.BeginEngagement();
+        }
+        engaged = true;
+
+        if (body.DistanceToTarget > preferredDistance) body.Run(body.LastKnownPosition);
+        else body.Stop();
+        body.Face(body.LastKnownPosition);
+        body.ShootAtTarget();
+    }
+
+    void Search()
+    {
+        if (!body.Arrived) body.Walk(body.LastKnownPosition);
+        else body.LookAround();
+    }
+
+    void Patrol()
+    {
+        if (body.Arrived) body.WalkToNextWaypoint();
+        else body.Agent.isStopped = false;
+    }
+}
+```
+</Script>
+
+Swap `FsmEnemy` for `BtEnemy` on the same guard. Same behaviour, very different shape.
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Enter, Tick, Exit
+
+The three methods give each state a clear place for setup and cleanup. `AttackState.Enter` stops the agent turning by itself and readies the gun; `Exit` gives turning back. In the enum version those lines hide in `SwitchTo`'s switch, and forgetting the cleanup half is a common bug.
+
+### Transitions as data
+
+The machine keeps a list of `(to, condition)` pairs for each state, plus "any state" ones that are checked first. `Func<bool>` is a function that returns a bool, written here as a lambda like `() => body.SeesTarget`. The states don't know about each other at all: `ChaseState` has no idea `AttackState` exists. Adding a state means writing a small class and a few lines in `FsmEnemy.Awake`.
+
+### Reactive trees
+
+This tree is **reactive**: every frame it starts again from the root. If the enemy is searching and suddenly sees you, the "sees" branch near the top succeeds first and the search is simply not reached. There are no transitions to forget. The price is that "doing something over several frames" has to be expressed as a condition that stays true, which is why `Search` keeps working off `TimeSinceClue`.
+
+### Selector and Sequence
+
+A **Selector** is "or": try this, else that, else the next. A **Sequence** is "and then": check this, then do that. Conditions return Success or Failure; actions usually return Running ("still doing it"). From these four node types you can build surprisingly rich behaviour, and designers can rearrange branches without touching the node code.
+
+### Choosing
+
+| | Enum and switch | State classes | Behaviour tree |
+|---|---|---|---|
+| Good for | 3–5 states, prototypes | Clear modes with distinct setup and cleanup | Many priorities, reacting instantly |
+| Gets hard when | States multiply and the switch sprawls | Many states can interrupt each other | Long actions with steps that must finish |
+| Adding behaviour | Edit the big switch | New class plus transitions | New branch in the right place |
+
+Most shipped games mix them: a state machine for big modes (patrolling, in combat, fleeing) and a tree inside combat to pick the next move.
+
+<Callout kind="unity" title="Unity's Behavior package">
+Unity 6 has an official **Behavior** package (install it from the Package Manager) with a visual graph editor. Its graphs are behaviour trees with a **Blackboard** of shared variables, built-in nodes like *Navigate To Target* and *Wait*, and custom nodes you write in C#. The ideas are the ones in `BehaviourTree.cs`: if you understand Selector, Sequence and Running here, the graphs will read naturally. The second extra video above walks through setting one up.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| The machine flips between two states every frame | Each state's exit condition is the other's entry condition | Add a gap: enter Attack under 15 m, leave over 18 m, as `attackRange * 1.2f` does |
+| Enter runs every frame | `SetState` called each frame with a new state object | Create states once in `Awake`; `SetState` ignores the current one |
+| The enemy never leaves Dead | It shouldn't; but if the "any" transition fires again and again | `FindTransition` skips "any" transitions to the current state |
+| The tree never reaches Patrol | A branch above it always returns Running | Make sure each branch's condition can become false |
+| Turning stays off after a fight | The tree has no Exit | Track whether you were attacking last frame, as `engaged` does |
+| `NullReferenceException` on `body.Gun` | No `EnemyGun` on the enemy | Add one, or check for null as the body does |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why split the enemy into a body and a brain?', o:['To use more components','The body says what it can do; brains decide what to do, so different brains can drive the same body','Unity requires two scripts','It makes it faster'], a:1, w:'Separating abilities from decisions keeps each brain short and swappable.'},
+  {q:'What do Enter and Exit give a state?', o:['Faster updates','A clear place for setup and cleanup when the state starts and ends','Physics callbacks','Animation events'], a:1, w:'Setup and cleanup live with the state, so they are not forgotten.'},
+  {q:'What does a Selector do?', o:['Runs every child','Tries children in order and returns the first that does not fail','Picks a random child','Runs children until one fails'], a:1, w:'A Selector is "or": first workable option wins.'},
+  {q:'In a reactive tree, how does the enemy stop searching when it sees you?', o:['A transition fires','The tree starts from the top each frame, and the higher "sees" branch succeeds first','Search calls Stop','It does not'], a:1, w:'Priority comes from order; there are no transitions to manage.'},
+  {q:'Why does the attack range use 15 m to enter and 18 m to leave?', o:['A typo','A gap between enter and exit stops the machine flipping back and forth at the boundary','Guns need it','NavMesh rounding'], a:1, w:'Hysteresis: different thresholds in each direction prevent rapid toggling.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A flee state
+
+Add a `FleeState` to the state machine: below 25% health, the enemy runs away from the player to a point 15 m off, and comes back once it's been a few seconds out of sight.
+
+<details>
+<summary>Show a solution</summary>
+
+```csharp
+public class FleeState : IState
+{
+    readonly EnemyBody body;
+    public FleeState(EnemyBody body) { this.body = body; }
+
+    public void Enter()
+    {
+        Vector3 away = (body.transform.position - body.LastKnownPosition).normalized;
+        Vector3 goal = body.transform.position + away * 15f;
+        if (UnityEngine.AI.NavMesh.SamplePosition(goal, out var hit, 5f, body.Agent.areaMask)) body.Run(hit.position);
+    }
+    public void Tick() { }
+    public void Exit() { }
+}
+```
+
+In `FsmEnemy.Awake`, after making it:
+
+```csharp
+machine.AddAnyTransition(flee, () => !body.IsDead && body.Health.Current < body.Health.Max * 0.25f && body.TimeSinceClue < 2f);
+machine.AddTransition(flee, search, () => body.Arrived && body.TimeSinceClue > 3f);
+```
+
+Put the flee transition *after* the dead one, so a dying enemy doesn't try to run.
+</details>
+
+### 2. A hierarchical combat state
+
+Group Chase and Attack inside one `CombatState` that has its own small machine, so "lost the player → search" is one transition instead of two.
+
+<details>
+<summary>Show a solution</summary>
+
+A state can own a machine and tick it:
+
+```csharp
+public class CombatState : IState
+{
+    readonly StateMachine inner = new StateMachine();
+    readonly IState chase;
+
+    public CombatState(EnemyBody body, float attackRange, float preferred)
+    {
+        chase = new ChaseState(body);
+        var attack = new AttackState(body, preferred);
+        inner.AddTransition(chase, attack, () => body.SeesTarget && body.DistanceToTarget <= attackRange);
+        inner.AddTransition(attack, chase, () => body.DistanceToTarget > attackRange * 1.2f || !body.SeesTarget);
+    }
+
+    public void Enter() => inner.SetState(chase);
+    public void Tick() => inner.Tick();
+    public void Exit() => inner.Current?.Exit();
+}
+```
+
+The outer machine now has Patrol, Combat, Search and Dead, with `combat → search` when `TimeSinceClue > memorySeconds`. That's what "hierarchical state machine" means.
+</details>
+
+### 3. A Wait node and a Cooldown
+
+Add two nodes to the tree: `Wait(seconds)` that returns Running until the time passes, then Success; and `Cooldown(seconds, child)` that only lets its child run once every few seconds. Use them so the enemy throws a grenade at most every 8 seconds.
+
+<details>
+<summary>Show a solution</summary>
+
+```csharp
+public class Wait : Node
+{
+    readonly float seconds;
+    float startTime = -1f;
+    public Wait(float seconds) { this.seconds = seconds; }
+
+    public override NodeStatus Tick()
+    {
+        if (startTime < 0f) startTime = UnityEngine.Time.time;
+        if (UnityEngine.Time.time - startTime < seconds) return NodeStatus.Running;
+        startTime = -1f;
+        return NodeStatus.Success;
+    }
+}
+
+public class Cooldown : Node
+{
+    readonly float seconds;
+    readonly Node child;
+    float readyAt;
+    public Cooldown(float seconds, Node child) { this.seconds = seconds; this.child = child; }
+
+    public override NodeStatus Tick()
+    {
+        if (UnityEngine.Time.time < readyAt) return NodeStatus.Failure;
+        NodeStatus status = child.Tick();
+        if (status == NodeStatus.Success) readyAt = UnityEngine.Time.time + seconds;
+        return status;
+    }
+}
+```
+
+Put `new Cooldown(8f, new Sequence(new Condition(() => body.DistanceToTarget < 20f), new Act(ThrowGrenade)))` as the first child of the "sees" Selector, where `ThrowGrenade` uses the `Grenade` from lesson 3-3 and returns `NodeStatus.Success`. When it's cooling down it fails, and the Selector moves on to the normal attack.
+</details>

@@ -1,0 +1,536 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Spawners and waves"
+world: a
+module: a5
+meta: about 90 minutes · after lesson 4-4 · 5 scripts · 5-question quiz · 3 exercises
+lede: "You'll turn the enemies from World 4 into a wave survival arena: ten waves written as a data asset you can tune in the Inspector, spawn points that never put an enemy right in front of the player, enemies that come from a pool and are reused instead of destroyed, waves that end when everyone is dead, a break with a countdown, and an endless mode that keeps getting harder after wave ten."
+video: 7T-MTo8Uaio
+videoNote: "A point-based wave spawner, where each wave has a budget to spend on enemies. This lesson lists enemies per wave instead; exercise 3 adds the budget version."
+more:
+  - Vrld13ypX_I
+buildsOn:
+  - state-machines
+next:
+  href: lessons/boss-fight/
+  label: "Next: boss fights"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Waves are data
+
+<Fig name="a5-waves" wide caption="Each wave is a list of groups: which enemy, how many, how far apart, and when to start. A wave lasts until everything it spawned is dead; then there's a short break before the next." />
+
+A wave game is mostly a timetable plus bookkeeping:
+
+- **The timetable** says what to spawn and when. It belongs in a data asset, because you'll tune it dozens of times, and tuning is far quicker in the Inspector than in code.
+- **The bookkeeping** counts who's still alive, so the game knows when a wave is over, and recycles dead enemies so wave 10 doesn't create and destroy hundreds of objects.
+
+The enemies are the `EnemyBody` and `BtEnemy` pair from lesson 4-4. The behaviour tree has almost no memory of its own, which makes it ideal for reuse: reset its health, warp it to a spawn point, and it simply starts asking its questions again.
+
+## <span class="sec-tag">Step 1</span>The timetable
+
+<Script file="WaveSet.cs" on="nothing: it makes an asset type">
+```csharp
+using System;
+using UnityEngine;
+
+[CreateAssetMenu(fileName = "Waves", menuName = "Play Mode/Wave Set")]
+public class WaveSet : ScriptableObject
+{
+    [Serializable]
+    public class SpawnGroup
+    {
+        public PooledEnemy prefab;
+        [Min(1)] public int count = 5;
+        [Tooltip("Seconds between each enemy of this group.")]
+        public float interval = 1f;
+        [Tooltip("Seconds after the wave starts before this group begins.")]
+        public float startDelay;
+    }
+
+    [Serializable]
+    public class Wave
+    {
+        public SpawnGroup[] groups;
+        [Tooltip("Rest after this wave is cleared, before the next one.")]
+        public float breakSeconds = 6f;
+    }
+
+    public Wave[] waves;
+
+    [Header("After the last wave")]
+    public bool endless = true;
+    [Tooltip("Each loop past the end multiplies the last wave's counts by this much more.")]
+    public float extraCountPerLoop = 0.3f;
+}
+```
+</Script>
+
+<Script file="SpawnPoint.cs" on="empty objects around the arena">
+```csharp
+using System.Collections.Generic;
+using UnityEngine;
+
+public class SpawnPoint : MonoBehaviour
+{
+    public static readonly List<SpawnPoint> All = new List<SpawnPoint>();
+
+    void OnEnable()  => All.Add(this);
+    void OnDisable() => All.Remove(this);
+
+    // Can a camera at this position see this point, with nothing in the way?
+    public bool IsVisibleFrom(Camera cam, LayerMask blockers)
+    {
+        Vector3 viewport = cam.WorldToViewportPoint(transform.position + Vector3.up);
+        bool onScreen = viewport.z > 0f && viewport.x > 0f && viewport.x < 1f && viewport.y > 0f && viewport.y < 1f;
+        if (!onScreen) return false;
+        return !Physics.Linecast(cam.transform.position, transform.position + Vector3.up, blockers, QueryTriggerInteraction.Ignore);
+    }
+
+    void OnDrawGizmos()
+    {
+        Gizmos.color = new Color(1f, 0.4f, 0.2f);
+        Gizmos.DrawWireSphere(transform.position + Vector3.up, 0.5f);
+        Gizmos.DrawLine(transform.position, transform.position + Vector3.up * 2f);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 2</span>Enemies that can be reused
+
+<Script file="PooledEnemy.cs" on="each enemy prefab used in waves">
+```csharp
+using System;
+using System.Collections;
+using UnityEngine;
+using UnityEngine.AI;
+
+[RequireComponent(typeof(Health), typeof(NavMeshAgent))]
+public class PooledEnemy : MonoBehaviour
+{
+    [Tooltip("Seconds the body stays before it's recycled.")]
+    [SerializeField] float corpseSeconds = 3f;
+    [Tooltip("Arena enemies always know roughly where the player is.")]
+    [SerializeField] bool huntPlayer = true;
+
+    public event Action<PooledEnemy> Died;          // for counting
+    public event Action<PooledEnemy> ReadyToReuse;  // for the pool
+
+    Health health;
+    NavMeshAgent agent;
+    GuardSenses senses;
+    Collider[] colliders;
+    bool[] colliderStartsOn;
+    Animator animator;
+    Transform player;
+    float nextHint;
+
+    void Awake()
+    {
+        health = GetComponent<Health>();
+        agent = GetComponent<NavMeshAgent>();
+        senses = GetComponent<GuardSenses>();
+        animator = GetComponentInChildren<Animator>();
+
+        // Remember which colliders start switched on (a block zone, say, starts off).
+        colliders = GetComponentsInChildren<Collider>(true);
+        colliderStartsOn = new bool[colliders.Length];
+        for (int i = 0; i < colliders.Length; i++) colliderStartsOn[i] = colliders[i].enabled;
+
+        GameObject p = GameObject.FindWithTag("Player");
+        if (p != null) player = p.transform;
+    }
+
+    void OnEnable()  => health.Died += OnDied;
+    void OnDisable() => health.Died -= OnDied;
+
+    // Called by the spawner each time this enemy comes out of the pool.
+    public void Respawn(Vector3 position, Quaternion rotation)
+    {
+        health.ResetHealth();
+        for (int i = 0; i < colliders.Length; i++) colliders[i].enabled = colliderStartsOn[i];
+
+        agent.enabled = true;
+        agent.Warp(position);                  // teleporting an agent: Warp, not transform.position
+        transform.rotation = rotation;
+
+        if (animator != null) { animator.Rebind(); animator.Update(0f); }   // back to the default pose
+        if (senses != null) senses.CalmDown(0f);
+        nextHint = 0f;
+    }
+
+    void Update()
+    {
+        // Every couple of seconds, a hint of where the player is: enemies converge instead of wandering.
+        if (!huntPlayer || player == null || senses == null || health.IsDead || Time.time < nextHint) return;
+        nextHint = Time.time + 2f;
+        senses.Remember(player.position);
+    }
+
+    void OnDied(Health h)
+    {
+        Died?.Invoke(this);
+        StartCoroutine(RecycleLater());
+    }
+
+    IEnumerator RecycleLater()
+    {
+        yield return new WaitForSeconds(corpseSeconds);
+        ReadyToReuse?.Invoke(this);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 3</span>The spawner
+
+<Script file="WaveSpawner.cs" on="an empty WaveDirector in the arena">
+```csharp
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.Pool;
+
+public class WaveSpawner : MonoBehaviour
+{
+    [SerializeField] WaveSet waveSet;
+    [SerializeField] float firstWaveDelay = 3f;
+    [Tooltip("Spawn points closer to the player than this are skipped.")]
+    [SerializeField] float minDistanceFromPlayer = 12f;
+    [Tooltip("What blocks the player's view of a spawn point (walls).")]
+    [SerializeField] LayerMask viewBlockers = 1;
+
+    public int WaveNumber { get; private set; }               // 1-based, for display
+    public int AliveCount { get; private set; }
+    public int RemainingToSpawn { get; private set; }
+    public float BreakEndsAt { get; private set; } = -1f;     // > now while resting
+
+    public event Action<int> WaveStarted;
+    public event Action<int> WaveCleared;
+
+    readonly Dictionary<PooledEnemy, ObjectPool<PooledEnemy>> pools = new Dictionary<PooledEnemy, ObjectPool<PooledEnemy>>();
+    Camera cam;
+    Transform player;
+
+    void Start()
+    {
+        cam = Camera.main;
+        GameObject p = GameObject.FindWithTag("Player");
+        if (p != null) player = p.transform;
+        StartCoroutine(RunWaves());
+    }
+
+    IEnumerator RunWaves()
+    {
+        BreakEndsAt = Time.time + firstWaveDelay;
+        yield return new WaitForSeconds(firstWaveDelay);
+        BreakEndsAt = -1f;
+
+        int index = 0;
+        int loop = 0;
+        while (true)
+        {
+            WaveSet.Wave wave = waveSet.waves[index];
+            float countScale = 1f + loop * waveSet.extraCountPerLoop;
+
+            WaveNumber++;
+            RemainingToSpawn = 0;
+            foreach (WaveSet.SpawnGroup g in wave.groups) RemainingToSpawn += Mathf.RoundToInt(g.count * countScale);
+            WaveStarted?.Invoke(WaveNumber);
+
+            foreach (WaveSet.SpawnGroup g in wave.groups) StartCoroutine(SpawnGroup(g, countScale));
+
+            // The wave is over when nothing is left to spawn and nothing spawned is alive.
+            yield return new WaitUntil(() => RemainingToSpawn == 0 && AliveCount == 0);
+            WaveCleared?.Invoke(WaveNumber);
+
+            BreakEndsAt = Time.time + wave.breakSeconds;
+            yield return new WaitForSeconds(wave.breakSeconds);
+            BreakEndsAt = -1f;
+
+            index++;
+            if (index >= waveSet.waves.Length)
+            {
+                if (!waveSet.endless) yield break;
+                index = waveSet.waves.Length - 1;      // keep repeating the last wave, bigger each time
+                loop++;
+            }
+        }
+    }
+
+    IEnumerator SpawnGroup(WaveSet.SpawnGroup group, float countScale)
+    {
+        if (group.startDelay > 0f) yield return new WaitForSeconds(group.startDelay);
+        int count = Mathf.RoundToInt(group.count * countScale);
+        for (int i = 0; i < count; i++)
+        {
+            Spawn(group.prefab);
+            RemainingToSpawn--;
+            if (i < count - 1) yield return new WaitForSeconds(group.interval);
+        }
+    }
+
+    void Spawn(PooledEnemy prefab)
+    {
+        SpawnPoint point = ChoosePoint();
+        if (point == null) { Debug.LogWarning("No spawn points in the scene.", this); return; }
+
+        PooledEnemy enemy = PoolFor(prefab).Get();
+        enemy.Respawn(point.transform.position, point.transform.rotation);
+        AliveCount++;
+    }
+
+    SpawnPoint ChoosePoint()
+    {
+        List<SpawnPoint> good = ListPool<SpawnPoint>.Get();
+        SpawnPoint farthest = null;
+        float farthestDistance = -1f;
+
+        foreach (SpawnPoint p in SpawnPoint.All)
+        {
+            float distance = player != null ? Vector3.Distance(p.transform.position, player.position) : 999f;
+            if (distance > farthestDistance) { farthest = p; farthestDistance = distance; }
+            if (distance < minDistanceFromPlayer) continue;          // too close
+            if (cam != null && p.IsVisibleFrom(cam, viewBlockers)) continue;  // in plain view
+            good.Add(p);
+        }
+
+        SpawnPoint chosen = good.Count > 0 ? good[UnityEngine.Random.Range(0, good.Count)] : farthest;
+        ListPool<SpawnPoint>.Release(good);
+        return chosen;
+    }
+
+    ObjectPool<PooledEnemy> PoolFor(PooledEnemy prefab)
+    {
+        if (pools.TryGetValue(prefab, out ObjectPool<PooledEnemy> pool)) return pool;
+
+        pool = new ObjectPool<PooledEnemy>(
+            createFunc: () =>
+            {
+                PooledEnemy e = Instantiate(prefab, transform);
+                e.Died += OnEnemyDied;
+                e.ReadyToReuse += r => pools[prefab].Release(r);
+                return e;
+            },
+            actionOnGet: e => e.gameObject.SetActive(true),
+            actionOnRelease: e => e.gameObject.SetActive(false),
+            actionOnDestroy: e => Destroy(e.gameObject),
+            collectionCheck: false,
+            defaultCapacity: 10,
+            maxSize: 100);
+        pools[prefab] = pool;
+        return pool;
+    }
+
+    void OnEnemyDied(PooledEnemy enemy)
+    {
+        AliveCount--;
+    }
+}
+```
+</Script>
+
+<Script file="WaveHud.cs" on="a TextMeshPro text in a screen-space Canvas">
+```csharp
+using TMPro;
+using UnityEngine;
+
+public class WaveHud : MonoBehaviour
+{
+    [SerializeField] WaveSpawner spawner;
+    [SerializeField] TMP_Text label;
+    [SerializeField] TMP_Text banner;      // big centred text for "Wave 3"
+    [SerializeField] float bannerSeconds = 2f;
+
+    float hideBannerAt;
+
+    void OnEnable()
+    {
+        spawner.WaveStarted += OnWaveStarted;
+        spawner.WaveCleared += OnWaveCleared;
+    }
+
+    void OnDisable()
+    {
+        spawner.WaveStarted -= OnWaveStarted;
+        spawner.WaveCleared -= OnWaveCleared;
+    }
+
+    void OnWaveStarted(int wave) => ShowBanner($"Wave {wave}");
+    void OnWaveCleared(int wave) => ShowBanner("Wave cleared");
+
+    void ShowBanner(string text)
+    {
+        banner.text = text;
+        banner.gameObject.SetActive(true);
+        hideBannerAt = Time.time + bannerSeconds;
+    }
+
+    void Update()
+    {
+        if (banner.gameObject.activeSelf && Time.time >= hideBannerAt) banner.gameObject.SetActive(false);
+
+        if (spawner.BreakEndsAt > Time.time)
+        {
+            int seconds = Mathf.CeilToInt(spawner.BreakEndsAt - Time.time);
+            label.text = $"Next wave in {seconds}";
+        }
+        else
+        {
+            int left = spawner.AliveCount + spawner.RemainingToSpawn;
+            label.text = $"Wave {spawner.WaveNumber}   Enemies left: {left}";
+        }
+    }
+}
+```
+</Script>
+
+<Steps title="Build the arena">
+
+1. Make an arena: a floor about 40 × 40 m with cover, a few walls and two raised areas joined by ramps. Bake the NavMesh.
+2. Make two or three enemy prefabs from lesson 4-4's enemy (`EnemyBody`, `BtEnemy`, `GuardSenses`, `EnemyGun`, `Health`): a fast weak **Grunt**, a normal **Rifle**, and a slow, big **Brute** (higher health, larger scale and its own agent type from lesson 4-2). Add `PooledEnemy` to each. Untick **Destroy On Death** on their `Health`.
+3. Place eight or so `SpawnPoint` objects around the edges, behind walls and in doorways.
+4. **Create → Play Mode → Wave Set** named `ArenaWaves`. Add ten waves. Start small (wave 1: 4 grunts, 1.5 s apart) and grow: more enemies, shorter gaps, rifles from wave 3, a brute in waves 5 and 10, two groups starting at different times from wave 6. Breaks of 6–8 seconds.
+5. Add an empty `WaveDirector` with `WaveSpawner`, set **Wave Set** and **View Blockers** (the walls' layer).
+6. Add two TextMeshPro texts to a Canvas: a small one top-centre and a large one in the middle for the banner. Add `WaveHud` with both.
+
+</Steps>
+
+Play. A countdown, then "Wave 1", and enemies arrive from points you can't see. Kill them all and "Wave cleared", a break, the next wave. Pause the game during wave 4 and look at `WaveDirector` in the Hierarchy: the same enemy objects are being reused, some switched off waiting for their turn.
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### One coroutine runs the whole game
+
+`RunWaves` reads like a description of the game: wait, start a wave, wait until it's cleared, rest, next. `WaitUntil` takes a condition and checks it each frame, so "until nothing is left to spawn and nothing is alive" is one line. The groups of a wave each run in their own coroutine, which is how two groups overlap in time.
+
+### Counting alive enemies
+
+`AliveCount` goes up on every spawn and down on every death. `RemainingToSpawn` counts down as groups spawn. A wave can't end early because the last group hasn't appeared yet; both have to reach zero. The event-based count means nothing has to search the scene for enemies each frame.
+
+### Pooling enemies is harder than pooling sparks
+
+An enemy has a lot of state: health, a dead animator pose, switched-off colliders, an agent that was disabled. `Respawn` puts each back: `ResetHealth`, colliders as they were *at the start* (not all on), `agent.Warp` (setting `transform.position` on an agent fights the agent), and `animator.Rebind` to snap the skeleton back to its default pose. Anything you add to an enemy later that changes when it dies needs a line here too. That's the price of pooling, and why it's worth doing only for things spawned often.
+
+### Choosing a spawn point
+
+A point is skipped if it's too close to the player or the player can see it. "Can see" is two checks: `WorldToViewportPoint` says whether the point is inside the camera's view (0 to 1 on both axes, and in front: `z > 0`), and a `Linecast` says whether a wall hides it. If every point is ruled out, the farthest one is used, so a wave never stalls. `ListPool` lends a temporary list without allocating a new one each time.
+
+### Endless mode
+
+After the last wave, the index stays on the last wave and `loop` goes up. Counts are multiplied by `1 + loop × 0.3`, so wave 11 is 30% bigger than wave 10, wave 12 60% bigger, and so on until the player can't keep up. That's the whole difficulty curve, all from the asset.
+
+<Callout kind="core" title="Pacing">
+Good wave games breathe: a hard wave, then a short easy one, then harder again. A break should be long enough to reload and move, never long enough to get bored. Watch someone else play your waves; where they wander around waiting, shorten the break; where they die without understanding why, spread the spawns out.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| The wave never ends | An enemy died without raising `Died`, or **Destroy On Death** is ticked | Untick it; the pool handles bodies |
+| Reused enemies are already dead | `ResetHealth` not called | `Respawn` must run on every `Get` |
+| Enemies appear but don't move | The agent was disabled on death | `Respawn` enables it before `Warp` |
+| Enemies spawn in front of the player | No walls in **View Blockers**, or every point is visible | Set the layer; add points behind cover |
+| Respawned enemies are lying down | The Animator kept its death pose | `animator.Rebind()` in `Respawn` |
+| The block zone is always on after respawn | Colliders were all switched on | Restore each collider's starting state, as the code does |
+| `NullReferenceException` in the HUD | `banner` not set | Drag both texts into `WaveHud` |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why keep the waves in a ScriptableObject asset?', o:['It runs faster','You tune waves many times, and editing an asset is quicker and safer than editing code','Coroutines require it','It saves memory'], a:1, w:'The timetable is data. Designers can balance it without touching code.'},
+  {q:'When does a wave end in this spawner?', o:['After a fixed time','When nothing is left to spawn and nothing spawned is still alive','When the player presses a key','When half the enemies die'], a:1, w:'Both counts reaching zero means every enemy of the wave appeared and was beaten.'},
+  {q:'Why use agent.Warp when reusing an enemy?', o:['It is faster','Setting transform.position on a NavMeshAgent fights the agent; Warp moves it properly onto the NavMesh','Warp resets health','It is the only way to rotate'], a:1, w:'The agent owns the position; Warp tells it about the jump.'},
+  {q:'How does the spawner avoid spawning in plain view?', o:['It spawns underground','It skips points inside the camera view with no wall between, and points too close','It turns the camera away','It only spawns behind the player\'s back'], a:1, w:'A viewport check plus a Linecast decides "visible"; distance rules out close points.'},
+  {q:'What makes endless mode harder each loop?', o:['Enemies get new weapons','The last wave\'s counts are multiplied by a growing factor','The timer speeds up','Health drops'], a:1, w:'Each loop adds extraCountPerLoop to the multiplier.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Tougher enemies later
+
+Make enemies' health grow by 10% each wave.
+
+<details>
+<summary>Show a solution</summary>
+
+`Health` keeps its maximum private, so give it a way to change it:
+
+```csharp
+// in Health.cs
+public void SetMax(float newMax, bool refill = true)
+{
+    maxHealth = newMax;
+    if (refill) Current = maxHealth;
+}
+```
+
+In `PooledEnemy`, remember the prefab's base health in `Awake` (`baseMax = health.Max;`), and give `Respawn` a multiplier: `health.SetMax(baseMax * healthScale);` instead of `ResetHealth()`. The spawner passes `1f + (WaveNumber - 1) * 0.1f`.
+</details>
+
+### 2. Spawn effects and warnings
+
+Show a glowing marker at a spawn point one second before an enemy appears there, so players aren't surprised by enemies popping in.
+
+<details>
+<summary>Show a solution</summary>
+
+Split `Spawn` into choosing and appearing:
+
+```csharp
+[SerializeField] PooledEffect spawnWarning;   // from lesson 3-6, Lifetime 1.2
+
+IEnumerator SpawnWithWarning(PooledEnemy prefab)
+{
+    SpawnPoint point = ChoosePoint();
+    if (point == null) yield break;
+    EffectPool.Spawn(spawnWarning, point.transform.position, Quaternion.identity);
+    yield return new WaitForSeconds(1f);
+    PooledEnemy enemy = PoolFor(prefab).Get();
+    enemy.Respawn(point.transform.position, point.transform.rotation);
+    AliveCount++;
+}
+```
+
+Call it with `StartCoroutine` from `SpawnGroup`. Count the enemy in `RemainingToSpawn` until it actually appears, or the wave could end during the warning: move `RemainingToSpawn--` inside, after `AliveCount++`.
+</details>
+
+### 3. Budget waves
+
+Replace the hand-written list with a budget: wave *n* has `10 + 6n` points to spend, grunts cost 2, rifles 4, brutes 15, and the spawner picks randomly among what it can afford.
+
+<details>
+<summary>Show a solution</summary>
+
+```csharp
+[Serializable] public struct Priced { public PooledEnemy prefab; public int cost; public int fromWave; }
+[SerializeField] Priced[] menu;
+
+List<PooledEnemy> BuyWave(int wave)
+{
+    int budget = 10 + 6 * wave;
+    var bought = new List<PooledEnemy>();
+    var options = new List<Priced>();
+    while (true)
+    {
+        options.Clear();
+        foreach (Priced p in menu) if (p.cost <= budget && wave >= p.fromWave) options.Add(p);
+        if (options.Count == 0) break;
+        Priced pick = options[UnityEngine.Random.Range(0, options.Count)];
+        bought.Add(pick.prefab);
+        budget -= pick.cost;
+    }
+    return bought;
+}
+```
+
+Spawn the bought list one by one with a short interval. Waves become different each time you play, and difficulty still grows steadily because the budget does.
+</details>

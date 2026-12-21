@@ -368,6 +368,8 @@ namespace UnityEngine
         public static int RaycastNonAlloc(Vector3 origin, Vector3 direction, RaycastHit[] results, float maxDistance, int layerMask, QueryTriggerInteraction q = QueryTriggerInteraction.UseGlobal) => 0;
         public static int RaycastNonAlloc(Ray ray, RaycastHit[] results, float maxDistance, int layerMask, QueryTriggerInteraction q = QueryTriggerInteraction.UseGlobal) => 0;
         public static bool Linecast(Vector3 start, Vector3 end, int layerMask) => false;
+        public static bool Linecast(Vector3 start, Vector3 end, int layerMask, QueryTriggerInteraction q) => false;
+        public static bool Linecast(Vector3 start, Vector3 end) => false;
         public static bool SphereCast(Vector3 origin, float radius, Vector3 direction, out RaycastHit hitInfo, float maxDistance, int layerMask, QueryTriggerInteraction q) { hitInfo = default; return false; }
         public static bool SphereCast(Ray ray, float radius, out RaycastHit hitInfo, float maxDistance, int layerMask) { hitInfo = default; return false; }
         public static bool BoxCast(Vector3 center, Vector3 halfExtents, Vector3 direction, out RaycastHit hitInfo, Quaternion orientation, float maxDistance, int layerMask) { hitInfo = default; return false; }
@@ -407,6 +409,7 @@ namespace UnityEngine
         public static Camera main => throw null;
         public float fieldOfView { get; set; } public float nearClipPlane { get; set; }
         public Ray ScreenPointToRay(Vector3 pos) => default;
+        public Vector3 WorldToViewportPoint(Vector3 position) => default; public Vector3 ViewportToWorldPoint(Vector3 position) => default; public Vector3 ScreenToWorldPoint(Vector3 position) => default;
         public Ray ViewportPointToRay(Vector3 pos) => default;
         public Vector3 WorldToScreenPoint(Vector3 position) => default;
     }
@@ -495,6 +498,7 @@ namespace UnityEngine
         public void ResetTrigger(int id) { } public void ResetTrigger(string name) { }
         public void SetLayerWeight(int layerIndex, float weight) { } public float GetLayerWeight(int layerIndex) => 0; public int GetLayerIndex(string layerName) => 0;
         public void CrossFade(string stateName, float normalizedTransitionDuration) { } public void CrossFadeInFixedTime(string stateName, float fixedTransitionDuration) { }
+        public void Rebind() { } public void Update(float deltaTime) { } public void WriteDefaultValues() { }
         public void Play(string stateName) { }
         public AnimatorStateInfo GetCurrentAnimatorStateInfo(int layerIndex) => default;
         public Transform GetBoneTransform(HumanBodyBones humanBoneId) => throw null;
@@ -532,7 +536,7 @@ namespace UnityEngine
     [AttributeUsage(AttributeTargets.Field)] public sealed class MinAttribute : Attribute { public MinAttribute(float min) { } }
     [AttributeUsage(AttributeTargets.Field, AllowMultiple = true)] public sealed class SpaceAttribute : Attribute { public SpaceAttribute() { } public SpaceAttribute(float height) { } }
     [AttributeUsage(AttributeTargets.Field)] public sealed class TextAreaAttribute : Attribute { public TextAreaAttribute() { } }
-    [AttributeUsage(AttributeTargets.Class, AllowMultiple = true)] public sealed class RequireComponent : Attribute { public RequireComponent(Type t) { } public RequireComponent(Type t, Type t2) { } }
+    [AttributeUsage(AttributeTargets.Class, AllowMultiple = true)] public sealed class RequireComponent : Attribute { public RequireComponent(Type t) { } public RequireComponent(Type t, Type t2) { } public RequireComponent(Type t, Type t2, Type t3) { } }
     [AttributeUsage(AttributeTargets.Class)] public sealed class DisallowMultipleComponent : Attribute { }
     [AttributeUsage(AttributeTargets.Class)] public sealed class AddComponentMenu : Attribute { public AddComponentMenu(string menuName) { } }
     [AttributeUsage(AttributeTargets.Class)] public sealed class CreateAssetMenuAttribute : Attribute { public string fileName { get; set; } public string menuName { get; set; } public int order { get; set; } }
@@ -583,7 +587,7 @@ namespace UnityEngine.AI
 {
     public enum ObstacleAvoidanceType { NoObstacleAvoidance, LowQualityObstacleAvoidance, MedQualityObstacleAvoidance, GoodQualityObstacleAvoidance, HighQualityObstacleAvoidance }
     public enum NavMeshPathStatus { PathComplete, PathPartial, PathInvalid }
-    public class NavMeshPath { public NavMeshPathStatus status => default; public Vector3[] corners => null; }
+    public class NavMeshPath { public NavMeshPathStatus status => default; public Vector3[] corners => null; public int GetCornersNonAlloc(Vector3[] results) => 0; public void ClearCorners() { } }
     public class NavMeshAgent : Behaviour
     {
         public bool SetDestination(Vector3 target) => true;
@@ -593,13 +597,36 @@ namespace UnityEngine.AI
         public bool isOnNavMesh => true; public NavMeshPathStatus pathStatus => default;
         public void ResetPath() { } public bool Warp(Vector3 newPosition) => true;
         public bool CalculatePath(Vector3 targetPosition, NavMeshPath path) => true;
+        public bool autoTraverseOffMeshLink { get; set; } public bool isOnOffMeshLink => false; public OffMeshLinkData currentOffMeshLinkData => default; public OffMeshLinkData nextOffMeshLinkData => default;
+        public void CompleteOffMeshLink() { } public void SetAreaCost(int areaIndex, float areaCost) { } public float GetAreaCost(int areaIndex) => 0; public int areaMask { get; set; }
+        public int avoidancePriority { get; set; } public ObstacleAvoidanceType obstacleAvoidanceType { get; set; } public float radius { get; set; } public float height { get; set; } public int agentTypeID { get; set; }
+        public Vector3 nextPosition { get; set; } public NavMeshPath path { get; set; } public bool SetPath(NavMeshPath path) => true; public float baseOffset { get; set; } public void Move(Vector3 offset) { } public bool isPathStale => false;
+        public Vector3 steeringTarget => default; public bool autoRepath { get; set; } public bool autoBraking { get; set; }
     }
-    public struct NavMeshHit { public Vector3 position => default; public bool hit => false; public float distance => 0; }
+    public enum OffMeshLinkType { LinkTypeManual, LinkTypeDropDown, LinkTypeJumpAcross }
+    public struct OffMeshLinkData { public Vector3 startPos => default; public Vector3 endPos => default; public bool valid => false; public bool activated => false; public OffMeshLinkType linkType => default; public Object owner => null; }
+    public enum NavMeshObstacleShape { Capsule, Box }
+    public class NavMeshObstacle : Behaviour { public bool carving { get; set; } public bool carveOnlyStationary { get; set; } public float carvingMoveThreshold { get; set; } public float carvingTimeToStationary { get; set; } public NavMeshObstacleShape shape { get; set; } public Vector3 size { get; set; } public Vector3 center { get; set; } public float radius { get; set; } public float height { get; set; } public Vector3 velocity { get; set; } }
+    public struct NavMeshHit { public Vector3 position => default; public Vector3 normal => default; public bool hit => false; public float distance => 0; public int mask => 0; }
+    public class NavMeshData : Object { }
     public static class NavMesh
     {
         public const int AllAreas = -1;
         public static bool SamplePosition(Vector3 sourcePosition, out NavMeshHit hit, float maxDistance, int areaMask) { hit = default; return false; }
+        public static bool CalculatePath(Vector3 sourcePosition, Vector3 targetPosition, int areaMask, NavMeshPath path) => false;
+        public static int GetAreaFromName(string areaName) => 0; public static float GetAreaCost(int areaIndex) => 0; public static void SetAreaCost(int areaIndex, float cost) { }
+        public static bool Raycast(Vector3 sourcePosition, Vector3 targetPosition, out NavMeshHit hit, int areaMask) { hit = default; return false; }
+        public static bool FindClosestEdge(Vector3 sourcePosition, out NavMeshHit hit, int areaMask) { hit = default; return false; }
     }
+}
+
+namespace Unity.AI.Navigation
+{
+    using UnityEngine;
+    public class NavMeshSurface : Behaviour { public void BuildNavMesh() { } public AsyncOperation UpdateNavMesh(UnityEngine.AI.NavMeshData data) => null; public UnityEngine.AI.NavMeshData navMeshData { get; set; } public int agentTypeID { get; set; } public void RemoveData() { } public void AddData() { } }
+    public class NavMeshLink : Behaviour { public Vector3 startPoint { get; set; } public Vector3 endPoint { get; set; } public float width { get; set; } public bool bidirectional { get; set; } public int area { get; set; } public float costModifier { get; set; } public void UpdateLink() { } public Transform startTransform { get; set; } public Transform endTransform { get; set; } public bool activated { get; set; } }
+    public class NavMeshModifier : Behaviour { public bool overrideArea { get; set; } public int area { get; set; } public bool ignoreFromBuild { get; set; } }
+    public class NavMeshModifierVolume : Behaviour { public int area { get; set; } public Vector3 size { get; set; } public Vector3 center { get; set; } }
 }
 
 namespace UnityEngine.UI

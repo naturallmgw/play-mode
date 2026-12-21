@@ -1,0 +1,710 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Senses: sight, hearing and memory"
+world: a
+module: a3
+meta: about 2 hours · after lessons 4-1 and 4-2 · 5 scripts · 5-question quiz · 3 exercises
+lede: "The guard from lesson 4-1 either sees you or doesn't. Real stealth needs shades of grey: a guard who glimpses you at the edge of its vision grows suspicious and comes to look, hears your footsteps more when you run than when you crouch, hears gunshots through walls (but less), remembers where you were, searches around that spot, and shouts for its friends once it's sure. You'll build that with an awareness meter, a noise system and a five-state guard."
+video: a3-yIuXTOo0
+videoNote: "Zeus GameDev Academy adds hearing to an enemy that investigates noises. This lesson uses the same event idea, adds a gradual awareness meter, and shares alerts between guards."
+more:
+  - mBGUY7EUxXQ
+buildsOn:
+  - navmesh
+  - ammo-switching
+next:
+  href: lessons/state-machines/
+  label: "Next: state machines and behaviour trees"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Awareness, not a switch
+
+<Fig name="a3-senses" wide caption="<b>Left:</b> seeing you fills the meter fast in the middle of the guard's view and up close, slowly at the edges and far away. Noises have a radius; walls halve it. <b>Right:</b> the meter drives the guard's state: past 0.3 it's suspicious and comes to look; at 1 it fights and calls for help." />
+
+Three ideas make stealth feel fair:
+
+- **Gradual detection.** A meter from 0 to 1 that fills while the guard can see you and drains when it can't. The player gets a moment to duck back out of sight, and the "?" over the guard's head tells them they're close to being caught.
+- **Noise as events.** Anything that makes a sound (a footstep, a gunshot, a thrown bottle) announces it once: *here, this loud*. Every guard decides for itself whether it was close enough to hear. Nothing has to know who's listening.
+- **Memory.** A guard that loses sight of you doesn't forget you. It remembers the last place and time it had a clue, goes there, and searches nearby before giving up.
+
+## <span class="sec-tag">Step 1</span>Noises
+
+<Script file="NoiseEvents.cs" on="nothing: a static class any script can call">
+```csharp
+using System;
+using UnityEngine;
+
+public struct Noise
+{
+    public Vector3 Position;
+    public float Radius;       // heard by anyone within this many metres (in the open)
+    public float Alarm;        // how alarming: 0.4 a footstep, 0.8 a gunshot
+    public GameObject Source;
+
+    public Noise(Vector3 position, float radius, float alarm, GameObject source)
+    {
+        Position = position;
+        Radius = radius;
+        Alarm = alarm;
+        Source = source;
+    }
+}
+
+public static class NoiseEvents
+{
+    public static event Action<Noise> Made;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    static void ResetStatics()
+    {
+        Made = null;          // no listeners left over from the last play session
+    }
+
+    public static void Make(Vector3 position, float radius, float alarm, GameObject source)
+    {
+        Made?.Invoke(new Noise(position, radius, alarm, source));
+    }
+}
+```
+</Script>
+
+<Script file="PlayerNoise.cs" on="the player">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class PlayerNoise : MonoBehaviour
+{
+    [SerializeField] CharacterController controller;
+    [SerializeField] WeaponHolder weapons;
+
+    [Header("Footsteps")]
+    [SerializeField] float metresPerStep = 0.8f;
+    [Tooltip("Footstep radius at walking speed; it grows with speed.")]
+    [SerializeField] float walkRadius = 4f;
+    [SerializeField] float walkSpeed = 2f;
+    [SerializeField, Range(0f, 1f)] float crouchMultiplier = 0.3f;
+
+    [Header("Gunshots")]
+    [SerializeField] float gunshotRadius = 40f;
+
+    InputAction crouchAction;
+    float distanceSinceStep;
+    Gun gun;
+
+    void Start()
+    {
+        crouchAction = InputSystem.actions.FindAction("Crouch");
+    }
+
+    void OnEnable()
+    {
+        if (weapons == null) return;
+        weapons.WeaponChanged += OnWeaponChanged;
+        if (weapons.Current != null) OnWeaponChanged(weapons.Current);
+    }
+
+    void OnDisable()
+    {
+        if (weapons != null) weapons.WeaponChanged -= OnWeaponChanged;
+        if (gun != null) gun.Fired -= OnFired;
+    }
+
+    void OnWeaponChanged(Weapon weapon)
+    {
+        if (gun != null) gun.Fired -= OnFired;
+        gun = weapon.GetComponent<Gun>();
+        if (gun != null) gun.Fired += OnFired;
+    }
+
+    void OnFired(Gun firedGun)
+    {
+        NoiseEvents.Make(firedGun.transform.position, gunshotRadius, 0.8f, gameObject);
+    }
+
+    void Update()
+    {
+        if (!controller.isGrounded) return;
+
+        Vector3 flat = controller.velocity;
+        flat.y = 0f;
+        float speed = flat.magnitude;
+        distanceSinceStep += speed * Time.deltaTime;
+        if (distanceSinceStep < metresPerStep) return;
+        distanceSinceStep = 0f;
+
+        // Louder the faster you go: running is about twice as loud as walking.
+        float radius = walkRadius * Mathf.Max(0.5f, speed / walkSpeed);
+        if (crouchAction != null && crouchAction.IsPressed()) radius *= crouchMultiplier;
+        NoiseEvents.Make(transform.position, radius, 0.4f, gameObject);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 2</span>Senses
+
+<Script file="GuardSenses.cs" on="each guard">
+```csharp
+using System;
+using UnityEngine;
+
+public class GuardSenses : MonoBehaviour
+{
+    [Header("Sight")]
+    [SerializeField] Transform eyes;
+    [SerializeField] float sightRange = 20f;
+    [SerializeField] float fieldOfView = 120f;
+    [Tooltip("The middle of the view, where the guard notices fastest.")]
+    [SerializeField] float centralAngle = 40f;
+    [Tooltip("What blocks sight, plus the Player layer.")]
+    [SerializeField] LayerMask sightMask = ~0;
+    [Tooltip("Awareness gained per second when seen close up, straight ahead.")]
+    [SerializeField] float noticeRate = 1.5f;
+    [Tooltip("Awareness lost per second while nothing is seen.")]
+    [SerializeField] float forgetRate = 0.12f;
+
+    [Header("Hearing")]
+    [SerializeField] float hearingMultiplier = 1f;
+    [Tooltip("Noises heard through a wall reach this fraction as far.")]
+    [SerializeField, Range(0f, 1f)] float throughWalls = 0.5f;
+    [SerializeField] LayerMask wallMask = 1;
+
+    [Header("Memory")]
+    [SerializeField] float memorySeconds = 30f;
+
+    public float Awareness { get; private set; }            // 0 calm .. 1 certain
+    public bool CanSeeTarget { get; private set; }
+    public Transform Target { get; private set; }
+    public Vector3 LastKnownPosition { get; private set; }
+    public float LastKnownTime { get; private set; } = -999f;
+    public bool HasLead => Time.time - LastKnownTime < memorySeconds;
+
+    public event Action<Noise> HeardNoise;
+
+    void Awake()
+    {
+        if (eyes == null) eyes = transform;
+        GameObject player = GameObject.FindWithTag("Player");
+        if (player != null) Target = player.transform;
+    }
+
+    void OnEnable()  { NoiseEvents.Made += OnNoise; }
+    void OnDisable() { NoiseEvents.Made -= OnNoise; }
+
+    void Update()
+    {
+        CanSeeTarget = CheckSight(out float visibility);
+        if (CanSeeTarget)
+        {
+            Awareness = Mathf.Min(1f, Awareness + noticeRate * visibility * Time.deltaTime);
+            Remember(Target.position);
+        }
+        else
+        {
+            Awareness = Mathf.Max(0f, Awareness - forgetRate * Time.deltaTime);
+        }
+    }
+
+    bool CheckSight(out float visibility)
+    {
+        visibility = 0f;
+        if (Target == null) return false;
+
+        Vector3 chest = Target.position + Vector3.up * 1.2f;
+        Vector3 toTarget = chest - eyes.position;
+        float distance = toTarget.magnitude;
+        if (distance > sightRange) return false;
+
+        float angle = Vector3.Angle(eyes.forward, toTarget);
+        if (angle > fieldOfView * 0.5f) return false;
+
+        if (!Physics.Raycast(eyes.position, toTarget / distance, out RaycastHit hit, distance + 0.5f, sightMask, QueryTriggerInteraction.Ignore)) return false;
+        if (hit.transform.root != Target.root) return false;
+
+        // Close and central fills the meter fast; far and at the edge, slowly.
+        float closeness = 1f - distance / sightRange;
+        float central = angle <= centralAngle * 0.5f ? 1f : 0.35f;
+        visibility = Mathf.Lerp(0.15f, 1f, closeness) * central;
+        return true;
+    }
+
+    void OnNoise(Noise noise)
+    {
+        if (noise.Source != null && noise.Source.transform.root == transform.root) return;   // its own noises
+
+        float radius = noise.Radius * hearingMultiplier;
+        if (Physics.Linecast(eyes.position, noise.Position, wallMask, QueryTriggerInteraction.Ignore)) radius *= throughWalls;
+        if ((noise.Position - eyes.position).sqrMagnitude > radius * radius) return;
+
+        Remember(noise.Position);
+        RaiseAwareness(noise.Alarm);
+        HeardNoise?.Invoke(noise);
+    }
+
+    public void Remember(Vector3 position)
+    {
+        LastKnownPosition = position;
+        LastKnownTime = Time.time;
+    }
+
+    public void RaiseAwareness(float level)
+    {
+        Awareness = Mathf.Max(Awareness, Mathf.Clamp01(level));
+    }
+
+    public void CalmDown(float level)
+    {
+        Awareness = Mathf.Min(Awareness, level);
+    }
+
+    void OnDrawGizmosSelected()
+    {
+        Transform from = eyes != null ? eyes : transform;
+        Gizmos.color = Color.yellow;
+        Gizmos.DrawRay(from.position, Quaternion.Euler(0f, -fieldOfView * 0.5f, 0f) * from.forward * sightRange);
+        Gizmos.DrawRay(from.position, Quaternion.Euler(0f, fieldOfView * 0.5f, 0f) * from.forward * sightRange);
+        Gizmos.color = new Color(1f, 0.5f, 0f);
+        Gizmos.DrawRay(from.position, Quaternion.Euler(0f, -centralAngle * 0.5f, 0f) * from.forward * sightRange);
+        Gizmos.DrawRay(from.position, Quaternion.Euler(0f, centralAngle * 0.5f, 0f) * from.forward * sightRange);
+        if (Application.isPlaying && HasLead)
+        {
+            Gizmos.color = Color.red;
+            Gizmos.DrawWireSphere(LastKnownPosition, 0.4f);
+        }
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 3</span>The guard
+
+<Script file="Guard.cs" on="each guard, next to GuardSenses">
+```csharp
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.AI;
+
+[RequireComponent(typeof(NavMeshAgent), typeof(GuardSenses), typeof(Health))]
+public class Guard : MonoBehaviour
+{
+    public enum State { Patrol, Suspicious, Investigate, Search, Combat, Dead }
+
+    [SerializeField] Transform[] waypoints;
+    [SerializeField] float walkSpeed = 1.8f;
+    [SerializeField] float runSpeed = 4.5f;
+    [SerializeField, Range(0f, 1f)] float suspicionThreshold = 0.3f;
+    [SerializeField] float suspiciousSeconds = 2f;
+    [SerializeField] float searchRadius = 6f;
+    [SerializeField] int searchPoints = 3;
+    [Tooltip("In combat: give up and search after this long without a clue.")]
+    [SerializeField] float loseTargetSeconds = 5f;
+    [SerializeField] float preferredDistance = 8f;
+    [SerializeField] float turnSpeed = 300f;
+    [Tooltip("Guards within this distance come to help when this one enters combat.")]
+    [SerializeField] float callForHelpRadius = 25f;
+    [SerializeField] AudioSource voice;
+    [SerializeField] AudioClip huhClip, alarmClip;
+
+    public State Current { get; private set; }
+    public float Awareness => senses.Awareness;
+
+    static readonly List<Guard> all = new List<Guard>();
+
+    NavMeshAgent agent;
+    GuardSenses senses;
+    Health health;
+    EnemyGun gun;
+    float stateStart;
+    int waypointIndex;
+    int searchPointsLeft;
+
+    void Awake()
+    {
+        agent = GetComponent<NavMeshAgent>();
+        senses = GetComponent<GuardSenses>();
+        health = GetComponent<Health>();
+        gun = GetComponent<EnemyGun>();
+    }
+
+    void OnEnable()
+    {
+        all.Add(this);
+        health.Damaged += OnDamaged;
+        health.Died += OnDied;
+    }
+
+    void OnDisable()
+    {
+        all.Remove(this);
+        health.Damaged -= OnDamaged;
+        health.Died -= OnDied;
+    }
+
+    void Start() => SwitchTo(State.Patrol);
+
+    void Update()
+    {
+        if (Current == State.Dead) return;
+
+        // Certainty always wins: from any state, full awareness means fight.
+        if (Current != State.Combat && senses.Awareness >= 1f) { SwitchTo(State.Combat); return; }
+
+        switch (Current)
+        {
+            case State.Patrol: Patrol(); break;
+            case State.Suspicious: Suspicious(); break;
+            case State.Investigate: Investigate(); break;
+            case State.Search: Search(); break;
+            case State.Combat: Combat(); break;
+        }
+    }
+
+    // ---------- states ----------
+
+    void Patrol()
+    {
+        if (senses.Awareness >= suspicionThreshold && senses.HasLead) { SwitchTo(State.Suspicious); return; }
+        if (waypoints.Length > 0 && Arrived())
+        {
+            waypointIndex = (waypointIndex + 1) % waypoints.Length;
+            agent.SetDestination(waypoints[waypointIndex].position);
+        }
+    }
+
+    void Suspicious()
+    {
+        // Stop and stare at the spot. Keep watching lets the meter keep filling.
+        Face(senses.LastKnownPosition);
+        if (TimeInState() >= suspiciousSeconds) SwitchTo(State.Investigate);
+    }
+
+    void Investigate()
+    {
+        agent.speed = senses.Awareness > 0.6f ? runSpeed : walkSpeed;
+        agent.SetDestination(senses.LastKnownPosition);    // follows new clues as they come
+        if (Arrived()) SwitchTo(State.Search);
+    }
+
+    void Search()
+    {
+        // A new clue since the search began: go and look at that instead.
+        if (senses.LastKnownTime > stateStart + 0.1f) { SwitchTo(State.Investigate); return; }
+        if (!Arrived()) return;
+
+        if (searchPointsLeft-- <= 0)
+        {
+            senses.CalmDown(0.1f);
+            SwitchTo(State.Patrol);
+            return;
+        }
+        GoToRandomPointNear(senses.LastKnownPosition);
+    }
+
+    void Combat()
+    {
+        if (senses.CanSeeTarget)
+        {
+            senses.RaiseAwareness(1f);
+            Vector3 target = senses.Target.position;
+            float distance = Vector3.Distance(transform.position, target);
+            agent.SetDestination(distance > preferredDistance ? target : transform.position);
+            Face(target);
+            if (gun != null) gun.TryFireAt(target + Vector3.up * 1.2f);
+        }
+        else
+        {
+            agent.SetDestination(senses.LastKnownPosition);
+            if (Time.time - senses.LastKnownTime > loseTargetSeconds)
+            {
+                senses.CalmDown(0.7f);
+                SwitchTo(State.Search);
+            }
+        }
+    }
+
+    void SwitchTo(State next)
+    {
+        Current = next;
+        stateStart = Time.time;
+        agent.isStopped = false;
+        agent.updateRotation = true;
+
+        switch (next)
+        {
+            case State.Patrol:
+                agent.speed = walkSpeed;
+                if (waypoints.Length > 0) agent.SetDestination(waypoints[waypointIndex].position);
+                break;
+            case State.Suspicious:
+                agent.isStopped = true;
+                agent.updateRotation = false;
+                Say(huhClip);
+                break;
+            case State.Search:
+                agent.speed = walkSpeed;
+                searchPointsLeft = searchPoints;
+                break;
+            case State.Combat:
+                agent.speed = runSpeed;
+                agent.updateRotation = false;
+                if (gun != null) gun.BeginEngagement();
+                Say(alarmClip);
+                CallForHelp();
+                break;
+            case State.Dead:
+                agent.isStopped = true;
+                agent.enabled = false;
+                break;
+        }
+    }
+
+    // ---------- talking to other guards ----------
+
+    void CallForHelp()
+    {
+        foreach (Guard other in all)
+        {
+            if (other == this || other.Current == State.Dead || other.Current == State.Combat) continue;
+            if ((other.transform.position - transform.position).sqrMagnitude > callForHelpRadius * callForHelpRadius) continue;
+            other.HearAlarm(senses.LastKnownPosition);
+        }
+    }
+
+    public void HearAlarm(Vector3 where)
+    {
+        senses.Remember(where);
+        senses.RaiseAwareness(0.7f);      // alarmed and running, but not yet sure where you are
+        if (Current != State.Combat) SwitchTo(State.Investigate);
+    }
+
+    void OnDamaged(DamageInfo info)
+    {
+        if (Current == State.Dead) return;
+        if (info.Source != null) senses.Remember(info.Source.transform.position);
+        senses.RaiseAwareness(1f);
+    }
+
+    void OnDied(Health h)
+    {
+        SwitchTo(State.Dead);
+        foreach (Collider c in GetComponentsInChildren<Collider>()) c.enabled = false;
+    }
+
+    // ---------- helpers ----------
+
+    float TimeInState() => Time.time - stateStart;
+
+    bool Arrived() => !agent.pathPending && agent.remainingDistance <= agent.stoppingDistance + 0.2f;
+
+    void GoToRandomPointNear(Vector3 centre)
+    {
+        for (int tries = 0; tries < 10; tries++)
+        {
+            Vector2 offset = Random.insideUnitCircle * searchRadius;
+            Vector3 guess = centre + new Vector3(offset.x, 0f, offset.y);
+            if (NavMesh.SamplePosition(guess, out NavMeshHit hit, 2f, agent.areaMask))
+            {
+                agent.SetDestination(hit.position);
+                return;
+            }
+        }
+    }
+
+    void Face(Vector3 point)
+    {
+        Vector3 flat = point - transform.position;
+        flat.y = 0f;
+        if (flat.sqrMagnitude < 0.01f) return;
+        transform.rotation = Quaternion.RotateTowards(transform.rotation, Quaternion.LookRotation(flat), turnSpeed * Time.deltaTime);
+    }
+
+    void Say(AudioClip clip)
+    {
+        if (voice != null && clip != null) voice.PlayOneShot(clip);
+    }
+}
+```
+</Script>
+
+<Script file="AwarenessIcon.cs" on="a 3D TextMeshPro above each guard's head">
+```csharp
+using TMPro;
+using UnityEngine;
+
+public class AwarenessIcon : MonoBehaviour
+{
+    [SerializeField] Guard guard;
+    [SerializeField] TMP_Text icon;
+
+    Transform cam;
+
+    void Start()
+    {
+        cam = Camera.main.transform;
+    }
+
+    void LateUpdate()
+    {
+        transform.rotation = cam.rotation;     // always face the screen
+
+        switch (guard.Current)
+        {
+            case Guard.State.Combat:
+                icon.text = "!";
+                icon.color = new Color(1f, 0.25f, 0.2f);
+                break;
+            case Guard.State.Suspicious:
+            case Guard.State.Investigate:
+            case Guard.State.Search:
+                icon.text = "?";
+                icon.color = Color.Lerp(Color.white, new Color(1f, 0.75f, 0.1f), guard.Awareness);
+                break;
+            default:
+                // Patrolling: show a faint "?" only while the meter is filling.
+                icon.text = guard.Awareness > 0.05f ? "?" : "";
+                icon.color = new Color(1f, 1f, 1f, guard.Awareness * 2f);
+                break;
+        }
+    }
+}
+```
+</Script>
+
+<Steps title="Build a stealth room">
+
+1. Take a guard prefab from lesson 4-1. Remove `EnemyAI`, keep `EnemyGun`, `Health`, the NavMeshAgent and `LinkTraverser`, and add `GuardSenses` and `Guard`. Set **Eyes** to a child at head height, **Sight Mask** to walls plus the Player layer, and **Wall Mask** to the walls' layer. Add waypoints.
+2. Add a child **3D Object → Text - TextMeshPro** about 2.3 m up, font size 6, centred, and `AwarenessIcon` on it.
+3. Add `PlayerNoise` to the player, with its CharacterController and `WeaponHolder`.
+4. Build a room with two or three guards a little apart, some cover and a corridor around a corner. Bake the NavMesh.
+
+</Steps>
+
+Try it. Walk past a guard's side at the edge of its vision: a faint "?" appears and fades if you leave quickly. Stay in view: it stops, stares, then walks over to look. Run behind a guard: it hears you and turns. Crouch-walk instead: it doesn't. Fire a shot in the next room: the guards come running, a bit less far through the wall. Get fully spotted: "!", a shout, and the nearby guards come to help.
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Events instead of searching
+
+`NoiseEvents.Make` raises a static C# event. Every `GuardSenses` subscribes in `OnEnable` and unsubscribes in `OnDisable`, so the player's footstep code never needs a list of guards, and a guard spawned halfway through the level starts hearing at once. The `RuntimeInitializeOnLoadMethod` reset clears leftover subscribers when Play Mode starts without a domain reload.
+
+### Visibility as a number
+
+`CheckSight` keeps lesson 4-1's three tests (range, angle, ray) but returns *how visible* you were: close and central is near 1, far or at the edge is much less. The meter fills by `noticeRate × visibility` per second, so a distant glimpse at the edge takes many seconds to matter while standing right in front of a guard spots you in under a second. Tune `noticeRate` and you tune the whole difficulty.
+
+### Hearing through walls
+
+A `Linecast` from the guard's ears to the noise asks "is a wall in the way?". If so, the radius shrinks to `throughWalls` of its size. Comparing squared distances (`sqrMagnitude` and `radius * radius`) avoids a square root, which matters when a gunshot is checked by fifty guards at once.
+
+### Memory gives the search somewhere to go
+
+Every clue, seen or heard, calls `Remember`, which stores where and when. `Investigate` walks to `LastKnownPosition` and keeps updating it if new clues arrive on the way. `Search` picks random reachable points nearby with `NavMesh.SamplePosition`. If a new clue arrives mid-search (its time is later than the search began), the guard goes back to investigating.
+
+### Thresholds, not states, decide
+
+The meter is the guard's real "mood"; the states are what it does about it. Crossing 0.3 makes it suspicious; reaching 1 from *any* state starts combat. Calming down after a search lowers the meter, so it doesn't instantly turn suspicious again from leftover awareness.
+
+### Calling for help through a static list
+
+Every `Guard` adds itself to a static list in `OnEnable`. Entering combat walks that list and alerts the ones nearby, setting their meter to 0.7: alarmed and running, but they still need to see you before shooting. That stops one spotted moment turning every guard on the map into a sniper who knows exactly where you are.
+
+<Callout kind="core" title="Design for the player's information">
+Stealth is fair when the player can read the guards. The "?" and "!" icons, the "huh?" and alarm sounds, and the guard stopping to stare are all signals that say *you're close to being caught*. Hidden meters with no signals feel random, however good the code is.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Guards never hear anything | `PlayerNoise` missing, or `wallMask` includes the floor so every noise is "through a wall" | Add it; set Wall Mask to walls only |
+| A guard reacts to its own gunfire | Its noise source isn't recognised as itself | The guard's shots don't make noise here; if you add that, pass the guard as the source |
+| Guards notice you instantly from far away | `noticeRate` too high | Lower it, or widen the gap between close and far visibility |
+| Guards are stuck in Suspicious | `suspiciousSeconds` never passes because the state keeps restarting | Only switch to Suspicious from Patrol, as in the code |
+| Search goes to unreachable spots | Random points off the NavMesh | `SamplePosition` keeps them on it; reduce `searchRadius` in tight spaces |
+| The icon is backwards | It faces away from the camera | Use `transform.rotation = cam.rotation`, not `LookAt(cam)` |
+| Every guard on the map comes running | `callForHelpRadius` too big | Keep it to the room or two around |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why use an awareness meter instead of a seen/not seen switch?', o:['It uses less memory','It gives the player a moment to react, and lets glimpses at the edge of vision count for less','Unity requires it','It makes guards faster'], a:1, w:'Gradual detection is readable and fair: the player sees the "?" and can retreat.'},
+  {q:'How do guards hear footsteps without the player knowing about the guards?', o:['The player loops over every guard','The player raises a static noise event; each guard decides whether it was close enough','Guards raycast to the player every frame','Footsteps are physics objects'], a:1, w:'An event announces the noise once. Listeners subscribe and decide for themselves.'},
+  {q:'What does the Linecast in OnNoise check?', o:['Whether the noise is loud','Whether a wall is between the guard and the noise, which shrinks the radius','Whether the guard can see the player','Whether the noise is on the NavMesh'], a:1, w:'Sound through a wall carries less far, so the radius is reduced.'},
+  {q:'When does a searching guard go back to investigating?', o:['Never','When a new clue arrives after the search started','After exactly one point','When it reaches full health'], a:1, w:'Comparing LastKnownTime with the search\'s start time shows a newer clue.'},
+  {q:'Why do called guards get awareness 0.7 rather than 1?', o:['A bug','They are alarmed and come running, but must still see the player before fighting','0.7 is the maximum','To save CPU'], a:1, w:'Full awareness would make every guard fight blind; 0.7 makes them investigate fast.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A distraction
+
+Let the player throw a bottle (press G) that makes a noise where it lands, to lure guards away.
+
+<details>
+<summary>Show a solution</summary>
+
+Throw a small Rigidbody prefab forward, and have it make a noise on its first hit:
+
+```csharp
+public class NoisyThrowable : MonoBehaviour
+{
+    [SerializeField] float radius = 15f;
+    bool done;
+
+    void OnCollisionEnter(Collision collision)
+    {
+        if (done) return;
+        done = true;
+        NoiseEvents.Make(transform.position, radius, 0.5f, null);
+        Destroy(gameObject, 3f);
+    }
+}
+```
+
+Its alarm (0.5) is above the suspicion threshold, so guards that hear it get suspicious, stare towards it, and walk over to look, away from where you are.
+</details>
+
+### 2. Light and shadow
+
+Make the player harder to see in the dark.
+
+<details>
+<summary>Show a solution</summary>
+
+Give the player a `Concealment` component with a `[Range(0,1)] public float visibility = 1f;`, and lower it inside dark trigger zones:
+
+```csharp
+public class Shadow : MonoBehaviour
+{
+    [SerializeField, Range(0f, 1f)] float visibility = 0.3f;
+    void OnTriggerEnter(Collider other) { if (other.TryGetComponent(out Concealment c)) c.visibility = visibility; }
+    void OnTriggerExit(Collider other)  { if (other.TryGetComponent(out Concealment c)) c.visibility = 1f; }
+}
+```
+
+In `GuardSenses.CheckSight`, multiply at the end: `visibility *= concealment.visibility;` (fetch it once in `Awake`). In shadow, guards take three times as long to notice you, and the "?" tells the player it's working.
+</details>
+
+### 3. A shared alert level
+
+When any guard reaches combat, put the whole level on alert for a minute: patrols walk faster and guards notice twice as fast.
+
+<details>
+<summary>Show a solution</summary>
+
+```csharp
+public static class AlertLevel
+{
+    public static float AlertUntil = -999f;
+    public static bool IsAlert => Time.time < AlertUntil;
+    public static void Raise(float seconds) => AlertUntil = Mathf.Max(AlertUntil, Time.time + seconds);
+}
+```
+
+Call `AlertLevel.Raise(60f)` in `Guard.SwitchTo` for `State.Combat`. In `Guard.Patrol`, set `agent.speed = AlertLevel.IsAlert ? walkSpeed * 1.5f : walkSpeed;`, and in `GuardSenses.Update` use `noticeRate * (AlertLevel.IsAlert ? 2f : 1f)`. Reset `AlertUntil` in a `RuntimeInitializeOnLoadMethod` like `NoiseEvents` does, so it starts calm each play.
+</details>

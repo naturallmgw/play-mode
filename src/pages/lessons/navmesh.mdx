@@ -1,0 +1,469 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "NavMesh in depth"
+world: a
+module: a2
+meta: about 80 minutes · after lesson 4-1 · 5 scripts · 5-question quiz · 3 exercises
+lede: "Lesson 4-1 baked a NavMesh and let the agent walk on it. Now you'll control how it walks: areas that cost more so enemies avoid mud and prefer roads, links that let them jump gaps and drop off ledges, obstacles that cut holes as crates are pushed around, a NavMesh that updates when a bridge appears, agents of different sizes, and crowds that don't jam in doorways."
+video: dpJUc_BpChw
+videoNote: "LlamAcademy adds jumping across NavMesh Links with a custom traversal, the same approach as LinkTraverser below."
+more:
+  - vU6fCMC_IXA
+buildsOn:
+  - ai-enemy
+next:
+  href: lessons/senses/
+  label: "Next: senses, sight, hearing and memory"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Cheapest, not shortest
+
+<Fig name="a2-navmesh" wide caption="The NavMesh is the walkable floor as a set of polygons. <b>Areas</b> mark parts of it with a cost, so the planner goes around mud if the detour is cheaper. A <b>NavMesh Link</b> joins two pieces the mesh can't (a gap to jump). An <b>obstacle</b> cuts a hole that moves with it." />
+
+A NavMesh agent does two separate jobs:
+
+1. **Planning.** When you call `SetDestination`, Unity searches the NavMesh for the path with the lowest total cost: each stretch's length times its area's cost. With every area at cost 1, cheapest and shortest are the same. Raise one area's cost and paths bend around it.
+2. **Steering.** Every frame the agent moves along that path, slowing for corners and sidestepping other agents (local **avoidance**). Avoidance doesn't replan; it only nudges.
+
+Almost every "my AI is stupid" problem is one of these: either the plan is wrong (the mesh, the areas, a missing link) or the steering is (speed, size, avoidance).
+
+## <span class="sec-tag">Step 1</span>A test agent you can click around
+
+Before tuning enemies, make a plain agent that goes where you click and draws its path, so you can see what the planner thinks.
+
+<Script file="ClickToMove.cs" on="a test capsule with a NavMeshAgent">
+```csharp
+using UnityEngine;
+using UnityEngine.AI;
+using UnityEngine.InputSystem;
+
+[RequireComponent(typeof(NavMeshAgent))]
+public class ClickToMove : MonoBehaviour
+{
+    [SerializeField] Camera viewCamera;
+    [SerializeField] LineRenderer pathLine;
+    [SerializeField] LayerMask groundMask = ~0;
+    [Tooltip("How far from the click to look for the nearest point on the NavMesh.")]
+    [SerializeField] float sampleDistance = 2f;
+
+    NavMeshAgent agent;
+    NavMeshPath path;
+    readonly Vector3[] corners = new Vector3[64];
+
+    void Awake()
+    {
+        agent = GetComponent<NavMeshAgent>();
+        path = new NavMeshPath();
+    }
+
+    void Update()
+    {
+        Mouse mouse = Mouse.current;
+        if (mouse != null && mouse.leftButton.wasPressedThisFrame) GoToClick(mouse.position.ReadValue());
+        DrawPath();
+    }
+
+    void GoToClick(Vector2 screenPoint)
+    {
+        Ray ray = viewCamera.ScreenPointToRay(screenPoint);
+        if (!Physics.Raycast(ray, out RaycastHit hit, 500f, groundMask)) return;
+
+        // The click may be on a wall or a table: find the nearest point the agent could stand on.
+        if (!NavMesh.SamplePosition(hit.point, out NavMeshHit onMesh, sampleDistance, agent.areaMask))
+        {
+            Debug.Log("Nowhere walkable near there.");
+            return;
+        }
+
+        // Plan first, so we can tell the difference between "go there" and "can't".
+        agent.CalculatePath(onMesh.position, path);
+        switch (path.status)
+        {
+            case NavMeshPathStatus.PathComplete:
+                agent.SetPath(path);
+                break;
+            case NavMeshPathStatus.PathPartial:
+                agent.SetPath(path);
+                Debug.Log("Can't reach that spot; going as close as possible.");
+                break;
+            case NavMeshPathStatus.PathInvalid:
+                Debug.Log("No path at all.");
+                break;
+        }
+    }
+
+    void DrawPath()
+    {
+        if (pathLine == null) return;
+        if (!agent.hasPath)
+        {
+            pathLine.positionCount = 0;
+            return;
+        }
+        int count = agent.path.GetCornersNonAlloc(corners);
+        pathLine.positionCount = count;
+        for (int i = 0; i < count; i++) pathLine.SetPosition(i, corners[i] + Vector3.up * 0.1f);
+    }
+}
+```
+</Script>
+
+<Steps title="Set up the test">
+
+1. Build a test level: two big platforms with a 2 m gap between them, a low ledge you could drop off, a few walls and a flat floor area you'll make into mud (a thin, slightly raised plane coloured brown works).
+2. Add an empty `Level` with a **NavMesh Surface** component (lesson 4-1) and **Bake**.
+3. Add a capsule with a **NavMeshAgent**, a **Line Renderer** (width 0.05, an unlit material) and `ClickToMove`, with **View Camera** set to Main Camera. Point the camera down at the level from above.
+
+</Steps>
+
+Play and click around. The line shows every corner of the planned path. Click on the far platform: the path is **partial**, and the agent walks to the edge of the gap and stops. That's the planner telling you the two platforms aren't connected.
+
+## <span class="sec-tag">Step 2</span>Areas and costs
+
+<Steps title="Make a Mud area">
+
+1. **Window → AI → Navigation**, the **Areas** tab. In an empty row, name an area `Mud` with **Cost** 5, and another `Road` with **Cost** 0.5.
+2. Select the mud plane, add a **NavMesh Modifier** component, tick **Override Area** and choose **Mud**. Do the same for any road with **Road**.
+3. Select `Level` and **Bake** again. The mud shows in a different colour in the Scene view.
+
+</Steps>
+
+Click across the mud: the agent now walks around it if the detour is less than five times the distance through. Make the mud bigger and it'll walk through again, because going around got more expensive than wading. That trade-off is the whole idea.
+
+Costs in the Areas tab are the defaults for every agent. One agent can see them differently:
+
+<Script file="AreaPreferences.cs" on="an agent that should see areas differently">
+```csharp
+using System;
+using UnityEngine;
+using UnityEngine.AI;
+
+[RequireComponent(typeof(NavMeshAgent))]
+public class AreaPreferences : MonoBehaviour
+{
+    [Serializable]
+    public struct AreaCost
+    {
+        public string area;
+        public float cost;
+    }
+
+    [Tooltip("Overrides for this agent only, by area name.")]
+    [SerializeField] AreaCost[] costs = { new AreaCost { area = "Mud", cost = 20f } };
+    [Tooltip("Areas this agent will never walk on.")]
+    [SerializeField] string[] forbidden = { };
+
+    void Awake()
+    {
+        NavMeshAgent agent = GetComponent<NavMeshAgent>();
+
+        foreach (AreaCost entry in costs)
+        {
+            int index = NavMesh.GetAreaFromName(entry.area);
+            if (index < 0) { Debug.LogWarning($"No NavMesh area called '{entry.area}'", this); continue; }
+            agent.SetAreaCost(index, entry.cost);
+        }
+
+        foreach (string name in forbidden)
+        {
+            int index = NavMesh.GetAreaFromName(name);
+            if (index < 0) { Debug.LogWarning($"No NavMesh area called '{name}'", this); continue; }
+            agent.areaMask &= ~(1 << index);       // clear that area's bit
+        }
+    }
+}
+```
+</Script>
+
+A heavy armoured enemy can hate mud (cost 20) while a light scout ignores it (cost 1); a guard can be forbidden from a `Restricted` area so it never leaves its post, while the player walks there freely.
+
+## <span class="sec-tag">Step 3</span>Links: jumps and drops
+
+<Steps title="Connect the platforms">
+
+1. Add an empty `GapLink` with a **NavMesh Link** component. Drag its **Start Point** and **End Point** handles in the Scene view so one sits on each edge of the gap. Tick **Bidirectional**, set **Width** to about 1.5.
+2. For the ledge, add another link from the top to the floor below with **Bidirectional** unticked: agents may drop down but not climb up.
+3. Click across the gap: the path now goes over the link. By default the agent slides across in a straight line, which looks wrong. The script below makes it jump.
+
+</Steps>
+
+<Script file="LinkTraverser.cs" on="any NavMeshAgent that should jump links">
+```csharp
+using System.Collections;
+using UnityEngine;
+using UnityEngine.AI;
+
+[RequireComponent(typeof(NavMeshAgent))]
+public class LinkTraverser : MonoBehaviour
+{
+    [Tooltip("Metres covered per second while in the air.")]
+    [SerializeField] float airSpeed = 6f;
+    [Tooltip("Arc height for each metre of distance.")]
+    [SerializeField] float heightPerMetre = 0.3f;
+    [SerializeField] float minimumHeight = 0.4f;
+    [SerializeField] Animator animator;
+
+    public bool IsTraversing { get; private set; }
+
+    static readonly int JumpId = Animator.StringToHash("Jump");
+    NavMeshAgent agent;
+
+    void Awake()
+    {
+        agent = GetComponent<NavMeshAgent>();
+        agent.autoTraverseOffMeshLink = false;     // we move it across ourselves
+    }
+
+    void Update()
+    {
+        if (agent.isOnOffMeshLink && !IsTraversing) StartCoroutine(Traverse());
+    }
+
+    IEnumerator Traverse()
+    {
+        IsTraversing = true;
+        OffMeshLinkData link = agent.currentOffMeshLinkData;
+        Vector3 start = transform.position;
+        Vector3 end = link.endPos + Vector3.up * agent.baseOffset;
+
+        Vector3 flat = end - start;
+        flat.y = 0f;
+        if (flat.sqrMagnitude > 0.01f) transform.rotation = Quaternion.LookRotation(flat);
+
+        float distance = Vector3.Distance(start, end);
+        bool droppingDown = end.y < start.y - 0.5f;
+        float height = droppingDown ? 0.2f : Mathf.Max(minimumHeight, distance * heightPerMetre);
+        float duration = Mathf.Max(0.25f, distance / airSpeed);
+
+        if (animator != null) animator.SetTrigger(JumpId);
+
+        for (float t = 0f; t < 1f; t += Time.deltaTime / duration)
+        {
+            Vector3 position = Vector3.Lerp(start, end, t);
+            position.y += height * 4f * t * (1f - t);   // a parabola: 0 at both ends, full height halfway
+            transform.position = position;
+            yield return null;
+        }
+
+        transform.position = end;
+        agent.CompleteOffMeshLink();                   // hand control back to the agent
+        IsTraversing = false;
+    }
+}
+```
+</Script>
+
+Add it to the test capsule and to the guard from lesson 4-1. Now they hop the gap and drop off the ledge. Raise the link's **Cost Modifier** to make agents use it only when walking around is much longer.
+
+## <span class="sec-tag">Step 4</span>Moving obstacles and changing levels
+
+**Obstacles.** Give a pushable crate a **Rigidbody** and a **NavMesh Obstacle** (shape Box, sized to the crate). Without **Carve**, agents treat it as something to steer around at the last moment, which works for things that move constantly (other characters, rolling barrels). Tick **Carve** and it cuts a real hole in the NavMesh, so paths plan around it. Carving costs time each time the hole moves, so also tick **Carve Only Stationary**: the hole is cut only once the crate has stopped for a moment. That's the right setting for nearly every pushable prop.
+
+**Bigger changes.** A bridge that rises, a door that becomes a wall, a level built at runtime: these need the NavMesh itself rebuilt.
+
+<Script file="NavMeshRebuilder.cs" on="the object with the NavMesh Surface">
+```csharp
+using Unity.AI.Navigation;
+using UnityEngine;
+
+[RequireComponent(typeof(NavMeshSurface))]
+public class NavMeshRebuilder : MonoBehaviour
+{
+    NavMeshSurface surface;
+    AsyncOperation running;
+    bool requestedAgain;
+
+    void Awake()
+    {
+        surface = GetComponent<NavMeshSurface>();
+    }
+
+    // Call this after the level changes. Several calls in a row cause at most one extra rebuild.
+    public void Rebuild()
+    {
+        if (running != null && !running.isDone)
+        {
+            requestedAgain = true;
+            return;
+        }
+        running = surface.UpdateNavMesh(surface.navMeshData);   // rebuilds in the background
+    }
+
+    void Update()
+    {
+        if (requestedAgain && (running == null || running.isDone))
+        {
+            requestedAgain = false;
+            Rebuild();
+        }
+    }
+}
+```
+</Script>
+
+<Script file="PressurePlate.cs" on="a trigger plate that raises a bridge">
+```csharp
+using UnityEngine;
+
+public class PressurePlate : MonoBehaviour
+{
+    [SerializeField] GameObject bridge;
+    [SerializeField] NavMeshRebuilder rebuilder;
+    bool used;
+
+    void Start()
+    {
+        bridge.SetActive(false);
+    }
+
+    void OnTriggerEnter(Collider other)
+    {
+        if (used || !other.CompareTag("Player")) return;
+        used = true;
+        bridge.SetActive(true);
+        rebuilder.Rebuild();     // agents can use the bridge once this finishes
+    }
+}
+```
+</Script>
+
+Put a bridge across a second gap (with no link), switch it off, and put a trigger plate somewhere. Click across: partial path. Step on the plate with the player: the bridge appears, the mesh updates within a moment, and the next click goes straight over.
+
+## <span class="sec-tag">Step 5</span>Sizes and crowds
+
+**Agent types.** The NavMesh is baked for one size of agent: a wall is shrunk away from by the agent's radius so it never scrapes. A huge brute can't use a mesh baked for a person (it would clip through doorways). In **Window → AI → Navigation → Agents**, add an agent type `Brute` with radius 1 and height 3. Add a second **NavMesh Surface** to `Level` with **Agent Type** `Brute` and bake it. Set the brute's NavMeshAgent **Agent Type** to `Brute`: it now plans only through spaces it fits.
+
+**Avoidance.** Each agent sidesteps others within its **Radius**. When two meet in a doorway, the one with the *lower* **Priority** number wins and the other gives way (0 is most important, 99 least). Give the player-chasing enemies priority 30 and wandering civilians 70 and the enemies push through. Set **Quality** to Low or None on background crowds to save time.
+
+<Callout kind="unity" title="When to replan">
+`SetDestination` is cheap but not free, and calling it every frame on dozens of agents adds up. For a moving target, the guard in lesson 4-1 can replan only when the target has moved more than a metre since the last plan, or a few times a second. Exercise 3 does this.
+</Callout>
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### SamplePosition then CalculatePath
+
+A click lands wherever the ray hits, often on a wall or a box top. `NavMesh.SamplePosition` finds the closest point *on the NavMesh* within a distance. `CalculatePath` plans without moving, so you can inspect `path.status` first: **Complete** (reachable), **Partial** (the closest reachable point) or **Invalid** (no path). `SetPath` then hands the ready-made path to the agent. This is how you'd build "can the enemy reach the player?" checks too.
+
+### Area masks are bits
+
+Each agent has an `areaMask`: a 32-bit number where bit *n* means "may walk on area *n*". `1 << index` is a number with only that bit set; `~` flips every bit; `&=` keeps everything except that one. So `areaMask &= ~(1 << index)` forbids exactly one area and leaves the others alone.
+
+### Taking over a link
+
+With `autoTraverseOffMeshLink` off, the agent stops at a link's start and sets `isOnOffMeshLink`. Until you call `CompleteOffMeshLink`, it waits there, so you can move it however you like: a jump, a climb animation, a ladder. The arc is `4·h·t·(1−t)`: zero at t = 0 and t = 1, and `h` at t = 0.5. `baseOffset` is added because link points are on the floor, while the agent's transform may sit above it.
+
+### Background rebuilding
+
+`UpdateNavMesh` returns an `AsyncOperation`: the rebuild runs over several frames without freezing the game. Requests that arrive while one is running set a flag and trigger exactly one more rebuild afterwards, so ten crates landing at once don't cause ten rebuilds.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| The agent won't move at all | It isn't on the NavMesh ("not close enough to NavMesh" warning) | Place it on the blue area, or `Warp` it onto a sampled point |
+| Paths go through mud anyway | The detour costs more than the mud, or you didn't re-bake | Re-bake after changing modifiers; compare distances |
+| The agent slides across a link | `LinkTraverser` missing or `autoTraverseOffMeshLink` still on | Add the script |
+| The agent ignores a link | Its ends aren't on the NavMesh, or it isn't bidirectional | Move the ends onto blue areas; tick **Bidirectional** |
+| Agents jitter around a pushed crate | The obstacle carves every frame while moving | Tick **Carve Only Stationary** |
+| The new bridge isn't used | The NavMesh wasn't rebuilt, or the bridge isn't in the surface's **Include Layers** | Call `Rebuild`; check the surface's collection settings |
+| Two agents freeze facing each other in a doorway | Equal priority, each waiting | Give them different **Priority** values |
+| A big enemy gets stuck in doors | Baked for a smaller agent type | Add an agent type and a surface for it |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does raising an area\'s cost do?', o:['Makes agents walk slower there','Makes paths through it count as longer, so agents go around if the detour is cheaper','Removes it from the NavMesh','Makes agents jump over it'], a:1, w:'Cost multiplies length. Agents may still cross if going around costs even more.'},
+  {q:'What does a NavMesh Link do?', o:['Draws the path','Joins two parts of the NavMesh that are not connected, such as across a gap','Carves a hole','Changes an area cost'], a:1, w:'Links connect separate pieces of mesh so the planner can route through them.'},
+  {q:'Why tick Carve Only Stationary on a pushable crate?', o:['So it can be pushed','Carving every frame while it moves is expensive; carving once it stops is enough','It stops agents seeing it','Rigidbodies require it'], a:1, w:'Moving obstacles are avoided by steering; the hole is cut once they settle.'},
+  {q:'What does agent.areaMask &= ~(1 << index) do?', o:['Allows only that area','Forbids that one area and keeps all others','Doubles the cost','Resets all areas'], a:1, w:'1 << index sets one bit, ~ flips all bits, and &= clears just that one from the mask.'},
+  {q:'Why does a large enemy need its own agent type and surface?', o:['For speed','The NavMesh is shrunk away from walls by one radius; a bigger agent would clip through gaps it does not fit','To change its colour','Agent types control damage'], a:1, w:'Each agent size needs a mesh baked for that size.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A ladder
+
+Make a link up a wall that the agent climbs slowly instead of jumping.
+
+<details>
+<summary>Show a solution</summary>
+
+Mark the link with an area called `Ladder` (the NavMesh Link's **Area Type**). In `Traverse`, check the link's owner:
+
+```csharp
+var linkComponent = link.owner as Unity.AI.Navigation.NavMeshLink;
+bool isLadder = linkComponent != null && linkComponent.area == NavMesh.GetAreaFromName("Ladder");
+if (isLadder)
+{
+    float climbSeconds = Mathf.Abs(end.y - start.y) / 1.2f;    // 1.2 m per second
+    for (float t = 0f; t < 1f; t += Time.deltaTime / climbSeconds)
+    {
+        transform.position = Vector3.Lerp(start, end, t);
+        yield return null;
+    }
+    transform.position = end;
+    agent.CompleteOffMeshLink();
+    IsTraversing = false;
+    yield break;
+}
+```
+
+Play a climb animation instead of the jump trigger, and give the `Ladder` area a high cost so agents prefer stairs when there are any.
+</details>
+
+### 2. Can it reach me?
+
+Make the guard from lesson 4-1 stop chasing (and shoot or wait instead) when the player stands somewhere it can't reach.
+
+<details>
+<summary>Show a solution</summary>
+
+In `EnemyAI.UpdateChase`, check the path before following it:
+
+```csharp
+NavMeshPath testPath = new NavMeshPath();   // keep one as a field rather than making it every frame
+agent.CalculatePath(lastKnownPosition, testPath);
+if (testPath.status != NavMeshPathStatus.PathComplete)
+{
+    // Unreachable: hold position at the closest point and keep watching.
+    agent.SetDestination(transform.position);
+    FaceTowards(lastKnownPosition);
+    return;
+}
+agent.SetPath(testPath);
+```
+
+Players love finding spots the AI can't reach; this stops the AI running back and forth at the edge, and lesson 4-3's search can take over.
+</details>
+
+### 3. Replan less often
+
+Make chasing agents call `SetDestination` only when the target has moved more than a metre, or at most five times a second.
+
+<details>
+<summary>Show a solution</summary>
+
+```csharp
+Vector3 plannedFor;
+float nextPlanTime;
+
+void ChaseTarget(Vector3 target)
+{
+    bool movedFar = (target - plannedFor).sqrMagnitude > 1f;      // more than 1 m (squared, no square root)
+    if (movedFar && Time.time >= nextPlanTime)
+    {
+        agent.SetDestination(target);
+        plannedFor = target;
+        nextPlanTime = Time.time + 0.2f;
+    }
+}
+```
+
+Use it in place of the `SetDestination` call in the chase state. With 30 enemies this cuts thousands of path searches a second down to a few dozen, and nobody can see the difference.
+</details>
