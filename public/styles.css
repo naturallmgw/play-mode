@@ -310,3 +310,15 @@ details[open] summary{margin-bottom:8px}
 .fbrand .logo{width:26px;height:26px}.wt{font:400 13px var(--f-b);color:var(--dim)}
 
 @media (prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+
+/* search */
+.finder{margin:26px auto 6px}
+.finder .fl{display:block;font:600 12px/1 var(--mono,monospace);letter-spacing:.08em;text-transform:uppercase;color:var(--mute);margin-bottom:8px}
+.fbox{display:flex;align-items:center;gap:12px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:4px 14px}
+.fbox:focus-within{border-color:var(--acc,var(--p))}
+#find{flex:1;min-width:0;border:0;background:transparent;color:var(--ink);font:inherit;font-size:17px;padding:10px 0;outline:none}
+.fcount{color:var(--mute);font-size:13px;white-space:nowrap}
+.fres{list-style:none;margin:8px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:8px}
+.fres a{display:block;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;color:var(--ink);text-decoration:none;font-weight:600}
+.fres a:hover,.fres a:focus{border-color:var(--acc,var(--p))}
+.fres a span{display:block;font-weight:400;color:var(--mute);font-size:13px;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

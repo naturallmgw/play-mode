@@ -87,4 +87,11 @@ export const VIDEOS = {
   '3yuBOB3VrCk': { title: 'COMPLETE Unity Multiplayer Tutorial (Netcode for Game Objects)', channel: 'Code Monkey', handle: '@CodeMonkeyUnity', length: '', checked: '2026-12-21' },
   TACTuLDrdgE: { title: 'How to Polish and Finish a Game in Unity', channel: 'bitOps Dev', handle: '', length: '', checked: '2026-12-21' },
   Uuzd39AjFWQ: { title: 'Memory Profiler Walkthrough & Tutorial | Unity', channel: 'Unity', handle: '@unity', length: '', checked: '2026-12-21' },
+  ER0wRr3OdVg: { title: 'Coroutines & IEnumerable - How to use in Unity to yield time!', channel: 'ComputerDaniel', handle: '', length: '', checked: '2026-12-21' },
+  Qyu0rhKgfL0: { title: 'Ragdolls in Unity (Unity Tutorial 2023)', channel: 'Omogonix', handle: '', length: '', checked: '2026-12-21' },
+  '6habw0sZT94': { title: 'How to make CUSTOM INSPECTOR BUTTON: Unity Editor Scripting', channel: 'AK Tuts', handle: '', length: '', checked: '2026-12-21' },
+  Dox5aZjuy3M: { title: 'How to Setup a Project for Testing (Unity Tutorial)', channel: 'Infallible Code', handle: '', length: '', checked: '2026-12-21' },
+  vFvwyu_ZKfU: { title: 'GENERATING TERRAIN in Unity - Procedural Generation Tutorial', channel: 'Brackeys', handle: '@Brackeys', length: '', checked: '2026-12-21' },
+  Nn8U_CkWTVY: { title: 'How to Add Multiple Languages to Your Unity Game (Localization Tutorial)', channel: 'Casayona Code', handle: '', length: '', checked: '2026-12-21' },
+  '0USXRC9f4Iw': { title: 'How To Use Unity Addressables For Beginners Part 1 (Setup & Loading Assets)', channel: 'Dilmer Valecillos', handle: '', length: '', checked: '2026-12-21' },
 };

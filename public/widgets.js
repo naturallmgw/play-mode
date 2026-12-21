@@ -55,6 +55,36 @@
   });
   paint();
 
+  // search: every word typed must appear in a module's title, topics, intro, headings or script names
+  var find = $('#find'), out = $('#findResults'), fc = $('#findCount');
+  if (find && out) {
+    var mods = $$('.mod[data-find]');
+    var run = function () {
+      var words = find.value.toLowerCase().split(/\s+/).filter(Boolean);
+      out.innerHTML = '';
+      if (!words.length) { out.hidden = true; fc.textContent = ''; return; }
+      var hits = mods.filter(function (m) {
+        var h = m.dataset.find;
+        return words.every(function (w) { return h.indexOf(w) >= 0; });
+      });
+      hits.slice(0, 12).forEach(function (m) {
+        var li = document.createElement('li'), a = document.createElement('a');
+        a.href = m.dataset.href;
+        a.textContent = m.dataset.title;
+        var p = $('.topics', m);
+        if (p) { var s = document.createElement('span'); s.textContent = p.textContent; a.appendChild(s); }
+        li.appendChild(a); out.appendChild(li);
+      });
+      out.hidden = hits.length === 0;
+      fc.textContent = hits.length === 0 ? 'No lessons match' : hits.length === 1 ? '1 lesson' : (hits.length > 12 ? 'Showing 12 of ' : '') + hits.length + ' lessons';
+    };
+    find.addEventListener('input', run);
+    find.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { var a = $('a', out); if (a) { e.preventDefault(); location.href = a.href; } }
+      if (e.key === 'Escape') { find.value = ''; run(); }
+    });
+  }
+
   // copy buttons on code blocks
   $$('pre.astro-code').forEach(function (pre) {
     var b = document.createElement('button');

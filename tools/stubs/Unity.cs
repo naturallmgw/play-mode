@@ -65,6 +65,47 @@ namespace UnityEngine
     public sealed class WaitForFixedUpdate : YieldInstruction { }
     public sealed class WaitForEndOfFrame : YieldInstruction { }
     public abstract class CustomYieldInstruction : IEnumerator { public abstract bool keepWaiting { get; } public object Current => null; public bool MoveNext() => keepWaiting; public void Reset() { } }
+    public sealed class WaitWhile : CustomYieldInstruction { public WaitWhile(Func<bool> predicate) { } public override bool keepWaiting => false; }
+    [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(Awaitable.Builder))]
+    public class Awaitable
+    {
+        public struct Builder
+        {
+            public static Builder Create() => default;
+            public Awaitable Task => null;
+            public void SetException(Exception e) { } public void SetResult() { }
+            public void AwaitOnCompleted<TA, TS>(ref TA a, ref TS sm) where TA : System.Runtime.CompilerServices.INotifyCompletion where TS : System.Runtime.CompilerServices.IAsyncStateMachine { }
+            public void AwaitUnsafeOnCompleted<TA, TS>(ref TA a, ref TS sm) where TA : System.Runtime.CompilerServices.ICriticalNotifyCompletion where TS : System.Runtime.CompilerServices.IAsyncStateMachine { }
+            public void Start<TS>(ref TS sm) where TS : System.Runtime.CompilerServices.IAsyncStateMachine { }
+            public void SetStateMachine(System.Runtime.CompilerServices.IAsyncStateMachine sm) { }
+        }
+        public struct Awaiter : System.Runtime.CompilerServices.INotifyCompletion { public bool IsCompleted => true; public void GetResult() { } public void OnCompleted(Action continuation) { } }
+        public Awaiter GetAwaiter() => default;
+        public void Cancel() { } public bool IsCompleted => true;
+        public static Awaitable WaitForSecondsAsync(float seconds, System.Threading.CancellationToken cancellationToken = default) => null;
+        public static Awaitable NextFrameAsync(System.Threading.CancellationToken cancellationToken = default) => null;
+        public static Awaitable EndOfFrameAsync(System.Threading.CancellationToken cancellationToken = default) => null;
+        public static Awaitable FixedUpdateAsync(System.Threading.CancellationToken cancellationToken = default) => null;
+        public static Awaitable BackgroundThreadAsync() => null;
+        public static Awaitable MainThreadAsync() => null;
+        public static Awaitable FromAsyncOperation(AsyncOperation op, System.Threading.CancellationToken cancellationToken = default) => null;
+    }
+    public struct AwaitableBuilder<T>
+    {
+        public static AwaitableBuilder<T> Create() => default;
+        public Awaitable<T> Task => null;
+        public void SetException(Exception e) { } public void SetResult(T result) { }
+        public void AwaitOnCompleted<TA, TS>(ref TA a, ref TS sm) where TA : System.Runtime.CompilerServices.INotifyCompletion where TS : System.Runtime.CompilerServices.IAsyncStateMachine { }
+        public void AwaitUnsafeOnCompleted<TA, TS>(ref TA a, ref TS sm) where TA : System.Runtime.CompilerServices.ICriticalNotifyCompletion where TS : System.Runtime.CompilerServices.IAsyncStateMachine { }
+        public void Start<TS>(ref TS sm) where TS : System.Runtime.CompilerServices.IAsyncStateMachine { }
+        public void SetStateMachine(System.Runtime.CompilerServices.IAsyncStateMachine sm) { }
+    }
+    [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(AwaitableBuilder<>))]
+    public class Awaitable<T>
+    {
+        public struct Awaiter : System.Runtime.CompilerServices.INotifyCompletion { public bool IsCompleted => true; public T GetResult() => default; public void OnCompleted(Action continuation) { } }
+        public Awaiter GetAwaiter() => default;
+    }
     public sealed class WaitUntil : CustomYieldInstruction { public WaitUntil(Func<bool> predicate) { } public override bool keepWaiting => false; }
     public class AsyncOperation : YieldInstruction { public bool isDone => true; public float progress => 1; public bool allowSceneActivation { get; set; } public event Action<AsyncOperation> completed; }
 
@@ -174,7 +215,7 @@ namespace UnityEngine
         public static Vector3 Cross(Vector3 a, Vector3 b) => default;
         public static float Angle(Vector3 from, Vector3 to) => 0;
         public static float SignedAngle(Vector3 from, Vector3 to, Vector3 axis) => 0;
-        public static Vector3 Lerp(Vector3 a, Vector3 b, float t) => default;
+        public static Vector3 Lerp(Vector3 a, Vector3 b, float t) => default; public static Vector3 LerpUnclamped(Vector3 a, Vector3 b, float t) => default;
         public static Vector3 Slerp(Vector3 a, Vector3 b, float t) => default;
         public static Vector3 MoveTowards(Vector3 current, Vector3 target, float maxDistanceDelta) => default;
         public static Vector3 SmoothDamp(Vector3 current, Vector3 target, ref Vector3 currentVelocity, float smoothTime) => default;
@@ -270,6 +311,7 @@ namespace UnityEngine
     }
     public static class Time
     {
+        public static float realtimeSinceStartup => 0;
         public static float deltaTime => 0; public static float fixedDeltaTime { get; set; } public static float unscaledDeltaTime => 0;
         public static float time => 0; public static float unscaledTime => 0; public static float timeScale { get; set; } public static int frameCount => 0;
     }
@@ -339,6 +381,26 @@ namespace UnityEngine
     public class ControllerColliderHit { public Collider collider => throw null; public Vector3 normal => default; public Vector3 moveDirection => default; public Rigidbody rigidbody => throw null; }
     public enum ForceMode { Force, Acceleration, Impulse, VelocityChange }
     public enum RigidbodyInterpolation { None, Interpolate, Extrapolate }
+    public struct JointSpring { public float spring; public float damper; public float targetPosition; }
+    public struct JointLimits { public float min; public float max; public float bounciness; }
+    public struct JointMotor { public float targetVelocity; public float force; public bool freeSpin; }
+    public class Joint : Component
+    {
+        public Rigidbody connectedBody { get; set; } public float breakForce { get; set; } public float breakTorque { get; set; }
+        public Vector3 anchor { get; set; } public Vector3 connectedAnchor { get; set; } public Vector3 axis { get; set; }
+        public bool autoConfigureConnectedAnchor { get; set; } public bool enableCollision { get; set; } public bool enablePreprocessing { get; set; }
+        public Vector3 currentForce => default; public Vector3 currentTorque => default;
+    }
+    public class HingeJoint : Joint
+    {
+        public bool useSpring { get; set; } public JointSpring spring { get; set; } public bool useLimits { get; set; } public JointLimits limits { get; set; }
+        public bool useMotor { get; set; } public JointMotor motor { get; set; } public float angle => 0; public float velocity => 0;
+    }
+    public class SpringJoint : Joint { public float spring { get; set; } public float damper { get; set; } public float minDistance { get; set; } public float maxDistance { get; set; } }
+    public class FixedJoint : Joint { }
+    public class CharacterJoint : Joint { public bool enableProjection { get; set; } }
+    public enum ConfigurableJointMotion { Locked, Limited, Free }
+    public class ConfigurableJoint : Joint { public ConfigurableJointMotion xMotion { get; set; } public ConfigurableJointMotion yMotion { get; set; } public ConfigurableJointMotion zMotion { get; set; } public ConfigurableJointMotion angularXMotion { get; set; } public ConfigurableJointMotion angularYMotion { get; set; } public ConfigurableJointMotion angularZMotion { get; set; } public Quaternion targetRotation { get; set; } }
     public struct WheelFrictionCurve { public float extremumSlip { get; set; } public float extremumValue { get; set; } public float asymptoteSlip { get; set; } public float asymptoteValue { get; set; } public float stiffness { get; set; } }
     public struct WheelHit { public Vector3 point { get; set; } public Vector3 normal { get; set; } public Vector3 forwardDir { get; set; } public Vector3 sidewaysDir { get; set; } public float force { get; set; } public float forwardSlip { get; set; } public float sidewaysSlip { get; set; } public Collider collider { get; set; } }
     public class WheelCollider : Collider
@@ -487,7 +549,7 @@ namespace UnityEngine
     public class Texture2D : Texture { public static Texture2D whiteTexture => null; public static Texture2D blackTexture => null; public Texture2D(int w, int h) { } public void SetPixel(int x, int y, Color c) { } public Color GetPixel(int x, int y) => default; public void Apply() { } }
     public class Sprite : Object { public Texture2D texture => null; public Rect rect => default; }
     public class RenderTexture : Texture { public RenderTexture(int w, int h, int d) { } }
-    public sealed class Mesh : Object { public Vector3[] vertices { get; set; } public int[] triangles { get; set; } public Bounds bounds => default; public void RecalculateNormals() { } }
+    public sealed class Mesh : Object { public Mesh() { } public string name { get; set; } public Vector3[] vertices { get; set; } public int[] triangles { get; set; } public Vector2[] uv { get; set; } public Color[] colors { get; set; } public Bounds bounds => default; public void RecalculateNormals() { } public void RecalculateBounds() { } public void RecalculateTangents() { } public void Clear() { } public UnityEngine.Rendering.IndexFormat indexFormat { get; set; } public void SetVertices(System.Collections.Generic.List<Vector3> v) { } public void SetTriangles(System.Collections.Generic.List<int> t, int submesh) { } public void SetUVs(int channel, System.Collections.Generic.List<Vector2> uvs) { } public void SetColors(System.Collections.Generic.List<Color> c) { } public void MarkDynamic() { } }
     public sealed class MeshFilter : Component { public Mesh mesh { get; set; } public Mesh sharedMesh { get; set; } }
     public struct Color32 { public byte r, g, b, a; public Color32(byte r, byte g, byte b, byte a) { this.r = r; this.g = g; this.b = b; this.a = a; } public static implicit operator Color32(Color c) => default; public static implicit operator Color(Color32 c) => default; }
     public struct Vector4 { public float x, y, z, w; public Vector4(float x, float y, float z, float w) { this.x = x; this.y = y; this.z = z; this.w = w; } }
@@ -583,6 +645,7 @@ namespace UnityEngine
     public sealed class AnimationEvent { public string stringParameter; public float floatParameter; public int intParameter; public AnimatorClipInfo animatorClipInfo => default; }
 
     public class ScriptableObject : Object { public static T CreateInstance<T>() where T : ScriptableObject => throw null; }
+    public enum LogType { Error, Assert, Warning, Log, Exception }
 
     [AttributeUsage(AttributeTargets.Field)] public sealed class SerializeField : Attribute { }
     [AttributeUsage(AttributeTargets.Field)] public sealed class HideInInspector : Attribute { }
@@ -605,6 +668,7 @@ namespace UnityEngine
     public class Canvas : Behaviour { public float scaleFactor { get; set; } public RenderMode renderMode { get; set; } public Camera worldCamera { get; set; } public int sortingOrder { get; set; } }
     public static class JsonUtility { public static string ToJson(object obj) => ""; public static string ToJson(object obj, bool pretty) => ""; public static T FromJson<T>(string json) => default; }
     public struct Vector2Int { public int x, y; public Vector2Int(int x, int y) { this.x = x; this.y = y; } public static Vector2Int zero => default; public int sqrMagnitude => x * x + y * y; public static Vector2Int operator +(Vector2Int a, Vector2Int b) => default; public static Vector2Int operator -(Vector2Int a, Vector2Int b) => default; public static bool operator ==(Vector2Int a, Vector2Int b) => a.x == b.x && a.y == b.y; public static bool operator !=(Vector2Int a, Vector2Int b) => !(a == b); public override bool Equals(object o) => o is Vector2Int v && v == this; public override int GetHashCode() => x ^ y; public static implicit operator Vector2(Vector2Int v) => default; }
+    public struct RectInt { public int x, y, width, height; public RectInt(int x, int y, int width, int height) { this.x = x; this.y = y; this.width = width; this.height = height; } public int xMin => x; public int yMin => y; public int xMax => x + width; public int yMax => y + height; public Vector2Int center => new Vector2Int(x + width / 2, y + height / 2); public bool Overlaps(RectInt other) => x < other.xMax && xMax > other.x && y < other.yMax && yMax > other.y; public bool Contains(Vector2Int p) => p.x >= x && p.x < xMax && p.y >= y && p.y < yMax; }
     public struct Vector3Int { public int x, y, z; public Vector3Int(int x, int y, int z) { this.x = x; this.y = y; this.z = z; } public Vector3Int(int x, int y) { this.x = x; this.y = y; z = 0; } public static Vector3Int zero => default; public static Vector3Int up => default; public static Vector3Int down => default; public static Vector3Int left => default; public static Vector3Int right => default; public static Vector3Int operator +(Vector3Int a, Vector3Int b) => default; public static Vector3Int operator -(Vector3Int a, Vector3Int b) => default; public static implicit operator Vector3(Vector3Int v) => default; public static bool operator ==(Vector3Int a, Vector3Int b) => true; public static bool operator !=(Vector3Int a, Vector3Int b) => false; public override bool Equals(object o) => true; public override int GetHashCode() => 0; }
     public static class Resources { public static T Load<T>(string path) where T : Object => null; public static Object Load(string path) => null; public static AsyncOperation UnloadUnusedAssets() => null; }
     public class TerrainLayer : Object { }
@@ -836,6 +900,10 @@ namespace Unity.Cinemachine
 
 namespace UnityEngine.Rendering
 {
+    public enum IndexFormat { UInt16, UInt32 }
+}
+namespace UnityEngine.Rendering
+{
     public enum ShadowCastingMode { Off, On, TwoSided, ShadowsOnly }
     public abstract class VolumeParameter { public bool overrideState { get; set; } }
     public class VolumeParameter<T> : VolumeParameter { public T value { get; set; } public void Override(T x) { } }
@@ -864,8 +932,11 @@ namespace UnityEngine
 {
     public static class GUI { public static void Label(Rect r, string text) { } public static bool Button(Rect r, string text) => false; public static Color color { get; set; } public static Matrix4x4 matrix { get; set; } public static void DrawTexture(Rect r, Texture t) { } public static void Box(Rect r, GUIContent c) { } }
     public static class GUIUtility { public static void RotateAroundPivot(float angle, Vector2 pivot) { } public static void ScaleAroundPivot(Vector2 scale, Vector2 pivot) { } }
-    public class GUIContent { public GUIContent() { } public GUIContent(string text) { } public static GUIContent none => null; }
-    public static class GUILayout { public static void Label(string text) { } public static bool Button(string text) => false; }
+    public class GUIContent { public GUIContent() { } public GUIContent(string text) { } public GUIContent(string text, string tooltip) { } public string text { get; set; } public string tooltip { get; set; } public static GUIContent none => null; }
+    public sealed class GUILayoutOption { }
+    public class GUIStyle { }
+    public abstract class PropertyAttribute : Attribute { }
+    public static class GUILayout { public static void Label(string text, params GUILayoutOption[] o) { } public static bool Button(string text, params GUILayoutOption[] o) => false; public static void FlexibleSpace() { } public static void Space(float px) { } public static GUILayoutOption Width(float w) => null; public static GUILayoutOption Height(float h) => null; public static GUILayoutOption ExpandWidth(bool e) => null; public static void BeginHorizontal(params GUILayoutOption[] o) { } public static void EndHorizontal() { } public static bool Toggle(bool v, string label, params GUILayoutOption[] o) => v; }
 }
 
 namespace UnityEngine.Rendering.Universal
@@ -1042,7 +1113,7 @@ namespace UnityEditor
     }
     public static class BuildPipeline { public static Build.Reporting.BuildReport BuildPlayer(BuildPlayerOptions options) => null; }
     public sealed class MenuItem : System.Attribute { public MenuItem(string itemName) { } public MenuItem(string itemName, bool isValidateFunction, int priority) { } }
-    public static class EditorUtility { public static void RevealInFinder(string path) { } public static bool DisplayDialog(string title, string message, string ok, string cancel = "") => true; }
+    public static class EditorUtility { public static void RevealInFinder(string path) { } public static bool DisplayDialog(string title, string message, string ok, string cancel = "") => true; public static void SetDirty(UnityEngine.Object o) { } public static void DisplayProgressBar(string title, string info, float progress) { } public static void ClearProgressBar() { } }
     public static class AssetDatabase { public static void SaveAssets() { } public static void Refresh() { } }
     public static class EditorApplication { public static bool isPlaying { get; set; } public static bool isPaused { get; set; } public static void ExitPlaymode() { } public static void EnterPlaymode() { } }
 }
@@ -1109,4 +1180,179 @@ namespace Unity.Netcode.Transports.UTP
 namespace Unity.Collections
 {
     public struct FixedString32Bytes { public FixedString32Bytes(string s) { } public override string ToString() => ""; public static implicit operator FixedString32Bytes(string s) => default; }
+}
+
+namespace UnityEngine.ResourceManagement.AsyncOperations
+{
+    public enum AsyncOperationStatus { None, Succeeded, Failed }
+    public struct AsyncOperationHandle<T>
+    {
+        public T Result => default; public AsyncOperationStatus Status => default; public bool IsDone => true; public float PercentComplete => 1;
+        public System.Threading.Tasks.Task<T> Task => null; public System.Exception OperationException => null; public bool IsValid() => true;
+        public event System.Action<AsyncOperationHandle<T>> Completed;
+    }
+    public struct AsyncOperationHandle
+    {
+        public object Result => null; public AsyncOperationStatus Status => default; public bool IsDone => true; public float PercentComplete => 1;
+        public System.Threading.Tasks.Task<object> Task => null; public bool IsValid() => true;
+    }
+}
+namespace UnityEngine.ResourceManagement.ResourceProviders
+{
+    public struct SceneInstance { public UnityEngine.SceneManagement.Scene Scene => default; }
+}
+namespace UnityEngine.AddressableAssets
+{
+    using UnityEngine.ResourceManagement.AsyncOperations;
+    public static class Addressables
+    {
+        public enum MergeMode { None, UseFirst, Union, Intersection }
+        public static AsyncOperationHandle<T> LoadAssetAsync<T>(object key) => default;
+        public static AsyncOperationHandle<System.Collections.Generic.IList<T>> LoadAssetsAsync<T>(object key, System.Action<T> callback) => default;
+        public static AsyncOperationHandle<GameObject> InstantiateAsync(object key, Vector3 position, Quaternion rotation, Transform parent = null) => default;
+        public static AsyncOperationHandle<UnityEngine.ResourceManagement.ResourceProviders.SceneInstance> LoadSceneAsync(object key, UnityEngine.SceneManagement.LoadSceneMode loadMode = UnityEngine.SceneManagement.LoadSceneMode.Single) => default;
+        public static void Release<T>(AsyncOperationHandle<T> handle) { } public static void Release<T>(T obj) { } public static bool ReleaseInstance(GameObject instance) => true;
+        public static AsyncOperationHandle<long> GetDownloadSizeAsync(object key) => default;
+        public static AsyncOperationHandle DownloadDependenciesAsync(object key, bool autoReleaseHandle = false) => default;
+    }
+    [System.Serializable] public class AssetReference
+    {
+        public object RuntimeKey => null; public bool RuntimeKeyIsValid() => true; public Object Asset => null;
+        public AsyncOperationHandle<T> LoadAssetAsync<T>() => default; public AsyncOperationHandle<GameObject> InstantiateAsync(Vector3 position, Quaternion rotation, Transform parent = null) => default;
+        public void ReleaseAsset() { } public void ReleaseInstance(GameObject obj) { }
+    }
+    [System.Serializable] public class AssetReferenceT<TObject> : AssetReference where TObject : Object { public AsyncOperationHandle<TObject> LoadAssetAsync() => default; }
+    [System.Serializable] public class AssetReferenceGameObject : AssetReferenceT<GameObject> { }
+    [System.Serializable] public class AssetLabelReference { public string labelString { get; set; } public object RuntimeKey => null; }
+}
+namespace UnityEngine.Localization
+{
+    public struct LocaleIdentifier { public string Code => ""; public System.Globalization.CultureInfo CultureInfo => null; }
+    public class Locale : ScriptableObject { public LocaleIdentifier Identifier => default; public string LocaleName => ""; }
+    [System.Serializable] public class LocalizedString
+    {
+        public LocalizedString() { } public LocalizedString(string tableReference, string entryReference) { }
+        public System.Collections.Generic.IList<object> Arguments { get; set; }
+        public string GetLocalizedString() => ""; public string GetLocalizedString(params object[] arguments) => "";
+        public void RefreshString() { } public bool IsEmpty => false;
+        public delegate void ChangeHandler(string value);
+        public event ChangeHandler StringChanged;
+    }
+}
+namespace UnityEngine.Localization.Settings
+{
+    using UnityEngine.ResourceManagement.AsyncOperations;
+    public class AvailableLocales { public System.Collections.Generic.List<UnityEngine.Localization.Locale> Locales => null; public UnityEngine.Localization.Locale GetLocale(string code) => null; }
+    public class LocalizedStringDatabase { public string GetLocalizedString(string table, string entry) => ""; }
+    public static class LocalizationSettings
+    {
+        public static UnityEngine.Localization.Locale SelectedLocale { get; set; }
+        public static AvailableLocales AvailableLocales => null;
+        public static AsyncOperationHandle InitializationOperation => default;
+        public static LocalizedStringDatabase StringDatabase => null;
+        public static event System.Action<UnityEngine.Localization.Locale> SelectedLocaleChanged;
+    }
+}
+
+namespace UnityEditor
+{
+    using UnityEngine;
+    [System.AttributeUsage(System.AttributeTargets.Class)] public sealed class CustomEditor : System.Attribute { public CustomEditor(System.Type inspectedType) { } public CustomEditor(System.Type inspectedType, bool editorForChildClasses) { } }
+    [System.AttributeUsage(System.AttributeTargets.Class)] public sealed class CanEditMultipleObjects : System.Attribute { }
+    [System.AttributeUsage(System.AttributeTargets.Class, AllowMultiple = true)] public sealed class CustomPropertyDrawer : System.Attribute { public CustomPropertyDrawer(System.Type type) { } public CustomPropertyDrawer(System.Type type, bool useForChildren) { } }
+    public enum MessageType { None, Info, Warning, Error }
+    public enum SerializedPropertyType { Generic, Integer, Boolean, Float, String, Color, ObjectReference, Vector3 }
+    public class SerializedProperty
+    {
+        public float floatValue { get; set; } public int intValue { get; set; } public bool boolValue { get; set; } public string stringValue { get; set; } public Object objectReferenceValue { get; set; }
+        public Vector3 vector3Value { get; set; } public Vector2 vector2Value { get; set; } public Color colorValue { get; set; } public int arraySize { get; set; } public bool isExpanded { get; set; }
+        public string propertyPath => ""; public string displayName => ""; public string name => ""; public SerializedPropertyType propertyType => default; public SerializedObject serializedObject => null;
+        public SerializedProperty GetArrayElementAtIndex(int i) => null; public void InsertArrayElementAtIndex(int i) { } public void DeleteArrayElementAtIndex(int i) { } public SerializedProperty FindPropertyRelative(string name) => null;
+    }
+    public class SerializedObject
+    {
+        public SerializedObject(Object obj) { } public Object targetObject => null;
+        public void Update() { } public bool ApplyModifiedProperties() => true; public SerializedProperty FindProperty(string path) => null;
+    }
+    public class Editor : ScriptableObject
+    {
+        public Object target { get; set; } public Object[] targets => null; public SerializedObject serializedObject => null;
+        public virtual void OnInspectorGUI() { } public bool DrawDefaultInspector() => true; public void Repaint() { }
+    }
+    public abstract class PropertyDrawer
+    {
+        public PropertyAttribute attribute => null;
+        public virtual void OnGUI(Rect position, SerializedProperty property, GUIContent label) { }
+        public virtual float GetPropertyHeight(SerializedProperty property, GUIContent label) => 18f;
+    }
+    public class EditorWindow : ScriptableObject
+    {
+        public static T GetWindow<T>(string title) where T : EditorWindow => null; public static T GetWindow<T>() where T : EditorWindow => null;
+        public GUIContent titleContent { get; set; } public Vector2 minSize { get; set; } public void Show() { } public void Repaint() { } public void Close() { }
+    }
+    public static class EditorGUILayout
+    {
+        public static bool PropertyField(SerializedProperty p, params GUILayoutOption[] o) => true; public static bool PropertyField(SerializedProperty p, GUIContent label, params GUILayoutOption[] o) => true; public static bool PropertyField(SerializedProperty p, bool includeChildren, params GUILayoutOption[] o) => true;
+        public static void LabelField(string label, params GUILayoutOption[] o) { } public static void LabelField(string label, string label2, params GUILayoutOption[] o) { } public static void LabelField(string label, GUIStyle style, params GUILayoutOption[] o) { }
+        public static void Space() { } public static void Space(float px) { } public static void HelpBox(string message, MessageType type) { }
+        public static void BeginHorizontal(params GUILayoutOption[] o) { } public static void EndHorizontal() { } public static void BeginVertical(params GUILayoutOption[] o) { } public static void EndVertical() { }
+        public static Vector2 BeginScrollView(Vector2 scroll, params GUILayoutOption[] o) => scroll; public static void EndScrollView() { }
+        public static bool Foldout(bool open, string label, bool toggleOnLabelClick = false) => open; public static bool Toggle(string label, bool v, params GUILayoutOption[] o) => v;
+        public static float FloatField(string label, float v, params GUILayoutOption[] o) => v; public static int IntField(string label, int v, params GUILayoutOption[] o) => v; public static float Slider(string label, float v, float min, float max, params GUILayoutOption[] o) => v;
+        public static Object ObjectField(string label, Object obj, System.Type type, bool allowSceneObjects, params GUILayoutOption[] o) => obj;
+        public static string TextField(string label, string v, params GUILayoutOption[] o) => v;
+    }
+    public static class EditorGUI
+    {
+        public static int indentLevel { get; set; }
+        public static GUIContent BeginProperty(Rect r, GUIContent label, SerializedProperty p) => label; public static void EndProperty() { }
+        public static Rect PrefixLabel(Rect r, GUIContent label) => r; public static bool PropertyField(Rect r, SerializedProperty p, GUIContent label) => true; public static bool PropertyField(Rect r, SerializedProperty p) => true;
+        public static float Slider(Rect r, GUIContent label, float v, float min, float max) => v; public static void LabelField(Rect r, string label) { } public static void LabelField(Rect r, GUIContent label, GUIContent label2) { }
+        public static void BeginChangeCheck() { } public static bool EndChangeCheck() => false; public static void DrawRect(Rect r, Color c) { } public static void HelpBox(Rect r, string message, MessageType type) { }
+        public static void ProgressBar(Rect r, float value, string text) { } public static void MinMaxSlider(Rect r, ref float minValue, ref float maxValue, float minLimit, float maxLimit) { } public static float FloatField(Rect r, float v) => v;
+    }
+    public static class EditorGUIUtility { public static float singleLineHeight => 18f; public static float standardVerticalSpacing => 2f; public static float labelWidth { get; set; } }
+    public static class EditorStyles { public static GUIStyle boldLabel => null; public static GUIStyle miniLabel => null; public static GUIStyle helpBox => null; }
+    public static class Handles
+    {
+        public static Color color { get; set; }
+        public static Vector3 PositionHandle(Vector3 position, Quaternion rotation) => position;
+        public static void DrawLine(Vector3 a, Vector3 b) { } public static void DrawLine(Vector3 a, Vector3 b, float thickness) { } public static void DrawDottedLine(Vector3 a, Vector3 b, float screenSpaceSize) { }
+        public static void DrawWireDisc(Vector3 center, Vector3 normal, float radius) { } public static void Label(Vector3 position, string text) { }
+        public static void BeginGUI() { } public static void EndGUI() { }
+    }
+    public static class Undo
+    {
+        public static void RecordObject(Object obj, string name) { } public static void RegisterCreatedObjectUndo(Object obj, string name) { } public static void DestroyObjectImmediate(Object obj) { }
+        public static void RegisterCompleteObjectUndo(Object obj, string name) { } public static void SetCurrentGroupName(string name) { } public static int GetCurrentGroup() => 0; public static void CollapseUndoOperations(int group) { }
+    }
+    public static class Selection { public static GameObject activeGameObject { get; set; } public static Object activeObject { get; set; } public static GameObject[] gameObjects => null; public static System.Action selectionChanged; }
+    public class SceneView : EditorWindow { public static void RepaintAll() { } public static System.Action<SceneView> duringSceneGui; }
+}
+
+namespace NUnit.Framework
+{
+    [System.AttributeUsage(System.AttributeTargets.Method)] public class TestAttribute : System.Attribute { }
+    [System.AttributeUsage(System.AttributeTargets.Method)] public class SetUpAttribute : System.Attribute { }
+    [System.AttributeUsage(System.AttributeTargets.Method)] public class TearDownAttribute : System.Attribute { }
+    [System.AttributeUsage(System.AttributeTargets.Method)] public class OneTimeSetUpAttribute : System.Attribute { }
+    [System.AttributeUsage(System.AttributeTargets.Method, AllowMultiple = true)] public class TestCaseAttribute : System.Attribute { public TestCaseAttribute(params object[] args) { } public object ExpectedResult { get; set; } }
+    [System.AttributeUsage(System.AttributeTargets.Class)] public class TestFixtureAttribute : System.Attribute { }
+    public static class Assert
+    {
+        public static void AreEqual(object expected, object actual, string message = null) { }
+        public static void AreEqual(float expected, float actual, float delta, string message = null) { }
+        public static void AreNotEqual(object expected, object actual, string message = null) { }
+        public static void IsTrue(bool condition, string message = null) { } public static void IsFalse(bool condition, string message = null) { }
+        public static void IsNull(object o, string message = null) { } public static void IsNotNull(object o, string message = null) { }
+        public static void Greater(float a, float b, string message = null) { } public static void Less(float a, float b, string message = null) { }
+        public static void AreSame(object expected, object actual, string message = null) { }
+        public static T Throws<T>(System.Action code) where T : System.Exception => null;
+        public static void Fail(string message = null) { }
+    }
+}
+namespace UnityEngine.TestTools
+{
+    [System.AttributeUsage(System.AttributeTargets.Method)] public class UnityTestAttribute : System.Attribute { }
+    public static class LogAssert { public static void Expect(UnityEngine.LogType type, string message) { } public static void NoUnexpectedReceived() { } public static bool ignoreFailingMessages { get; set; } }
 }

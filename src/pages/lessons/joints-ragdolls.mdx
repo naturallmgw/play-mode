@@ -1,0 +1,382 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Joints, ragdolls and physics props"
+world: p
+module: p9
+meta: about 2 hours · after lessons 1-6, 2-7 and 3-2 · 4 scripts · 5-question quiz · 3 exercises
+lede: "A joint connects two Rigidbodies so that they move together in a limited way: a door on its hinges, a rope made of links, a plank nailed down until something hits it hard enough. A ragdoll is a character built from those joints, one for each limb. You'll learn the joint types, make a door that swings and swings back, a rope bridge built by a script, planks that snap under force, and an enemy that collapses into a ragdoll when it dies and is thrown by the shot that killed it."
+video: Qyu0rhKgfL0
+videoNote: "Sets up a ragdoll with Unity's Ragdoll Wizard and switches a character between animation and ragdoll physics."
+buildsOn:
+  - gun-shooting
+next:
+  href: lessons/attach-guns/
+  label: "Next world: attaching guns to the character"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Bodies with rules between them
+
+<Fig name="p9-ragdoll" wide caption="Top: the four joints you'll use most, each a different rule for how two bodies may move relative to each other. Bottom: a living character is moved by its Animator, with every limb's Rigidbody kinematic. When it dies, the Animator stops, the limbs become real physics bodies, and the shot's force throws them." />
+
+A joint always sits on one Rigidbody and names another as its **Connected Body** (or nothing, which means "the world": fixed in place). Then it limits how the two may move apart:
+
+| Joint | What it allows | Use it for |
+|---|---|---|
+| **Hinge Joint** | Rotation around one axis, with optional limits, spring and motor | Doors, levers, wheels on a cart, a swinging sign |
+| **Spring Joint** | Any movement, but pulled back toward a distance | Bouncy things, loose ropes, a punching bag |
+| **Fixed Joint** | Nothing: the two move as one | Things stuck together until a force breaks them |
+| **Character Joint** | Twist and swing within limits, like a shoulder | Ragdoll limbs |
+| **Configurable Joint** | Any combination, axis by axis | Anything the others can't do: sliding drawers, custom limbs |
+
+Every joint has **Break Force** and **Break Torque**. When the force through it exceeds that, the joint is destroyed and Unity calls `OnJointBreak` on the object.
+
+<Callout type="core" title="Masses should be similar">
+Physics engines struggle when a very heavy body hangs on a very light one through a joint: chains stretch and jitter, ragdolls explode. Keep the ratio of masses between connected bodies under about 10 to 1, and increase the Rigidbody's **Solver Iterations** for long chains.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>A door on hinges
+
+<Steps>
+1. Make a door (a cube 1 × 2.2 × 0.1) with a **Rigidbody** (mass 20) and a **Hinge Joint**. Leave **Connected Body** empty so it's hinged to the world.
+2. Move the **Anchor** to the door's edge: X = −0.5 in the door's local space. Set **Axis** to (0, 1, 0), so it turns around the vertical.
+3. Tick **Use Limits**, Min −100, Max 100. Tick **Use Spring**, Spring 20, Damper 4, Target Position 0: the door swings back closed by itself.
+4. Walk the Rigidbody player from lesson 2-5 into it, or shoot it with the projectile gun from lesson 3-3. A CharacterController doesn't push Rigidbodies by itself; exercise 1 adds that.
+</Steps>
+
+<Script file="PhysicsDoor.cs" on="the door, next to its Hinge Joint">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(HingeJoint))]
+public class PhysicsDoor : MonoBehaviour
+{
+    [SerializeField] AudioSource creak;              // a looping creak, volume 0 at start
+    [SerializeField] float creakAtSpeed = 90f;        // degrees per second for full volume
+    [SerializeField] bool locked;
+
+    HingeJoint hinge;
+    JointLimits openLimits;
+
+    void Awake()
+    {
+        hinge = GetComponent<HingeJoint>();
+        openLimits = hinge.limits;
+        SetLocked(locked);
+    }
+
+    public void SetLocked(bool value)
+    {
+        locked = value;
+        // structs: copy, change, assign back
+        JointLimits l = openLimits;
+        if (locked) { l.min = -1f; l.max = 1f; }
+        hinge.limits = l;
+    }
+
+    void Update()
+    {
+        if (creak == null) return;
+        float speed = Mathf.Abs(hinge.velocity);      // degrees per second around the axis
+        creak.volume = Mathf.Lerp(creak.volume, Mathf.Clamp01(speed / creakAtSpeed), Time.deltaTime * 10f);
+        creak.pitch = 0.8f + 0.4f * Mathf.Clamp01(speed / creakAtSpeed);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 2</span>A rope bridge built by a script
+
+Placing forty planks and joints by hand is slow and error-prone. This tool builds them between two anchor points.
+
+<Script file="RopeBridgeBuilder.cs" on="an empty object; set the two anchors, then use its menu">
+```csharp
+using System.Collections.Generic;
+using UnityEngine;
+
+public class RopeBridgeBuilder : MonoBehaviour
+{
+    [SerializeField] Rigidbody startAnchor;          // kinematic bodies on the two cliff edges
+    [SerializeField] Rigidbody endAnchor;
+    [SerializeField] GameObject plankPrefab;          // a 1.2 × 0.1 × 0.4 box with a collider, no Rigidbody
+    [SerializeField] float plankSpacing = 0.45f;
+    [SerializeField] float plankMass = 2f;
+    [SerializeField] float sag = 0.04f;               // slack, as a fraction of the length
+    [SerializeField] float breakForce = 4000f;
+    [SerializeField] LineRenderer ropeLine;           // optional: draws the rope along the planks
+
+    readonly List<Transform> planks = new List<Transform>();
+
+    [ContextMenu("Build Bridge")]
+    void Build()
+    {
+        Clear();
+        Vector3 a = startAnchor.position, b = endAnchor.position;
+        float length = Vector3.Distance(a, b) * (1f + sag);
+        int count = Mathf.Max(2, Mathf.RoundToInt(length / plankSpacing));
+        Quaternion facing = Quaternion.LookRotation(b - a);
+
+        Rigidbody previous = startAnchor;
+        for (int i = 1; i <= count; i++)
+        {
+            Vector3 pos = Vector3.Lerp(a, b, i / (float)(count + 1));
+            GameObject plank = Instantiate(plankPrefab, pos, facing, transform);
+            plank.name = $"Plank {i}";
+
+            Rigidbody body = plank.AddComponent<Rigidbody>();
+            body.mass = plankMass;
+            body.interpolation = RigidbodyInterpolation.Interpolate;
+
+            HingeJoint joint = plank.AddComponent<HingeJoint>();
+            joint.connectedBody = previous;
+            joint.anchor = new Vector3(0f, 0f, -plankSpacing * 0.5f);   // the plank's back edge
+            joint.axis = Vector3.right;                                 // bends like a real rope bridge
+            joint.breakForce = breakForce;
+
+            planks.Add(plank.transform);
+            previous = body;
+        }
+
+        // tie the last plank to the far anchor
+        HingeJoint last = previous.gameObject.AddComponent<HingeJoint>();
+        last.connectedBody = endAnchor;
+        last.anchor = new Vector3(0f, 0f, plankSpacing * 0.5f);
+        last.axis = Vector3.right;
+        last.breakForce = breakForce;
+    }
+
+    [ContextMenu("Clear Bridge")]
+    void Clear()
+    {
+        planks.Clear();
+        for (int i = transform.childCount - 1; i >= 0; i--)
+        {
+            GameObject child = transform.GetChild(i).gameObject;
+            if (Application.isPlaying) Destroy(child); else DestroyImmediate(child);
+        }
+    }
+
+    void LateUpdate()
+    {
+        if (ropeLine == null || planks.Count == 0) return;
+        ropeLine.positionCount = planks.Count + 2;
+        ropeLine.SetPosition(0, startAnchor.position);
+        for (int i = 0; i < planks.Count; i++)
+            if (planks[i] != null) ropeLine.SetPosition(i + 1, planks[i].position);
+        ropeLine.SetPosition(planks.Count + 1, endAnchor.position);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 3</span>Planks that snap
+
+<Script file="BreakablePiece.cs" on="each board nailed to a wall, with a Rigidbody and a Fixed Joint">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(Rigidbody))]
+public class BreakablePiece : MonoBehaviour
+{
+    [SerializeField] AudioSource snapSound;
+    [SerializeField] ParticleSystem splinters;
+    [SerializeField] float despawnAfter = 8f;
+
+    // Unity calls this on the object when one of its joints breaks
+    void OnJointBreak(float breakForce)
+    {
+        if (snapSound != null) snapSound.Play();
+        if (splinters != null) splinters.Play();
+        Destroy(gameObject, despawnAfter);           // keep the level tidy
+    }
+}
+```
+</Script>
+
+Set the Fixed Joint's **Break Force** to around 800 and the projectile from lesson 3-3 breaks it in one hit while the player walking into it doesn't. For a hitscan rifle, the gun from lesson 3-2 already applies force to Rigidbodies it hits.
+
+## <span class="sec-tag">Step 4</span>An enemy that becomes a ragdoll
+
+<Steps>
+1. Select your enemy's humanoid model. **GameObject › 3D Object › Ragdoll...** opens the **Ragdoll Wizard**. Drag the matching bones into each slot (Pelvis, Left Hips, Left Knee and so on). Set **Total Mass** to the character's (around 70) and press **Create**.
+2. The wizard adds a Rigidbody, a collider and a Character Joint to each of those bones. Check the colliders in the Scene view: shrink any that overlap a lot, or the ragdoll will twitch.
+3. Put all the limb colliders on a `Ragdoll` layer, and in **Physics** settings make `Ragdoll` not collide with the enemy's own `Enemy` layer (the capsule around it).
+4. Add the script below to the enemy's root, next to `Health`. It switches the ragdoll off on start, so the enemy animates normally.
+</Steps>
+
+<Script file="RagdollOnDeath.cs" on="the enemy's root, next to Health and the Animator">
+```csharp
+using UnityEngine;
+using UnityEngine.AI;
+
+public class RagdollOnDeath : MonoBehaviour
+{
+    [SerializeField] Health health;
+    [SerializeField] Animator animator;
+    [SerializeField] Collider mainCollider;           // the capsule used while alive
+    [SerializeField] float hitForce = 60f;            // extra push from the killing shot
+    [SerializeField] float despawnAfter = 15f;
+
+    Rigidbody[] bodies;
+    Collider[] limbColliders;
+    DamageInfo lastHit;
+    bool hasHit;
+
+    void Awake()
+    {
+        bodies = GetComponentsInChildren<Rigidbody>();
+        limbColliders = GetComponentsInChildren<Collider>();
+        SetRagdoll(false);
+    }
+
+    void OnEnable()
+    {
+        health.Damaged += OnDamaged;
+        health.Died += OnDied;
+    }
+
+    void OnDisable()
+    {
+        health.Damaged -= OnDamaged;
+        health.Died -= OnDied;
+    }
+
+    void OnDamaged(DamageInfo info)
+    {
+        lastHit = info;
+        hasHit = true;
+    }
+
+    void OnDied(Health _)
+    {
+        // stop everything that moves the character by itself
+        if (TryGetComponent(out NavMeshAgent agent)) agent.enabled = false;
+        if (TryGetComponent(out CharacterController controller)) controller.enabled = false;
+        foreach (MonoBehaviour b in GetComponents<MonoBehaviour>())
+            if (b != this && b != health) b.enabled = false;           // AI, gun, senses...
+
+        SetRagdoll(true);
+
+        if (hasHit)
+        {
+            // push the limb nearest to where the bullet hit
+            Rigidbody nearest = null;
+            float best = float.MaxValue;
+            foreach (Rigidbody rb in bodies)
+            {
+                float d = (rb.worldCenterOfMass - lastHit.Point).sqrMagnitude;
+                if (d < best) { best = d; nearest = rb; }
+            }
+            if (nearest != null)
+                nearest.AddForceAtPosition(lastHit.Direction.normalized * hitForce, lastHit.Point, ForceMode.Impulse);
+        }
+
+        Destroy(gameObject, despawnAfter);
+    }
+
+    void SetRagdoll(bool on)
+    {
+        animator.enabled = !on;
+        if (mainCollider != null) mainCollider.enabled = !on;
+        foreach (Rigidbody rb in bodies)
+        {
+            rb.isKinematic = !on;
+            rb.interpolation = on ? RigidbodyInterpolation.Interpolate : RigidbodyInterpolation.None;
+        }
+        foreach (Collider c in limbColliders)
+            if (c != mainCollider) c.enabled = on;
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Anchors and axes are local
+
+A hinge's **Anchor** is a point in the door's own space, and the **Axis** is a direction in that space. That's why the bridge builder can use the same anchor and axis for every plank: each plank is rotated to face along the bridge, and "my back edge, turning around my right axis" is true for all of them.
+
+### Joint settings are structs
+
+`hinge.limits` returns a copy of a `JointLimits` struct. Changing `hinge.limits.min` directly wouldn't compile. You copy it, change the copy and assign it back, the same pattern as particle modules in lesson 6-3.
+
+### `OnJointBreak`
+
+Unity calls it on the GameObject whose joint broke, passing the force that broke it, and destroys the joint right after. It's the place for sounds, effects and clean-up.
+
+### Kinematic while alive
+
+A kinematic Rigidbody ignores forces and gravity and follows its Transform. While the Animator moves the bones, kinematic limbs go along with the animation and still block bullets. Making them non-kinematic hands the bones over to physics; turning the Animator off stops it fighting the physics for control of the same bones.
+
+### Pushing the right limb
+
+The Damaged event already carries where the bullet hit and which way it travelled (lesson 3-2). Finding the limb nearest that point and pushing it there, rather than pushing the hips, makes a headshot snap the head back and a leg shot sweep the legs: small detail, big difference.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| The ragdoll explodes or flies off when enabled | Limb colliders overlap each other or the main capsule | Shrink colliders; disable the capsule; use separate layers |
+| Rope stretches and jitters | Light planks on heavy anchors, or a long chain | Similar masses; raise Solver Iterations; use kinematic anchors |
+| The door spins around its middle | Anchor left at the centre | Set the anchor to the hinge edge in local space |
+| The enemy keeps sliding after death | NavMeshAgent or AI script still moving it | Disable them in `OnDied` |
+| The ragdoll falls through the floor | Floor collider thin, or the bodies are very fast | Thicker floor; Continuous collision detection on limbs |
+| Joint never breaks | Break Force left at Infinity | Set a number; test with the Physics Debugger to see forces |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Which joint fits a door?', o:['Spring Joint','Hinge Joint','Fixed Joint','Character Joint'], a:1, w:'A hinge allows rotation around one axis, with limits.'},
+  {q:'What happens when the force through a joint exceeds its Break Force?', o:['The bodies freeze','The joint is destroyed and OnJointBreak is called','The game pauses','The connected body is deleted'], a:1, w:'Joints break and notify the object.'},
+  {q:'Why are a living enemy\'s limb Rigidbodies kinematic?', o:['To save memory','So they follow the animation instead of falling under physics','So bullets pass through','Kinematic bodies are faster to render'], a:1, w:'Kinematic bodies follow their transforms; physics only takes over on death.'},
+  {q:'Why turn the Animator off when the ragdoll starts?', o:['To save CPU only','Otherwise it keeps moving the same bones and fights the physics','The Ragdoll Wizard requires it','To stop sound'], a:1, w:'Two systems driving the same bones makes them twitch.'},
+  {q:'What keeps a long chain of joints stable?', o:['Very different masses','Similar masses and more solver iterations','Turning gravity off','Fixed Timestep of 1'], a:1, w:'Mass ratios and iterations matter most for chains.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Let the CharacterController push things
+
+Make the third-person player from lesson 2-1 push doors and crates.
+
+<details>
+<summary>Show a solution</summary>
+
+CharacterControllers don't apply forces, but they report what they bump into:
+
+```csharp
+void OnControllerColliderHit(ControllerColliderHit hit)
+{
+    Rigidbody body = hit.collider.attachedRigidbody;
+    if (body == null || body.isKinematic || hit.moveDirection.y < -0.3f) return;   // ignore the floor
+    Vector3 push = new Vector3(hit.moveDirection.x, 0f, hit.moveDirection.z);
+    body.AddForceAtPosition(push * pushStrength, hit.point, ForceMode.Impulse);
+}
+```
+
+Keep `pushStrength` small (around 0.5) and scale it by the player's speed for a natural feel.
+</details>
+
+### 2. Get back up
+
+Let a knocked-down enemy (not dead, just hit by an explosion) ragdoll for two seconds, then stand up.
+
+<details>
+<summary>Show a solution</summary>
+
+Ragdoll it as above. After two seconds, record every bone's position and rotation, move the root to the hips' position on the ground (raycast down from the hips), pick a "stand up from front" or "from back" animation by checking whether the hips' forward points up or down, and over 0.3 s blend each bone from the recorded ragdoll pose to the first frame of that animation in `LateUpdate`. Then make the limbs kinematic again and turn the Animator on. This blending step is what makes the transition look smooth instead of snapping.
+</details>
+
+### 3. A wrecking ball
+
+Hang a heavy ball from a chain that the player can swing into a wall of crates.
+
+<details>
+<summary>Show a solution</summary>
+
+Build a chain like the bridge, vertically, with Character Joints or Configurable Joints (rotation free, position locked) so it can swing in any direction. Make the ball 10 times heavier than one link at most, and put the extra weight in the crates' low mass instead (crates of 5 kg against a 50 kg ball). Raise the ball's **Solver Iterations** to 20. A Hinge Joint on the top link with a **Motor** lets a lever start the swing.
+</details>

@@ -1,0 +1,428 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Procedural generation"
+world: w
+module: w9
+meta: about 2½ hours · after lessons 6-1 and 1-5 · 3 scripts · 5-question quiz · 3 exercises
+lede: "Procedural generation means writing rules that build the level, instead of building it by hand. Done well it gives endless variety from a small amount of work; done badly it gives endless sameness. You'll learn the two ideas everything else rests on (seeded randomness, so the same seed always builds the same world, and noise, which is randomness that changes smoothly), build a terrain mesh from noise in code, and write a dungeon generator that places rooms, joins them with corridors, and fills them with enemies and loot by rules."
+video: vFvwyu_ZKfU
+videoNote: "Brackeys builds a terrain mesh from Perlin noise in code: vertices, triangles and heights, the same steps as this lesson's first script."
+next:
+  href: lessons/profiling/
+  label: "Next: World 7, profiling and optimisation"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Rules, noise and a seed
+
+<Fig name="w9-procgen" wide caption="Left: Perlin noise gives each point a height that changes smoothly from its neighbours, so you can cut it into water, grass and rock. Middle: a dungeon is rooms placed where they fit, then joined. Right: the same seed always produces the same result, which makes worlds shareable and bugs reproducible." />
+
+Every procedural generator combines two things:
+
+- **Randomness you control.** `System.Random` created with a **seed** gives the same sequence of numbers every time for that seed. Use one for each generator, and never mix in `UnityEngine.Random` (which other scripts also use, so its sequence depends on everything else that happened).
+- **Rules that keep it good.** Random rooms overlap and random paths lead nowhere. The rules ("rooms can't overlap", "every room is reachable", "no enemies in the starting room") are what make the result playable. Most of the work is in the rules.
+
+<Callout type="core" title="Noise is not random">
+`Random.value` jumps anywhere between 0 and 1 at every point: neighbouring heights have nothing to do with each other, which looks like static. **Perlin noise** (`Mathf.PerlinNoise`) changes smoothly: points close together get close values. Adding several layers of it at different scales, called **octaves**, gives large hills with smaller bumps on them, like real ground.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>A terrain mesh from noise
+
+A mesh is a list of **vertices** (points), a list of **triangles** (three vertex indices each, in clockwise order seen from the front) and optional **UVs** and **colours** per vertex. This script builds a grid of them and lifts each vertex by noise.
+
+<Script file="NoiseTerrain.cs" on="an empty object with a Mesh Filter, Mesh Renderer (a vertex-colour material) and Mesh Collider">
+```csharp
+using UnityEngine;
+using UnityEngine.Rendering;
+
+[RequireComponent(typeof(MeshFilter), typeof(MeshCollider))]
+public class NoiseTerrain : MonoBehaviour
+{
+    [Header("Size")]
+    [SerializeField, Range(8, 255)] int resolution = 128;      // vertices along each side
+    [SerializeField] float size = 100f;                         // metres
+    [SerializeField] float height = 18f;
+
+    [Header("Noise")]
+    [SerializeField] int seed = 42;
+    [SerializeField] float scale = 0.03f;                       // smaller = broader hills
+    [SerializeField, Range(1, 6)] int octaves = 4;
+    [SerializeField, Range(0f, 1f)] float persistence = 0.5f;  // how much each smaller octave counts
+    [SerializeField] AnimationCurve heightShape = AnimationCurve.Linear(0f, 0f, 1f, 1f);  // flatten valleys, sharpen peaks
+
+    [Header("Colours by height (0..1)")]
+    [SerializeField] Gradient colours;
+
+    void Start() => Generate();
+
+    [ContextMenu("Generate")]
+    public void Generate()
+    {
+        var rng = new System.Random(seed);
+        // a random offset per octave, so each seed samples a different part of the noise
+        var offsets = new Vector2[octaves];
+        for (int o = 0; o < octaves; o++)
+            offsets[o] = new Vector2(rng.Next(-10000, 10000), rng.Next(-10000, 10000));
+
+        int n = resolution;
+        var vertices = new Vector3[n * n];
+        var uvs = new Vector2[n * n];
+        var vertexColours = new Color[n * n];
+        var triangles = new int[(n - 1) * (n - 1) * 6];
+        float step = size / (n - 1);
+
+        for (int z = 0; z < n; z++)
+        for (int x = 0; x < n; x++)
+        {
+            float h01 = heightShape.Evaluate(SampleNoise(x * step, z * step, offsets));
+            int i = z * n + x;
+            vertices[i] = new Vector3(x * step - size / 2f, h01 * height, z * step - size / 2f);
+            uvs[i] = new Vector2(x / (float)(n - 1), z / (float)(n - 1));
+            vertexColours[i] = colours != null ? colours.Evaluate(h01) : Color.white;
+        }
+
+        // two triangles per grid square
+        int t = 0;
+        for (int z = 0; z < n - 1; z++)
+        for (int x = 0; x < n - 1; x++)
+        {
+            int i = z * n + x;
+            triangles[t++] = i;     triangles[t++] = i + n;     triangles[t++] = i + 1;
+            triangles[t++] = i + 1; triangles[t++] = i + n;     triangles[t++] = i + n + 1;
+        }
+
+        var mesh = new Mesh { name = $"Terrain {seed}" };
+        if (vertices.Length > 65000) mesh.indexFormat = IndexFormat.UInt32;   // more than 65k vertices needs 32-bit indices
+        mesh.vertices = vertices;
+        mesh.uv = uvs;
+        mesh.colors = vertexColours;
+        mesh.triangles = triangles;
+        mesh.RecalculateNormals();                                 // so lighting knows which way each point faces
+        mesh.RecalculateBounds();
+
+        GetComponent<MeshFilter>().sharedMesh = mesh;
+        GetComponent<MeshCollider>().sharedMesh = mesh;
+    }
+
+    // fractal noise: several octaves added together, normalised to 0..1
+    float SampleNoise(float x, float z, Vector2[] offsets)
+    {
+        float total = 0f, amplitude = 1f, frequency = scale, max = 0f;
+        for (int o = 0; o < octaves; o++)
+        {
+            total += Mathf.PerlinNoise(x * frequency + offsets[o].x, z * frequency + offsets[o].y) * amplitude;
+            max += amplitude;
+            amplitude *= persistence;      // each octave counts less...
+            frequency *= 2f;               // ...and has twice as many bumps
+        }
+        return total / max;
+    }
+}
+```
+</Script>
+
+Set the gradient to blue at 0 to 0.3, sand at 0.32, green to 0.6, grey-brown to 0.85 and white above. For the material, a simple **Shader Graph** (lesson 6-4) with a **Vertex Color** node into Base Color shows the colours.
+
+## <span class="sec-tag">Step 2</span>A dungeon generator
+
+<Script file="DungeonGenerator.cs" on="an empty Dungeon object; give it floor and wall prefabs 1 × 1 m">
+```csharp
+using System.Collections.Generic;
+using UnityEngine;
+
+public class DungeonGenerator : MonoBehaviour
+{
+    [SerializeField] int seed = 7;
+    [SerializeField] bool randomSeedOnPlay;
+    [SerializeField] Vector2Int mapSize = new Vector2Int(60, 60);
+    [SerializeField] int roomAttempts = 60;
+    [SerializeField] Vector2Int roomMinSize = new Vector2Int(5, 5);
+    [SerializeField] Vector2Int roomMaxSize = new Vector2Int(12, 10);
+    [SerializeField] int roomGap = 2;                           // empty tiles kept between rooms
+    [SerializeField] GameObject floorPrefab;
+    [SerializeField] GameObject wallPrefab;
+    [SerializeField] float tileSize = 2f;
+
+    bool[,] floor;
+    public readonly List<RectInt> Rooms = new List<RectInt>();
+    public int Seed => seed;
+    public System.Random Rng { get; private set; }
+
+    void Start()
+    {
+        if (randomSeedOnPlay) seed = System.Environment.TickCount;
+        Generate();
+    }
+
+    [ContextMenu("Generate")]
+    public void Generate()
+    {
+        Clear();
+        Rng = new System.Random(seed);
+        floor = new bool[mapSize.x, mapSize.y];
+        Rooms.Clear();
+
+        // 1. try to place rooms; keep the ones that don't overlap
+        for (int i = 0; i < roomAttempts; i++)
+        {
+            int w = Rng.Next(roomMinSize.x, roomMaxSize.x + 1);
+            int h = Rng.Next(roomMinSize.y, roomMaxSize.y + 1);
+            var room = new RectInt(Rng.Next(1, mapSize.x - w - 1), Rng.Next(1, mapSize.y - h - 1), w, h);
+            var padded = new RectInt(room.x - roomGap, room.y - roomGap, room.width + roomGap * 2, room.height + roomGap * 2);
+
+            bool fits = true;
+            foreach (RectInt other in Rooms) if (padded.Overlaps(other)) { fits = false; break; }
+            if (!fits) continue;
+
+            Rooms.Add(room);
+            Carve(room);
+        }
+
+        // 2. join each room to the nearest room already connected, so every room is reachable
+        var connected = new List<RectInt> { Rooms[0] };
+        for (int i = 1; i < Rooms.Count; i++)
+        {
+            RectInt nearest = connected[0];
+            float best = float.MaxValue;
+            foreach (RectInt c in connected)
+            {
+                float d = (c.center - Rooms[i].center).sqrMagnitude;
+                if (d < best) { best = d; nearest = c; }
+            }
+            CarveCorridor(Rooms[i].center, nearest.center);
+            connected.Add(Rooms[i]);
+        }
+
+        // 3. build it: floor tiles, and walls wherever a floor tile has empty space next to it
+        for (int x = 0; x < mapSize.x; x++)
+        for (int y = 0; y < mapSize.y; y++)
+        {
+            if (floor[x, y]) Place(floorPrefab, x, y);
+            else if (HasFloorNeighbour(x, y)) Place(wallPrefab, x, y);
+        }
+    }
+
+    void Carve(RectInt r)
+    {
+        for (int x = r.xMin; x < r.xMax; x++)
+        for (int y = r.yMin; y < r.yMax; y++)
+            floor[x, y] = true;
+    }
+
+    // an L-shaped corridor, turning at a random corner
+    void CarveCorridor(Vector2Int a, Vector2Int b)
+    {
+        bool horizontalFirst = Rng.Next(2) == 0;
+        Vector2Int corner = horizontalFirst ? new Vector2Int(b.x, a.y) : new Vector2Int(a.x, b.y);
+        CarveLine(a, corner);
+        CarveLine(corner, b);
+    }
+
+    void CarveLine(Vector2Int from, Vector2Int to)
+    {
+        Vector2Int p = from;
+        while (p != to)
+        {
+            floor[p.x, p.y] = true;
+            if (p.x != to.x) p.x += to.x > p.x ? 1 : -1;
+            else p.y += to.y > p.y ? 1 : -1;
+        }
+        floor[to.x, to.y] = true;
+    }
+
+    bool HasFloorNeighbour(int x, int y)
+    {
+        for (int dx = -1; dx <= 1; dx++)
+        for (int dy = -1; dy <= 1; dy++)
+        {
+            int nx = x + dx, ny = y + dy;
+            if (nx >= 0 && ny >= 0 && nx < mapSize.x && ny < mapSize.y && floor[nx, ny]) return true;
+        }
+        return false;
+    }
+
+    void Place(GameObject prefab, int x, int y)
+    {
+        if (prefab != null) Instantiate(prefab, TileToWorld(new Vector2Int(x, y)), Quaternion.identity, transform);
+    }
+
+    public Vector3 TileToWorld(Vector2Int tile) => transform.position + new Vector3(tile.x * tileSize, 0f, tile.y * tileSize);
+
+    [ContextMenu("Clear")]
+    public void Clear()
+    {
+        for (int i = transform.childCount - 1; i >= 0; i--)
+        {
+            GameObject child = transform.GetChild(i).gameObject;
+            if (Application.isPlaying) Destroy(child); else DestroyImmediate(child);
+        }
+    }
+}
+```
+</Script>
+
+<Callout type="warn" title="Thousands of objects">
+A 60 × 60 dungeon can create a few thousand tile objects. That's fine for learning, and with static batching or the GPU Resident Drawer (lesson 7-1) it draws fast. For bigger maps, build one combined mesh per area the way the terrain script does, or use a Tilemap in 3D.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Fill the rooms by rules
+
+<Script file="DungeonPopulator.cs" on="the Dungeon object, after DungeonGenerator">
+```csharp
+using System.Collections.Generic;
+using UnityEngine;
+
+[RequireComponent(typeof(DungeonGenerator))]
+public class DungeonPopulator : MonoBehaviour
+{
+    [SerializeField] Transform player;
+    [SerializeField] GameObject exitPrefab;
+    [SerializeField] GameObject[] enemyPrefabs;
+    [SerializeField] GameObject[] lootPrefabs;
+    [SerializeField] float enemiesPerTile = 0.025f;          // a 6 × 6 room gets about one enemy
+    [SerializeField, Range(0f, 1f)] float lootChance = 0.5f;
+
+    void Start() => Populate();
+
+    [ContextMenu("Populate")]
+    public void Populate()
+    {
+        var gen = GetComponent<DungeonGenerator>();
+        List<RectInt> rooms = gen.Rooms;
+        if (rooms.Count < 2) return;
+        var rng = new System.Random(gen.Seed + 1);           // separate stream: changing loot rules won't change the layout
+
+        // rule: start in the first room, exit in the room farthest from it
+        RectInt start = rooms[0];
+        RectInt exit = rooms[0];
+        float farthest = 0f;
+        foreach (RectInt r in rooms)
+        {
+            float d = (r.center - start.center).sqrMagnitude;
+            if (d > farthest) { farthest = d; exit = r; }
+        }
+
+        player.position = gen.TileToWorld(start.center) + Vector3.up;
+        Instantiate(exitPrefab, gen.TileToWorld(exit.center), Quaternion.identity, transform);
+
+        foreach (RectInt room in rooms)
+        {
+            if (room.Equals(start)) continue;                   // rule: no enemies where the player begins
+
+            // rule: rooms farther from the start get more enemies
+            float distance01 = Mathf.Sqrt((room.center - start.center).sqrMagnitude / farthest);
+            int enemies = Mathf.RoundToInt(room.width * room.height * enemiesPerTile * Mathf.Lerp(0.6f, 1.6f, distance01));
+            for (int i = 0; i < enemies; i++)
+                Spawn(enemyPrefabs[rng.Next(enemyPrefabs.Length)], RandomTileIn(room, rng), gen, rng);
+
+            // rule: loot sits against a wall, never in the middle of the room
+            if (rng.NextDouble() < lootChance && lootPrefabs.Length > 0)
+            {
+                Vector2Int edge = new Vector2Int(room.xMin + 1 + rng.Next(room.width - 2), rng.Next(2) == 0 ? room.yMin : room.yMax - 1);
+                Spawn(lootPrefabs[rng.Next(lootPrefabs.Length)], edge, gen, rng);
+            }
+        }
+    }
+
+    static Vector2Int RandomTileIn(RectInt room, System.Random rng) =>
+        new Vector2Int(room.xMin + 1 + rng.Next(room.width - 2), room.yMin + 1 + rng.Next(room.height - 2));
+
+    // facing is random too, from the same seeded stream, so it repeats with the seed
+    void Spawn(GameObject prefab, Vector2Int tile, DungeonGenerator gen, System.Random rng) =>
+        Instantiate(prefab, gen.TileToWorld(tile), Quaternion.Euler(0f, 90f * rng.Next(4), 0f), transform);
+}
+```
+</Script>
+
+The AI from World 4 walks on a NavMesh, which must be built after the dungeon exists. Add a **NavMeshSurface** to the Dungeon object and call its `BuildNavMesh()` at the end of `Populate` (lesson 4-2 covers building at runtime).
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Vertices and triangles
+
+The grid has `n × n` vertices numbered row by row, so the vertex at column `x`, row `z` is `z × n + x`. Each grid square is two triangles, listed as three vertex numbers each. The order of those three numbers decides which side is the front: get it backwards and the terrain is invisible from above (it's drawn only from below).
+
+### Octaves
+
+The first octave gives broad hills. Each next octave has twice the frequency (smaller, more numerous bumps) and `persistence` times the strength. Dividing by the total of all strengths keeps the result between 0 and 1 whatever the settings, so the gradient and `height` keep meaning the same thing.
+
+### Offsets per seed
+
+`Mathf.PerlinNoise` has no seed of its own: the same coordinates always return the same value. Moving each octave to a random place in the noise, chosen by the seeded `System.Random`, gives a different but repeatable terrain per seed.
+
+### Placing rooms by trying
+
+"Pick a random room; keep it if it doesn't overlap" is simple and works well, as long as you cap the attempts: the map can fill up so no more rooms fit, and an endless loop would freeze the editor. Padding each room before the overlap check keeps walls between neighbours.
+
+### Every room reachable
+
+Joining each new room to the nearest room that's already connected builds a tree: every room has a path to every other, with no isolated rooms. It can make long dead ends, which is often good: they're where loot goes.
+
+### Separate random streams
+
+The populator uses its own `System.Random` seeded from the dungeon's seed plus one. If it shared the generator's stream, adding one more loot roll would change every random number after it, and the same seed would produce a different layout. Separate streams keep each generator's results stable.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| The terrain is invisible from above | Triangle vertex order reversed | Swap two indices in each triangle |
+| The terrain is black or oddly lit | Normals not calculated | `RecalculateNormals()` after setting triangles |
+| Big terrains are cut into pieces | More than 65,535 vertices with 16-bit indices | `indexFormat = IndexFormat.UInt32` |
+| The same seed gives different dungeons | `UnityEngine.Random` used somewhere, or loops depend on dictionary order | Use only the seeded `System.Random`; iterate in a fixed order |
+| Very few rooms | Rooms too big or gap too large for the map | Smaller rooms, more attempts, a bigger map |
+| The editor freezes on Generate | A loop that can't finish | Cap attempts; check every `while` can end |
+| Enemies stand in walls | Spawned on room edges | Keep one tile in from each edge, as `RandomTileIn` does |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why use System.Random with a seed instead of UnityEngine.Random?', o:['It is faster','The same seed always gives the same sequence, independent of other scripts','It gives better numbers','UnityEngine.Random cannot make integers'], a:1, w:'A private seeded generator makes results repeatable.'},
+  {q:'How is Perlin noise different from Random.value?', o:['It is always 0.5','Nearby points get similar values, so it changes smoothly','It is faster','It is negative'], a:1, w:'Smoothness is what makes noise look like natural ground.'},
+  {q:'What does each extra octave add?', o:['Taller hills','Smaller, weaker bumps on top of the larger shapes','More colours','A second seed'], a:1, w:'Higher frequency, lower amplitude.'},
+  {q:'Why join each room to the nearest already-connected room?', o:['It is fastest','It guarantees every room can be reached','It makes corridors straight','It avoids walls'], a:1, w:'Building a tree of connections leaves no isolated rooms.'},
+  {q:'Why does the populator use its own random stream?', o:['To use less memory','So changing what it spawns doesn\'t change the dungeon\'s layout for the same seed','Because the generator\'s stream is private','To make enemies harder'], a:1, w:'Separate streams keep each part of the generation stable.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Islands
+
+Make the noise terrain always form an island: high in the middle, sinking into water at the edges.
+
+<details>
+<summary>Show a solution</summary>
+
+Multiply each height by a falloff based on distance from the centre:
+
+```csharp
+float dx = x / (float)(n - 1) * 2f - 1f, dz = z / (float)(n - 1) * 2f - 1f;   // -1..1
+float edge = Mathf.Max(Mathf.Abs(dx), Mathf.Abs(dz));                      // square island; use magnitude for round
+float falloff = 1f - Mathf.SmoothStep(0.55f, 1f, edge);
+float h01 = heightShape.Evaluate(SampleNoise(x * step, z * step, offsets) * falloff);
+```
+</details>
+
+### 2. A daily dungeon
+
+Give everyone the same dungeon each day, and a new one tomorrow.
+
+<details>
+<summary>Show a solution</summary>
+
+Make the seed from the date: `seed = System.DateTime.UtcNow.Date.GetHashCode();` (or `year * 1000 + dayOfYear` for something you can read). Everyone who plays on the same day gets the same layout, enemies and loot, so scores can be compared fairly. Show the date on the HUD so players know which dungeon they're in.
+</details>
+
+### 3. Infinite terrain in chunks
+
+Generate terrain around the player as they walk, forever.
+
+<details>
+<summary>Show a solution</summary>
+
+Make `NoiseTerrain` take a chunk coordinate and sample the noise at world positions (`chunkX * size + x * step`), so neighbouring chunks line up exactly. A manager keeps a dictionary of chunks by coordinate, creates any missing chunk within a radius of the player's chunk, and destroys (or pools) chunks beyond a larger radius. Generate heights on a background thread with `Awaitable.BackgroundThreadAsync()` (lesson 1-11) and build the mesh back on the main thread, so walking never stutters.
+</details>

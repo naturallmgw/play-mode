@@ -1,0 +1,319 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Addressables and localisation"
+world: g
+module: g11
+meta: about 2½ hours · after lessons 5-4 and 1-11 · 3 scripts · 5-question quiz · 3 exercises
+lede: "Two packages that every bigger game ends up needing. Addressables loads assets when you ask for them and frees them when you're done, instead of loading everything a scene mentions at the start, so big levels fit in memory and load faster. Localization stores every piece of text in tables, one column per language, so the game can switch from English to Spanish (or any language) without a line of code changing. You'll load a level's props and music on demand, release them cleanly, and make the menu and HUD work in two languages."
+video: 0USXRC9f4Iw
+videoNote: "Sets up the Addressables package and loads assets by address from code, step by step."
+more:
+  - Nn8U_CkWTVY
+next:
+  href: lessons/editor-tools/
+  label: "Next: editor tools"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>On demand, and in any language
+
+<Fig name="g11-addressables" wide caption="Left: a normal scene loads everything it references when it opens and keeps it until it closes. With Addressables, an area's assets are loaded as the player arrives and released as they leave, so memory follows what's actually needed. Right: with Localization, text lives in a table with one column per language, and the UI asks for a key instead of fixed English." />
+
+**Addressables** give each asset an *address* (a name like `Props/Crate` or a label like `area-forest`) and load it in the background when you ask. Three rules cover most of it:
+
+- Loading is **asynchronous**: you get a handle, and the asset is ready a moment later.
+- Every load must be matched by a **release**. Addressables counts references, and an asset is freed from memory only when nothing holds it any more.
+- Assets are packed into **groups**, which become files (**bundles**) at build time. Bundles can be shipped with the game or downloaded later from a server.
+
+**Localization** gives you **Locales** (languages, such as English and Spanish), **String Tables** (key → text per locale) and **Asset Tables** (key → a different sprite, sound or font per locale). A `LocalizedString` in a script refers to a table and key, and gives you the text for whichever locale is selected.
+
+<Callout type="core" title="Never build sentences from pieces">
+"You have " + count + " items" can't be translated: other languages put words in a different order and have different plural rules. Put the whole sentence in the table with a placeholder, like `You have {0} items`, and let the translator move `{0}` where it belongs.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Set up Addressables
+
+<Steps>
+1. Install **Addressables** from the Package Manager, then **Window › Asset Management › Addressables › Groups** and press **Create Addressables Settings**.
+2. Select a prefab (say a `Crate`) and tick **Addressable** at the top of its Inspector. Its address becomes its path; shorten it to `Props/Crate`.
+3. Make a group per area: right-click in the Groups window › **Create New Group › Packed Assets**, name it `Forest`, and drag that area's props and music into it. Add a label `area-forest` to them.
+4. At the top of the Groups window, set **Play Mode Script** to **Use Asset Database** while working (fast, no building), and to **Use Existing Build** when you want to test the real thing.
+5. Before making a player build, **Build › New Build › Default Build Script** in the Groups window. Unity's normal build includes the result.
+</Steps>
+
+## <span class="sec-tag">Step 2</span>Load an area's content when the player arrives
+
+<Script file="AreaContent.cs" on="a large trigger around each area">
+```csharp
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.AddressableAssets;
+using UnityEngine.ResourceManagement.AsyncOperations;
+
+[RequireComponent(typeof(Collider))]
+public class AreaContent : MonoBehaviour
+{
+    [System.Serializable]
+    public class Placement
+    {
+        public AssetReferenceGameObject prefab;     // pick any addressable prefab in the Inspector
+        public Transform spot;                      // an empty marking where it goes
+    }
+
+    [SerializeField] List<Placement> props = new List<Placement>();
+    [SerializeField] AssetReferenceT<AudioClip> music;
+    [SerializeField] AudioSource musicSource;
+
+    readonly List<GameObject> spawned = new List<GameObject>();
+    AsyncOperationHandle<AudioClip> musicHandle;
+    bool loaded, loading;
+
+    void Reset() => GetComponent<Collider>().isTrigger = true;
+
+    async void OnTriggerEnter(Collider other)
+    {
+        if (!other.CompareTag("Player") || loaded || loading) return;
+        loading = true;
+
+        // start every load at once, then wait for them together
+        var pending = new List<AsyncOperationHandle<GameObject>>();
+        foreach (Placement p in props)
+            if (p.prefab.RuntimeKeyIsValid())
+                pending.Add(p.prefab.InstantiateAsync(p.spot.position, p.spot.rotation, transform));
+
+        if (music.RuntimeKeyIsValid()) musicHandle = music.LoadAssetAsync();
+
+        foreach (var h in pending)
+        {
+            await h.Task;
+            if (this == null) return;                // the area was destroyed while loading
+            if (h.Status == AsyncOperationStatus.Succeeded) spawned.Add(h.Result);
+            else Debug.LogError($"Couldn't load a prop in {name}: {h.OperationException}");
+        }
+
+        if (musicHandle.IsValid())
+        {
+            AudioClip clip = await musicHandle.Task;
+            if (this == null) return;
+            musicSource.clip = clip;
+            musicSource.Play();
+        }
+
+        loading = false;
+        loaded = true;
+    }
+
+    void OnTriggerExit(Collider other)
+    {
+        if (other.CompareTag("Player") && loaded) Unload();
+    }
+
+    void OnDestroy()
+    {
+        if (loaded) Unload();
+    }
+
+    void Unload()
+    {
+        // instances made with InstantiateAsync are released with ReleaseInstance, not Destroy
+        foreach (GameObject go in spawned) if (go != null) Addressables.ReleaseInstance(go);
+        spawned.Clear();
+
+        if (musicSource != null) { musicSource.Stop(); musicSource.clip = null; }
+        if (musicHandle.IsValid()) Addressables.Release(musicHandle);
+        musicHandle = default;
+        loaded = false;
+    }
+}
+```
+</Script>
+
+Make the trigger generously bigger than the area itself, so loading starts before the player can see the props, and give it some overlap with the next area's trigger so walking along a border doesn't load and unload over and over.
+
+## <span class="sec-tag">Step 3</span>Set up Localization
+
+<Steps>
+1. Install **Localization** from the Package Manager. **Edit › Project Settings › Localization › Create** makes the settings asset.
+2. Open the **Locale Generator** from the same page and add **English (en)** and **Spanish (es)**. Set English as the project's default.
+3. **Window › Asset Management › Localization Tables › New Table Collection**: type **String Table Collection**, name `UI`, both locales ticked.
+4. Add entries: `menu.play` (Play / Jugar), `menu.settings` (Settings / Ajustes), `menu.quit` (Quit / Salir), `hud.ammo` with the text `Ammo {0}/{1}` and `Munición {0}/{1}`. Tick **Smart** on `hud.ammo` so it can take values.
+5. On each menu button's text, add a **Localize String Event** component, pick the `UI` table and key, and drag the TextMeshPro text into its **Update String** event. That's it for text that doesn't change: no script needed.
+6. For different fonts per language (a font that has the needed letters), use an **Asset Table** and the **Localize Asset Event** for the font.
+</Steps>
+
+## <span class="sec-tag">Step 4</span>Text that changes, in any language
+
+<Script file="LocalizedAmmo.cs" on="the ammo counter text, replacing the hard-coded text from lesson 3-5">
+```csharp
+using TMPro;
+using UnityEngine;
+using UnityEngine.Localization;
+
+public class LocalizedAmmo : MonoBehaviour
+{
+    [SerializeField] TMP_Text label;
+    [SerializeField] LocalizedString ammoText = new LocalizedString("UI", "hud.ammo");
+
+    int inMagazine, inReserve;
+    bool dirty = true;
+
+    void OnEnable()
+    {
+        ammoText.Arguments = new object[] { 0, 0 };
+        // fires when the text is ready, and again whenever the language changes
+        ammoText.StringChanged += OnStringChanged;
+    }
+
+    void OnDisable() => ammoText.StringChanged -= OnStringChanged;
+
+    void OnStringChanged(string value) => label.text = value;
+
+    // called by the gun whenever ammo changes
+    public void Show(int magazine, int reserve)
+    {
+        if (magazine == inMagazine && reserve == inReserve && !dirty) return;
+        inMagazine = magazine;
+        inReserve = reserve;
+        dirty = false;
+        ammoText.Arguments[0] = magazine;
+        ammoText.Arguments[1] = reserve;
+        ammoText.RefreshString();             // rebuilds the text with the new values → StringChanged
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 5</span>A language menu that remembers the choice
+
+<Script file="LanguageMenu.cs" on="the settings panel from lesson 5-1, with a TMP Dropdown">
+```csharp
+using System.Collections.Generic;
+using TMPro;
+using UnityEngine;
+using UnityEngine.Localization;
+using UnityEngine.Localization.Settings;
+
+public class LanguageMenu : MonoBehaviour
+{
+    const string PrefKey = "settings.language";
+
+    [SerializeField] TMP_Dropdown dropdown;
+
+    List<Locale> locales;
+
+    async void Start()
+    {
+        dropdown.interactable = false;
+        // the locales and tables load in the background when the game starts
+        await LocalizationSettings.InitializationOperation.Task;
+        if (this == null) return;
+
+        locales = LocalizationSettings.AvailableLocales.Locales;
+        var names = new List<string>();
+        foreach (Locale l in locales) names.Add(l.Identifier.CultureInfo != null ? l.Identifier.CultureInfo.NativeName : l.LocaleName);
+
+        dropdown.ClearOptions();
+        dropdown.AddOptions(names);
+
+        // restore the saved choice, if any
+        string saved = PlayerPrefs.GetString(PrefKey, "");
+        int index = locales.IndexOf(LocalizationSettings.SelectedLocale);
+        for (int i = 0; i < locales.Count; i++)
+            if (locales[i].Identifier.Code == saved) index = i;
+
+        Select(index);
+        dropdown.SetValueWithoutNotify(index);
+        dropdown.onValueChanged.AddListener(Select);
+        dropdown.interactable = true;
+    }
+
+    void Select(int index)
+    {
+        if (locales == null || index < 0 || index >= locales.Count) return;
+        LocalizationSettings.SelectedLocale = locales[index];        // every localized text updates
+        PlayerPrefs.SetString(PrefKey, locales[index].Identifier.Code);
+    }
+}
+```
+</Script>
+
+Showing each language in its own name ("Español", not "Spanish") helps a player who can't read the current language find theirs.
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### AssetReference fields
+
+`AssetReferenceGameObject` shows a picker in the Inspector limited to addressable prefabs, but stores only the asset's ID. Nothing is loaded just because a component holds the reference. That's the difference from a normal `GameObject` field, which pulls the prefab and everything it uses into memory with the scene.
+
+### Handles and `await handle.Task`
+
+Every load returns an `AsyncOperationHandle`. `await handle.Task` waits for it without blocking; `Status` says whether it worked and `Result` is the asset. The handle is also the receipt you return in `Release`: lose it and you can't free the asset.
+
+### Release in pairs
+
+`InstantiateAsync` loads the prefab and makes an instance; `ReleaseInstance` destroys the instance and drops the reference. A plain `Destroy` would remove the object but leave the prefab loaded forever: a **memory leak**. The **Addressables Event Viewer** (Window › Asset Management › Addressables › Event Viewer) shows reference counts so you can see leaks.
+
+### `this == null` after await
+
+While the code awaits, anything can happen: the area might be unloaded with its scene. Unity overloads `==` so a destroyed component compares equal to `null`; checking it after every `await` stops the method touching a destroyed object.
+
+### Smart strings and `StringChanged`
+
+`StringChanged` fires once the text is available (tables load asynchronously) and again whenever the locale changes, so the label is right in both cases without extra code. `Arguments` fills `{0}` and `{1}`; `RefreshString` rebuilds the text after the numbers change. Smart strings can do more, such as plurals (`{0:plural:1 item|{} items}`), which translators can adapt to their language's rules.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| "InvalidKeyException" in a build | Addressables content not built | **Build › New Build** in the Groups window before building the player |
+| Memory keeps growing as you move between areas | Loaded but never released, or destroyed with `Destroy` | Pair every load with `Release`; use `ReleaseInstance` for instances |
+| Works in the editor, not in the build | Play Mode Script was **Use Asset Database** | Test with **Use Existing Build** |
+| Text shows the key or is empty | Table or key name doesn't match, or text not ready yet | Check names; use `StringChanged` rather than reading once in `Start` |
+| Accented letters show as boxes | The font doesn't contain those characters | Use a font that does, or an Asset Table with a font per language |
+| `{0}` appears literally | Entry not marked **Smart** | Tick Smart on that entry |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does holding an AssetReference field cost in memory?', o:['The whole asset','Almost nothing: only its ID, until you load it','Half the asset','It loads with the scene'], a:1, w:'References are IDs; loading is explicit.'},
+  {q:'How should an object made with InstantiateAsync be removed?', o:['Destroy(obj)','Addressables.ReleaseInstance(obj)','SetActive(false)','Resources.UnloadUnusedAssets()'], a:1, w:'ReleaseInstance also drops the reference so the prefab can be freed.'},
+  {q:'Why put "You have {0} items" in the table instead of joining "You have " + count + " items"?', o:['It is faster','Other languages need a different word order and plural rules','Unity cannot join strings','To save memory'], a:1, w:'Translators need the whole sentence with placeholders.'},
+  {q:'When does LocalizedString.StringChanged fire?', o:['Only once','When the text is ready and whenever the language changes','Every frame','Only in the editor'], a:1, w:'It keeps labels right through loading and locale switches.'},
+  {q:'Why check this == null after an await?', o:['To compile','The component may have been destroyed while waiting','To release memory','Awaits return null'], a:1, w:'Anything can happen during the wait.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Preload the next area
+
+Start loading the next area's content in the background while the player is still in the current one.
+
+<details>
+<summary>Show a solution</summary>
+
+Give each `AreaContent` a second, larger "preload" trigger that calls a `Preload()` method: it only calls `LoadAssetAsync` on the prefabs (keeping the handles), without instantiating. When the player reaches the inner trigger, `InstantiateAsync` finds the prefab already in memory and is almost instant. Release the preload handles in `Unload` along with everything else.
+</details>
+
+### 2. Translate the dialogue system
+
+Make lesson 5-10's dialogue lines translatable.
+
+<details>
+<summary>Show a solution</summary>
+
+Replace each line's `string` with a `LocalizedString` (it shows a table and key picker in the Inspector). In `DialogueRunner`, get the text with `await line.GetLocalizedStringAsync().Task` before showing it, or read it through `StringChanged`. Make a `Dialogue` string table, one key per line, like `guard.intro.1`. Translators then work in the table (or an exported CSV) without touching your dialogue assets.
+</details>
+
+### 3. Downloadable content
+
+Ship a bonus level that players download after installing the game.
+
+<details>
+<summary>Show a solution</summary>
+
+Put the bonus level's scene and assets in their own group and set its **Build & Load Paths** to **Remote**, with a web address you control (Unity's Cloud Content Delivery, or any static file host). Build Addressables, upload the files from the remote build folder, and in the game check `Addressables.GetDownloadSizeAsync("bonus")`, show the size, and call `DownloadDependenciesAsync("bonus")` when the player agrees. Then `Addressables.LoadSceneAsync` loads it like any other scene.
+</details>

@@ -1,0 +1,359 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Coroutines, timers and async"
+world: b
+module: b11
+meta: about 100 minutes · after lessons 1-3 and 1-4 · 5 scripts · 5-question quiz · 3 exercises
+lede: "Games are full of things that take time: a door that slides open, a countdown, a reload, a level that loads in the background. You can't do them in one go inside Update, and you mustn't stop the game while they happen. You'll learn the three ways Unity code waits: simple timers in Update, coroutines with yield, and async methods with Unity's Awaitable. You'll learn when to pick each, how to stop them cleanly, and why none of them is the same as a second thread."
+video: ER0wRr3OdVg
+videoNote: "A clear first look at coroutines and IEnumerator: yield return, WaitForSeconds and starting a coroutine from a script."
+next:
+  href: lessons/third-person-character/
+  label: "Next world: a third-person character"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Pausing without stopping the game
+
+<Fig name="b11-coroutines" wide caption="Update runs every frame. A coroutine runs until its next yield, then Unity parks it and checks once per frame whether it may continue: next frame, after some seconds, or when a condition becomes true. Meanwhile every other script keeps running as usual." />
+
+Everything in Unity happens inside frames. If a method takes three seconds to return, the game freezes for three seconds, because nothing else can run until it does. So waiting has to be spread across frames. There are three tools for that:
+
+| Tool | Looks like | Best for |
+|---|---|---|
+| A timer in `Update` | `timer -= Time.deltaTime; if (timer <= 0) ...` | Cooldowns, things checked every frame anyway |
+| A coroutine | `IEnumerator` with `yield return new WaitForSeconds(1)` | Sequences of steps over time: open, wait, close |
+| An async method | `async Awaitable` with `await Awaitable.WaitForSecondsAsync(1)` | Loading, waiting for a result, work that returns a value |
+
+<Callout type="core" title="Still one thread">
+Coroutines and `async` methods in Unity run on the **main thread**, between frames, just like `Update`. They don't make work happen in parallel. A loop that counts to a billion inside a coroutine still freezes the game until it yields. Only `Awaitable.BackgroundThreadAsync()` moves work to another thread, and then you mustn't touch Unity objects until you come back.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>A timer without any coroutine
+
+Many "wait" problems are simplest as a number that counts down. This small class is a cooldown you can use in any script.
+
+<Script file="Cooldown.cs" on="nothing: a plain C# class other scripts use">
+```csharp
+using UnityEngine;
+
+// a reusable cooldown: Ready is true once `duration` seconds have passed since Start()
+[System.Serializable]
+public class Cooldown
+{
+    [SerializeField] float duration = 1f;
+    float readyAt;
+
+    public float Duration => duration;
+    public bool Ready => Time.time >= readyAt;
+    public float Remaining => Mathf.Max(0f, readyAt - Time.time);
+    public float Progress => duration <= 0f ? 1f : 1f - Remaining / duration;   // 0 just started, 1 ready
+
+    public void Start() => readyAt = Time.time + duration;
+    public void Reset() => readyAt = 0f;
+
+    // the common pattern in one call: if ready, start again and say yes
+    public bool TryUse()
+    {
+        if (!Ready) return false;
+        Start();
+        return true;
+    }
+}
+```
+</Script>
+
+Used like this inside any MonoBehaviour: `[SerializeField] Cooldown dash;` and in `Update`, `if (dashPressed && dash.TryUse()) Dash();`. Because it's `[System.Serializable]`, its duration shows up in the Inspector.
+
+## <span class="sec-tag">Step 2</span>A coroutine: a door with a sequence
+
+<Script file="TimedDoor.cs" on="a door, opened by a switch or trigger">
+```csharp
+using System.Collections;
+using UnityEngine;
+
+public class TimedDoor : MonoBehaviour
+{
+    [SerializeField] Vector3 openOffset = new Vector3(0f, 3f, 0f);
+    [SerializeField] float moveTime = 0.8f;
+    [SerializeField] float stayOpenFor = 4f;
+    [SerializeField] AnimationCurve ease = AnimationCurve.EaseInOut(0f, 0f, 1f, 1f);
+
+    Vector3 closedPosition;
+    Coroutine running;                        // a handle, so we can stop this exact coroutine
+
+    void Awake() => closedPosition = transform.localPosition;
+
+    public void Open()
+    {
+        // pressing the switch again restarts the sequence instead of running two at once
+        if (running != null) StopCoroutine(running);
+        running = StartCoroutine(OpenWaitClose());
+    }
+
+    IEnumerator OpenWaitClose()
+    {
+        yield return MoveTo(closedPosition + openOffset);     // run another coroutine and wait for it
+        yield return new WaitForSeconds(stayOpenFor);
+        yield return MoveTo(closedPosition);
+        running = null;
+    }
+
+    IEnumerator MoveTo(Vector3 target)
+    {
+        Vector3 start = transform.localPosition;
+        for (float t = 0f; t < moveTime; t += Time.deltaTime)
+        {
+            transform.localPosition = Vector3.LerpUnclamped(start, target, ease.Evaluate(t / moveTime));
+            yield return null;                                 // continue next frame
+        }
+        transform.localPosition = target;
+    }
+}
+```
+</Script>
+
+Every `new WaitForSeconds(...)` creates a little garbage. For one door that's fine; for hundreds of enemies firing every half second, create it once and reuse it, as the next script does.
+
+## <span class="sec-tag">Step 3</span>A countdown that ignores pause
+
+<Script file="Countdown.cs" on="a UI text in the middle of the screen">
+```csharp
+using System;
+using System.Collections;
+using TMPro;
+using UnityEngine;
+
+public class Countdown : MonoBehaviour
+{
+    [SerializeField] TMP_Text label;
+    [SerializeField] int from = 3;
+    [SerializeField] string goText = "Go!";
+
+    // cached: created once, reused every second of every countdown
+    readonly WaitForSecondsRealtime oneSecond = new WaitForSecondsRealtime(1f);
+
+    public event Action Finished;
+
+    public void Begin() => StartCoroutine(Run());
+
+    IEnumerator Run()
+    {
+        Time.timeScale = 0f;                       // freeze the game...
+        for (int n = from; n > 0; n--)
+        {
+            label.text = n.ToString();
+            yield return oneSecond;                // ...but real time still passes
+        }
+        label.text = goText;
+        Time.timeScale = 1f;
+        Finished?.Invoke();
+
+        yield return new WaitUntil(() => Time.timeScale > 0f);   // wait for a condition (true at once here)
+        yield return oneSecond;
+        label.text = "";
+    }
+}
+```
+</Script>
+
+`WaitForSeconds` uses scaled time, so with `timeScale` at 0 it would wait forever. `WaitForSecondsRealtime` counts real seconds. The `WaitUntil` line shows the third common wait: it resumes on the first frame its condition is true.
+
+## <span class="sec-tag">Step 4</span>async and await with Awaitable
+
+Unity 6 has its own awaitable type, `Awaitable`, made for game code. An `async` method can wait for seconds, the next frame or a loading operation, and it can return a value, which coroutines can't.
+
+<Script file="AsyncLoader.cs" on="a loading screen object">
+```csharp
+using System;
+using TMPro;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using UnityEngine.UI;
+
+public class AsyncLoader : MonoBehaviour
+{
+    [SerializeField] Image progressBar;                    // Image Type: Filled
+    [SerializeField] TMP_Text status;
+    [SerializeField] float minimumShowTime = 0.5f;         // avoid a loading screen that flashes for one frame
+
+    // "async Awaitable" rather than "async void": callers can await it, and errors aren't lost
+    public async Awaitable<bool> LoadAdditive(string sceneName)
+    {
+        float started = Time.realtimeSinceStartup;
+        status.text = $"Loading {sceneName}...";
+
+        try
+        {
+            AsyncOperation op = SceneManager.LoadSceneAsync(sceneName, LoadSceneMode.Additive);
+            if (op == null) throw new ArgumentException($"Scene '{sceneName}' is not in the Build Profiles scene list.");
+
+            while (!op.isDone)
+            {
+                progressBar.fillAmount = Mathf.Clamp01(op.progress / 0.9f);   // Unity reports 0..0.9 while loading
+                // if this object is destroyed mid-load, the token cancels and we stop here
+                await Awaitable.NextFrameAsync(destroyCancellationToken);
+            }
+
+            float shown = Time.realtimeSinceStartup - started;
+            if (shown < minimumShowTime)
+                await Awaitable.WaitForSecondsAsync(minimumShowTime - shown, destroyCancellationToken);
+
+            progressBar.fillAmount = 1f;
+            status.text = "Ready";
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;                                   // the loader went away: nothing to report to
+        }
+        catch (Exception e)
+        {
+            Debug.LogException(e);
+            status.text = "Couldn't load";
+            return false;
+        }
+    }
+}
+```
+</Script>
+
+<Script file="LoadOnStart.cs" on="any object in the first scene">
+```csharp
+using UnityEngine;
+
+public class LoadOnStart : MonoBehaviour
+{
+    [SerializeField] AsyncLoader loader;
+    [SerializeField] string[] scenesToLoad = { "Level1_Geometry", "Level1_Lighting" };
+    [SerializeField] GameObject startButton;
+
+    // Start itself can be async
+    async void Start()
+    {
+        startButton.SetActive(false);
+        foreach (string scene in scenesToLoad)
+        {
+            bool ok = await loader.LoadAdditive(scene);
+            if (!ok) return;                                // stop at the first failure
+        }
+        startButton.SetActive(true);
+    }
+}
+```
+</Script>
+
+<Callout type="warn" title="async void only at the top">
+An `async void` method can't be awaited, and an exception thrown inside it can only be reported, not caught by a caller. Use it only for Unity's own entry points like `Start` or a button's click handler, and make everything they call return `Awaitable` or `Awaitable<T>`.
+</Callout>
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### What `yield return` really does
+
+A method returning `IEnumerator` is an **iterator** (the C# behind this is on Key of C#). Each `yield return` hands Unity a value and pauses the method right there, keeping its local variables. Unity looks at the value: `null` means "call me next frame", a `WaitForSeconds` means "after that long", another `IEnumerator` means "run that first". When it's time, Unity calls `MoveNext()` and the method continues from the line after the `yield`.
+
+### Coroutines belong to their MonoBehaviour
+
+`StartCoroutine` attaches the coroutine to the component that started it. If that GameObject is deactivated or destroyed, the coroutine stops silently, with no error. That's usually what you want for a door, and a surprise when a coroutine on a pickup was supposed to keep running after the pickup disappeared. Start long-lived coroutines from an object that stays.
+
+### Stopping the right one
+
+`StopCoroutine(running)` stops exactly the coroutine whose handle you kept. `StopAllCoroutines()` stops every coroutine on that component. Stopping by method name with a string also works but breaks silently if the method is renamed.
+
+### Cancellation tokens
+
+`destroyCancellationToken` is a token every MonoBehaviour has; it's cancelled when the object is destroyed. Passing it to `Awaitable` methods makes them throw `OperationCanceledException` instead of continuing and touching an object that no longer exists. Catching that exception and returning quietly is the normal pattern.
+
+### Awaitable vs Task
+
+C#'s `Task` works in Unity too, but it allocates more and some of its methods resume on another thread, where Unity objects can't be used. `Awaitable` is pooled to avoid garbage and resumes on the main thread unless you ask otherwise. Use `Task` only when a library you call returns one.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| The coroutine does nothing | Called the method directly: `OpenWaitClose();` | Use `StartCoroutine(OpenWaitClose())` |
+| It stops halfway with no error | The object was disabled or destroyed | Start it from an object that stays active |
+| Two doors' worth of movement, jittering | The coroutine was started twice | Keep the handle and stop the old one first |
+| Countdown never finishes while paused | `WaitForSeconds` uses scaled time | `WaitForSecondsRealtime` |
+| `MissingReferenceException` after loading | An async method kept going after its object was destroyed | Pass `destroyCancellationToken` and catch `OperationCanceledException` |
+| An exception from an async method disappears | It was `async void` deep in the code | Return `Awaitable` and await it |
+| The game still freezes | Heavy work without any yield or await | Spread it over frames, or use `BackgroundThreadAsync` for pure calculations |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does yield return null do in a coroutine?', o:['Ends the coroutine','Pauses until the next frame','Waits one second','Returns null to the caller'], a:1, w:'Unity resumes the coroutine on the next frame.'},
+  {q:'Why does the countdown use WaitForSecondsRealtime?', o:['It is more accurate','Time.timeScale is 0 during the countdown, and WaitForSeconds uses scaled time','It creates no garbage','Coroutines require it'], a:1, w:'Scaled waits never finish while time is frozen.'},
+  {q:'Do coroutines run on another thread?', o:['Yes, always','No, they run on the main thread between frames','Only with WaitForSeconds','Only in builds'], a:1, w:'They are paused methods resumed by Unity on the main thread.'},
+  {q:'What can an async Awaitable<T> method do that a coroutine cannot?', o:['Wait for seconds','Return a value to the code that awaited it','Run every frame','Survive the object being destroyed'], a:1, w:'Awaitable<T> produces a result; coroutines can only yield instructions.'},
+  {q:'Why pass destroyCancellationToken to Awaitable calls?', o:['To make them faster','So the method stops when its object is destroyed instead of touching a missing object','To run them on another thread','It is required for compiling'], a:1, w:'Cancellation stops work that would otherwise use a destroyed object.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A blinking pickup that times out
+
+Make a pickup that disappears after 10 seconds, blinking for its last 3.
+
+<details>
+<summary>Show a solution</summary>
+
+```csharp
+IEnumerator Start()                                   // Start can be a coroutine too
+{
+    yield return new WaitForSeconds(7f);
+    var r = GetComponentInChildren<Renderer>();
+    for (float t = 0f; t < 3f; t += 0.15f)
+    {
+        r.enabled = !r.enabled;
+        yield return new WaitForSeconds(0.15f);
+    }
+    Destroy(gameObject);
+}
+```
+
+If the player picks it up first, the object is destroyed and the coroutine stops with it, which is exactly right here.
+</details>
+
+### 2. Type text out letter by letter
+
+Show dialogue one character at a time, and let a button press show the whole line at once.
+
+<details>
+<summary>Show a solution</summary>
+
+Set the whole line on the text, then reveal it with `maxVisibleCharacters` (lesson 5-10's dialogue uses the same idea): in a coroutine, raise it by one, `yield return new WaitForSeconds(0.03f)`, until it reaches the length. Keep a `bool skip` that the button sets; inside the loop, `if (skip) { label.maxVisibleCharacters = length; break; }`. Revealing an existing string avoids rebuilding text, and the layout doesn't jump as words appear.
+</details>
+
+### 3. Heavy work on a background thread
+
+Generate a 512 × 512 noise map without freezing the game, then apply it to a texture.
+
+<details>
+<summary>Show a solution</summary>
+
+```csharp
+async Awaitable BuildMap(Texture2D tex, int seed)
+{
+    await Awaitable.BackgroundThreadAsync();          // from here on: no Unity objects!
+    var pixels = new Color[512 * 512];
+    for (int y = 0; y < 512; y++)
+    for (int x = 0; x < 512; x++)
+    {
+        float v = Mathf.PerlinNoise(seed + x * 0.02f, seed + y * 0.02f);
+        pixels[y * 512 + x] = new Color(v, v, v);
+    }
+    await Awaitable.MainThreadAsync();                // back on the main thread
+    tex.SetPixels(pixels);
+    tex.Apply();
+}
+```
+
+`Mathf` and `Color` are plain maths and structs, so they're safe on another thread; `Texture2D` is a Unity object, so it's only touched after returning to the main thread.
+</details>

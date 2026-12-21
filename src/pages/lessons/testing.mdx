@@ -1,0 +1,347 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Automated testing with the Unity Test Framework"
+world: s
+module: s5
+meta: about 2 hours · after lessons 3-2 and 5-7 · 2 scripts · 5-question quiz · 3 exercises
+lede: "Every time you change code, something that used to work can quietly break: the inventory stops stacking, damage stops killing. Testing by playing catches some of it, slowly. Automated tests catch it in seconds, every time. You'll set up the Unity Test Framework, organise code with assembly definitions, write fast Edit Mode tests for the inventory from lesson 5-7, Play Mode tests that create a real Health component and check it over several frames, and run them all with one click or on every push."
+video: Dox5aZjuy3M
+videoNote: "Sets up a Unity project for testing: the Test Runner window, test assemblies and a first test."
+buildsOn:
+  - inventory
+next:
+  href: lessons/capstone/
+  label: "Next: the capstone project"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Small checks that run themselves
+
+<Fig name="s5-tests" wide caption="Edit Mode tests run plain C# code instantly, without entering Play Mode; they suit logic like inventories and maths. Play Mode tests build real GameObjects and let frames pass; they suit components that need Awake, Update or physics. Every test follows the same three steps: arrange, act, assert." />
+
+A test is a small method that sets something up, does one thing, and checks the result is exactly what it should be. If the check fails, the test fails, and the **Test Runner** window shows which one and why. A good test suite answers "did my change break anything?" in seconds.
+
+What's worth testing:
+
+- **Rules with edge cases**: stacking that must stop at the stack limit, damage that can't take health below zero, a save file that loads what was saved.
+- **Bugs you've fixed**: write a test that fails because of the bug, fix it, and the test makes sure it never comes back.
+- **Not** what you can see at a glance, such as whether a menu looks right. Playtesting is still the tool for feel and looks.
+
+<Callout type="core" title="Testable code is separate code">
+The inventory from lesson 5-7 is easy to test because its rules live in a plain `Inventory` class, separate from the UI. Code that mixes rules with `Update`, input and UI needs a Play Mode test with a whole scene. When something's hard to test, that's usually a hint to pull the rules out into their own class.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Set up the test assemblies
+
+Tests live in their own **assembly**: a separately compiled group of scripts, defined by an **assembly definition** file (`.asmdef`). Tests must reference the code they test, so your game code needs an assembly definition too.
+
+<Steps>
+1. Install **Test Framework** from the Package Manager if it isn't already (it is in most templates), then open **Window › General › Test Runner**.
+2. Make your game code an assembly: in `Assets/Scripts`, **Create › Scripting › Assembly Definition**, name it `Game`. Every script in that folder and below now belongs to it. If it uses the Input System, TextMeshPro or other packages, add them under **Assembly Definition References** (Unity.InputSystem, Unity.TextMeshPro, and so on) until the Console has no errors.
+3. In the Test Runner's **EditMode** tab, press **Create EditMode Test Assembly Folder**. It makes `Assets/Tests/EditMode` with an `EditMode.asmdef` set up for NUnit, for the editor only.
+4. Select `EditMode.asmdef` and add `Game` to its references.
+5. Do the same in the **PlayMode** tab: **Create PlayMode Test Assembly Folder**, then reference `Game`.
+</Steps>
+
+The edit-mode assembly definition ends up looking like this:
+
+```json
+{
+  "name": "EditModeTests",
+  "references": ["Game", "UnityEngine.TestRunner", "UnityEditor.TestRunner"],
+  "includePlatforms": ["Editor"],
+  "overrideReferences": true,
+  "precompiledReferences": ["nunit.framework.dll"],
+  "defineConstraints": ["UNITY_INCLUDE_TESTS"]
+}
+```
+
+## <span class="sec-tag">Step 2</span>Edit Mode tests for the inventory
+
+<Script file="InventoryTests.cs" on="nothing: put it in Assets/Tests/EditMode">
+```csharp
+using NUnit.Framework;
+using UnityEngine;
+
+public class InventoryTests
+{
+    ItemDefinition potion;     // stacks to 5
+    ItemDefinition sword;      // doesn't stack
+    Inventory inventory;
+
+    // runs before every test, so each test starts fresh
+    [SetUp]
+    public void SetUp()
+    {
+        potion = ScriptableObject.CreateInstance<ItemDefinition>();
+        potion.id = "potion";
+        potion.maxStack = 5;
+
+        sword = ScriptableObject.CreateInstance<ItemDefinition>();
+        sword.id = "sword";
+        sword.maxStack = 1;
+
+        inventory = new Inventory(3);
+    }
+
+    // runs after every test: assets made with CreateInstance must be destroyed
+    [TearDown]
+    public void TearDown()
+    {
+        Object.DestroyImmediate(potion);
+        Object.DestroyImmediate(sword);
+    }
+
+    [Test]
+    public void Add_StacksSameItemInOneSlot()
+    {
+        inventory.Add(potion, 2);
+        inventory.Add(potion, 2);
+
+        Assert.AreEqual(4, inventory[0].count);
+        Assert.IsTrue(inventory[1].IsEmpty, "The second slot should still be empty");
+    }
+
+    [Test]
+    public void Add_SpillsIntoNextSlotPastStackLimit()
+    {
+        inventory.Add(potion, 7);
+
+        Assert.AreEqual(5, inventory[0].count);
+        Assert.AreEqual(2, inventory[1].count);
+    }
+
+    [Test]
+    public void Add_ReturnsWhatDidNotFit()
+    {
+        int leftover = inventory.Add(sword, 5);              // three slots, swords don't stack
+
+        Assert.AreEqual(2, leftover);
+        Assert.AreEqual(3, inventory.CountOf(sword));
+    }
+
+    [TestCase(1, 3)]
+    [TestCase(3, 1)]
+    [TestCase(4, 0)]                                         // asking for more than there is removes what's there
+    public void RemoveAt_LeavesTheRest(int remove, int expectedLeft)
+    {
+        inventory.Add(potion, 4);
+
+        inventory.RemoveAt(0, remove);
+
+        Assert.AreEqual(expectedLeft, inventory.CountOf(potion));
+    }
+
+    [Test]
+    public void RemoveAt_EmptiesSlotWhenCountReachesZero()
+    {
+        inventory.Add(potion, 2);
+
+        inventory.RemoveAt(0, 2);
+
+        Assert.IsTrue(inventory[0].IsEmpty);
+    }
+
+    [Test]
+    public void Move_MergesMatchingStacks()
+    {
+        inventory.Add(potion, 5);
+        inventory.Add(potion, 2);                            // slot 0 has 5, slot 1 has 2
+        inventory.RemoveAt(0, 3);                            // slot 0 now has 2
+
+        inventory.Move(1, 0);
+
+        Assert.AreEqual(4, inventory[0].count);
+        Assert.IsTrue(inventory[1].IsEmpty);
+    }
+
+    [Test]
+    public void Changed_FiresOnAdd()
+    {
+        int calls = 0;
+        inventory.Changed += () => calls++;
+
+        inventory.Add(potion, 1);
+
+        Assert.AreEqual(1, calls);
+    }
+}
+```
+</Script>
+
+Press **Run All** in the EditMode tab. Each test gets a green tick, or a red cross with the failed assertion's message: "Expected: 4 But was: 2" tells you exactly what went wrong.
+
+## <span class="sec-tag">Step 3</span>Play Mode tests for Health
+
+`Health` from lesson 3-2 is a MonoBehaviour: its `Awake` sets the starting value, so it needs a real GameObject. Play Mode tests run in a temporary scene, frame by frame.
+
+<Script file="HealthPlayModeTests.cs" on="nothing: put it in Assets/Tests/PlayMode">
+```csharp
+using System.Collections;
+using NUnit.Framework;
+using UnityEngine;
+using UnityEngine.TestTools;
+
+public class HealthPlayModeTests
+{
+    GameObject target;
+    Health health;
+
+    [SetUp]
+    public void SetUp()
+    {
+        target = new GameObject("Test Target");
+        health = target.AddComponent<Health>();               // Awake runs here: Current = Max
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        if (target != null) Object.Destroy(target);
+    }
+
+    static DamageInfo Hit(float amount) => new DamageInfo
+    {
+        Amount = amount,
+        Point = Vector3.zero,
+        Direction = Vector3.forward,
+        Source = null
+    };
+
+    [Test]
+    public void StartsAtMaxHealth()
+    {
+        Assert.AreEqual(health.Max, health.Current, 0.001f);
+        Assert.IsFalse(health.IsDead);
+    }
+
+    [Test]
+    public void Damage_ReducesHealth_ButNeverBelowZero()
+    {
+        health.TakeDamage(Hit(30f));
+        Assert.AreEqual(health.Max - 30f, health.Current, 0.001f);
+
+        health.TakeDamage(Hit(10000f));
+        Assert.AreEqual(0f, health.Current, 0.001f);
+    }
+
+    [Test]
+    public void Died_FiresExactlyOnce()
+    {
+        int deaths = 0;
+        health.Died += _ => deaths++;
+
+        health.TakeDamage(Hit(health.Max));
+        health.TakeDamage(Hit(50f));                         // already dead: no second death
+
+        Assert.AreEqual(1, deaths);
+        Assert.IsTrue(health.IsDead);
+    }
+
+    // a [UnityTest] is a coroutine: yield lets frames pass
+    [UnityTest]
+    public IEnumerator Damaged_EventCarriesTheHit()
+    {
+        DamageInfo received = default;
+        bool called = false;
+        health.Damaged += info => { received = info; called = true; };
+
+        health.TakeDamage(Hit(12f));
+        yield return null;                                   // one frame later, still true
+
+        Assert.IsTrue(called);
+        Assert.AreEqual(12f, received.Amount, 0.001f);
+        Assert.IsNotNull(target, "Health should not destroy itself while alive");
+    }
+}
+```
+</Script>
+
+The third test passes because lesson 3-2's `TakeDamage` returns early when the target is already dead. Its job is to keep it that way: if someone later removes that line, a second hit fires `Died` again, which is invisible while playing but causes double scores and double ragdolls. The test turns red the moment that happens.
+
+## <span class="sec-tag">Step 4</span>Run them without opening Unity
+
+<Steps>
+1. From a terminal, Unity can run tests and write the results to a file: `Unity -batchmode -projectPath . -runTests -testPlatform EditMode -testResults results.xml`, then the same with `PlayMode`. (Use the full path to the Unity editor that Unity Hub installed.)
+2. On GitHub, the **GameCI** project's `game-ci/unity-test-runner` action does the same on every push, using your Unity licence stored as a repository secret, and shows the results on the pull request.
+3. Make it a habit: a red test on a push means "don't merge yet". The few minutes it takes to fix it now are much cheaper than finding the same bug in a build a week later.
+</Steps>
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### `[SetUp]` and `[TearDown]`
+
+NUnit runs `SetUp` before every test method and `TearDown` after each one, even after a failure. Each test therefore starts from a clean, known state and can't be affected by another test. Tests that depend on each other's leftovers pass or fail depending on the order they run in, which is the worst kind of test.
+
+### Arrange, act, assert
+
+Each test has the same shape, separated by blank lines: set things up, do one thing, check the result. A test name like `Add_SpillsIntoNextSlotPastStackLimit` says what's tested and what should happen, so a failing name in the Test Runner already explains most of the problem.
+
+### `[TestCase]`
+
+One method with several `[TestCase(...)]` attributes becomes several tests, one per set of arguments. It's ideal for rules with boundaries: removing less than, exactly, and more than what's there.
+
+### Comparing floats
+
+`Assert.AreEqual(expected, actual, 0.001f)` passes if the two differ by less than 0.001. Floating-point maths can leave tiny rounding differences (0.1 + 0.2 isn't exactly 0.3), so exact equality on floats makes tests fail for no real reason.
+
+### ScriptableObjects in tests
+
+`ScriptableObject.CreateInstance` makes an asset in memory only, perfect for test items. Because it's a Unity object, it isn't cleaned up by the garbage collector: `DestroyImmediate` in `TearDown` (Edit Mode has no frames, so `Destroy` wouldn't run) keeps hundreds of test runs from leaking.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Tests can't find `Inventory` or `Health` | The test assembly doesn't reference your game's assembly | Add `Game` to the test `.asmdef` references |
+| Game code can't see TextMeshPro after adding `Game.asmdef` | Assembly definitions only see what they reference | Add the package assemblies to its references |
+| The Test Runner shows no tests | Tests outside a test assembly folder, or class not public | Put them under the test folder; make classes and methods public |
+| A Play Mode test leaves objects behind | Not destroyed in `TearDown` | Destroy everything you create |
+| A float test fails with 69.99999 vs 70 | Exact comparison | Use the overload with a tolerance |
+| Tests pass alone, fail together | Shared state (a static field) carried between tests | Reset it in `SetUp` |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'When should you use an Edit Mode test rather than a Play Mode test?', o:['For anything with physics','For plain C# logic that doesn\'t need frames or GameObjects','For UI looks','Never'], a:1, w:'Edit Mode tests are instant and suit pure logic.'},
+  {q:'What does [SetUp] do?', o:['Runs once for the whole file','Runs before every test so each starts fresh','Builds the game','Marks a slow test'], a:1, w:'Fresh state per test keeps tests independent.'},
+  {q:'Why does the test project need an assembly definition for the game code?', o:['For speed only','So the test assembly can reference the code it tests','To build for Android','Unity requires it for any script'], a:1, w:'Assemblies only see what they reference.'},
+  {q:'How does a [UnityTest] wait for a frame?', o:['Thread.Sleep','yield return null, because it is a coroutine','await Task.Delay','It cannot'], a:1, w:'Play Mode tests are coroutines.'},
+  {q:'You fix a bug where dead targets could die twice. What should you add?', o:['A comment','A test that would have failed before the fix','A log message','Nothing'], a:1, w:'A regression test keeps the bug from coming back.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Test the cooldown
+
+Lesson 1-11's `Cooldown` reads `Time.time`, which doesn't advance in Edit Mode. Make it testable.
+
+<details>
+<summary>Show a solution</summary>
+
+Give it a way to be told the time: `public bool ReadyAt(float now) => now >= readyAt;` and `public void StartAt(float now) => readyAt = now + duration;`, with the existing `Ready` and `Start()` calling them with `Time.time`. Tests then call `StartAt(10f)` and check `ReadyAt(10.5f)` is false and `ReadyAt(11f)` is true. Passing the time in, instead of reading a global, is the general trick for testing anything time-based.
+</details>
+
+### 2. Test that saving round-trips
+
+Check that lesson 5-6's save data comes back exactly as it was saved.
+
+<details>
+<summary>Show a solution</summary>
+
+In an Edit Mode test, make a `SaveData` with some values (health, position, a few collected IDs), turn it into JSON with `JsonUtility.ToJson`, read it back with `JsonUtility.FromJson<SaveData>`, and assert every field matches. Add a second test that loads a JSON string written by an *older* version of the save format and checks the upgrade code fills in the new fields, so old saves never break.
+</details>
+
+### 3. A test for a whole scene
+
+Check that the first level loads without errors and has a player in it.
+
+<details>
+<summary>Show a solution</summary>
+
+In a Play Mode test: `yield return SceneManager.LoadSceneAsync("Level1");`, then `Assert.IsNotNull(GameObject.FindWithTag("Player"))`. Any error logged during the test makes it fail by default, so this one test also catches missing references that throw in `Awake` or `Start`. The scene must be in the Build Profiles scene list for the test to load it.
+</details>

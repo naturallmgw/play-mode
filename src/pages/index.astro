@@ -12,9 +12,21 @@ const steps = [
   ['Check and practise', 'A quiz that explains each answer, then exercises with full solutions.'],
 ];
 // World map layout: one row per world, nodes along a gentle wave.
-const ROW = 74, W = 1100, X0 = 190, GAP = 86;
+const ROW = 74, X0 = 190, GAP = 86;
 const mapH = T.length * ROW + 20;
+const W = Math.max(1100, X0 + (Math.max(...T.map((t) => t.mods.length)) - 1) * GAP + 40);
 const node = (ti, mi) => [X0 + mi * GAP, 44 + ti * ROW + (mi % 2 ? -9 : 9)];
+// Words to search for each lesson: its intro, section headings and script names, read from the lesson files.
+const raw = import.meta.glob('./lessons/*.mdx', { query: '?raw', import: 'default', eager: true });
+const searchText = {};
+for (const [path, text] of Object.entries(raw)) {
+  const slug = path.split('/').pop().replace('.mdx', '');
+  const lede = (text.match(/^lede:\s*"(.*)"\s*$/m) || [])[1] || '';
+  const heads = [...text.matchAll(/^#{2,3} (?:<span[^>]*>[^<]*<\/span>)?(.+)$/gm)].map((m) => m[1]);
+  const files = [...text.matchAll(/<Script file="([^"]+)"/g)].map((m) => m[1].replace('.cs', ''));
+  searchText[slug] = [lede, ...heads, ...files].join(' ');
+}
+const hay = (m) => [m[1], m[3], m[4], m[5] ? searchText[m[5]] || '' : ''].join(' ').toLowerCase();
 ---
 <Base title="Play Mode: learn Unity game development, with the C# behind it">
   <section class="hero"><div class="wrap hero-g">
@@ -111,6 +123,15 @@ const node = (ti, mi) => [X0 + mi * GAP, 44 + ti * ROW + (mi % 2 ? -9 : 9)];
     </div>
   </section>
 
+  <section class="wrap finder" aria-label="Search the lessons">
+    <label class="fl" for="find"><span class="pl" aria-hidden="true">▶</span> find a lesson</label>
+    <div class="fbox">
+      <input id="find" type="search" placeholder="Try: ragdoll, NavMesh, save, recoil, Shader Graph..." autocomplete="off" spellcheck="false" />
+      <span id="findCount" class="fcount" aria-live="polite"></span>
+    </div>
+    <ul id="findResults" class="fres" hidden></ul>
+  </section>
+
   <section class="how"><div class="wrap">
     <p class="eyebrow"><span class="pl" aria-hidden="true">▶</span> how every lesson works</p>
     <ol>{steps.map(([b, t], i) => <li><span class="hn">{i + 1}</span><b>{b}</b>{t}</li>)}</ol>
@@ -130,7 +151,7 @@ const node = (ti, mi) => [X0 + mi * GAP, 44 + ti * ROW + (mi % 2 ? -9 : 9)];
       </div>
       <div class="mods">
         {t.mods.map(([id, title, lv, topics, build, lesson, cs]) => (
-          <article class={`mod${lesson ? ' ready' : ''}`} id={`m-${id}`} data-lv={lv}>
+          <article class={`mod${lesson ? ' ready' : ''}`} id={`m-${id}`} data-lv={lv} data-find={hay([id, title, lv, topics, build, lesson, cs])} data-title={`${t.num}-${id.slice(1)} ${title}`} data-href={lesson ? `${base}lessons/${lesson}/` : `#m-${id}`}>
             <div class="mtop">
               <span class="mno">{t.num}-{id.slice(1)}</span>
               <span class={`diff d-${lv}`} title={LEVELS[lv][1]}>{LEVELS[lv][0]}</span>

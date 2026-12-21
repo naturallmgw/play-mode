@@ -1,0 +1,390 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Editor tools: custom Inspectors and windows"
+world: g
+module: g12
+meta: about 2 hours · after lessons 1-3 and 4-1 · 5 scripts · 5-question quiz · 3 exercises
+lede: "Unity's editor is made of C#, and you can extend it with your own. Small tools pay for themselves quickly: a field that's impossible to set wrong, a component whose Inspector warns you about mistakes, handles you drag in the Scene view, a window that checks a whole level in one click. You'll write an attribute with its own drawer, a patrol path you edit by dragging points in the Scene view (with full undo), and a level checklist window."
+video: 6habw0sZT94
+videoNote: "A short, practical start to editor scripting: a custom Inspector with a button that runs code on the component."
+buildsOn:
+  - gun-shooting
+next:
+  href: lessons/level-design/
+  label: "Next: World 6, building levels"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Tools for the people making the game
+
+<Fig name="g12-editor" wide caption="Editor tools come in three sizes. Attributes and property drawers change how one kind of field looks wherever it appears. A custom Inspector replaces the whole panel for one component and can draw handles in the Scene view. An editor window is a panel of its own for jobs that cover the whole project or scene." />
+
+Everything in this lesson runs only in the Unity editor. Files go in a folder named **Editor** (any folder with that name, anywhere under Assets), which Unity compiles separately and leaves out of builds. Runtime code (your components) can't reference editor code, but editor code can reference runtime code.
+
+<Callout type="core" title="Undo or it didn't happen">
+If a tool changes objects directly, Ctrl+Z won't undo it and Unity may not even notice the scene changed, so the change is lost when you close it. Change values through `SerializedObject` (which handles undo and saving for you), or call `Undo.RecordObject` before changing an object directly.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>An attribute with its own drawer
+
+A spawn delay "between 1 and 3 seconds" is often two floats, and someone always sets the minimum higher than the maximum. One `Vector2` with a two-handled slider can't be set wrong.
+
+<Script file="MinMaxRangeAttribute.cs" on="nothing: a runtime file (not in an Editor folder)">
+```csharp
+using UnityEngine;
+
+// put [MinMaxRange(0, 10)] above a Vector2 field: x is the minimum, y the maximum
+public class MinMaxRangeAttribute : PropertyAttribute
+{
+    public readonly float Min;
+    public readonly float Max;
+
+    public MinMaxRangeAttribute(float min, float max)
+    {
+        Min = min;
+        Max = max;
+    }
+}
+```
+</Script>
+
+<Script file="MinMaxRangeDrawer.cs" on="nothing: put it in an Editor folder">
+```csharp
+#if UNITY_EDITOR
+using UnityEditor;
+using UnityEngine;
+
+[CustomPropertyDrawer(typeof(MinMaxRangeAttribute))]
+public class MinMaxRangeDrawer : PropertyDrawer
+{
+    const float NumberWidth = 44f;
+
+    public override void OnGUI(Rect position, SerializedProperty property, GUIContent label)
+    {
+        var range = (MinMaxRangeAttribute)attribute;
+        label = EditorGUI.BeginProperty(position, label, property);     // makes prefab overrides show in bold
+        position = EditorGUI.PrefixLabel(position, label);
+
+        Vector2 value = property.vector2Value;
+        float min = value.x, max = value.y;
+
+        var minRect = new Rect(position.x, position.y, NumberWidth, position.height);
+        var sliderRect = new Rect(position.x + NumberWidth + 4f, position.y, position.width - 2 * (NumberWidth + 4f), position.height);
+        var maxRect = new Rect(position.xMax - NumberWidth, position.y, NumberWidth, position.height);
+
+        EditorGUI.BeginChangeCheck();
+        min = EditorGUI.FloatField(minRect, min);
+        EditorGUI.MinMaxSlider(sliderRect, ref min, ref max, range.Min, range.Max);
+        max = EditorGUI.FloatField(maxRect, max);
+        if (EditorGUI.EndChangeCheck())
+        {
+            min = Mathf.Clamp(min, range.Min, range.Max);
+            max = Mathf.Clamp(max, min, range.Max);                   // the maximum can never be below the minimum
+            property.vector2Value = new Vector2(min, max);              // through the property: undo and saving work
+        }
+
+        EditorGUI.EndProperty();
+    }
+}
+#endif
+```
+</Script>
+
+Now any script can write `[SerializeField, MinMaxRange(0.5f, 10f)] Vector2 spawnDelay = new Vector2(1f, 3f);` and use `Random.Range(spawnDelay.x, spawnDelay.y)`. The wave spawner from lesson 4-5 is a good first place.
+
+The drawer assumes the field is a `Vector2`. Exercise 1 adds a guard for when someone puts the attribute on another type.
+
+## <span class="sec-tag">Step 2</span>A patrol path you drag in the Scene view
+
+<Script file="WaypointPath.cs" on="an empty object per patrol route">
+```csharp
+using System.Collections.Generic;
+using UnityEngine;
+
+public class WaypointPath : MonoBehaviour
+{
+    [SerializeField] List<Vector3> points = new List<Vector3> { Vector3.zero, new Vector3(4f, 0f, 0f) };   // local space
+    [SerializeField] bool loop = true;
+    [SerializeField] Color colour = new Color(0.3f, 0.8f, 1f);
+
+    public int Count => points.Count;
+    public bool Loop => loop;
+    public Vector3 GetWorldPoint(int i) => transform.TransformPoint(points[i]);
+
+    // used by AI: the next index along the path
+    public int Next(int i) => loop ? (i + 1) % points.Count : Mathf.Min(i + 1, points.Count - 1);
+
+    void OnDrawGizmos()
+    {
+        Gizmos.color = colour;
+        for (int i = 0; i < points.Count; i++)
+        {
+            Vector3 p = GetWorldPoint(i);
+            Gizmos.DrawSphere(p, 0.2f);
+            if (i + 1 < points.Count) Gizmos.DrawLine(p, GetWorldPoint(i + 1));
+            else if (loop && points.Count > 2) Gizmos.DrawLine(p, GetWorldPoint(0));
+        }
+    }
+}
+```
+</Script>
+
+<Script file="WaypointPathEditor.cs" on="nothing: put it in an Editor folder">
+```csharp
+#if UNITY_EDITOR
+using UnityEditor;
+using UnityEngine;
+
+[CustomEditor(typeof(WaypointPath))]
+public class WaypointPathEditor : Editor
+{
+    SerializedProperty points;
+    SerializedProperty loop;
+
+    void OnEnable()
+    {
+        points = serializedObject.FindProperty("points");
+        loop = serializedObject.FindProperty("loop");
+    }
+
+    public override void OnInspectorGUI()
+    {
+        serializedObject.Update();                        // read the latest values from the component
+
+        EditorGUILayout.PropertyField(loop);
+        EditorGUILayout.PropertyField(serializedObject.FindProperty("colour"));
+        EditorGUILayout.LabelField("Points", $"{points.arraySize}");
+
+        if (points.arraySize < 2)
+            EditorGUILayout.HelpBox("A path needs at least two points.", MessageType.Warning);
+
+        EditorGUILayout.BeginHorizontal();
+        if (GUILayout.Button("Add point"))
+        {
+            int i = points.arraySize;
+            points.InsertArrayElementAtIndex(Mathf.Max(0, i - 1));       // copies the last point...
+            if (i > 0)
+                points.GetArrayElementAtIndex(i).vector3Value += new Vector3(2f, 0f, 0f);   // ...and moves it along
+        }
+        if (GUILayout.Button("Remove last") && points.arraySize > 0)
+            points.DeleteArrayElementAtIndex(points.arraySize - 1);
+        if (GUILayout.Button("Snap to ground"))
+            SnapToGround();
+        EditorGUILayout.EndHorizontal();
+
+        serializedObject.ApplyModifiedProperties();      // write changes back, with undo
+    }
+
+    // draws handles in the Scene view while the object is selected
+    void OnSceneGUI()
+    {
+        var path = (WaypointPath)target;
+        serializedObject.Update();
+
+        for (int i = 0; i < points.arraySize; i++)
+        {
+            SerializedProperty p = points.GetArrayElementAtIndex(i);
+            Vector3 world = path.transform.TransformPoint(p.vector3Value);
+
+            EditorGUI.BeginChangeCheck();
+            Vector3 moved = Handles.PositionHandle(world, Quaternion.identity);
+            if (EditorGUI.EndChangeCheck())
+                p.vector3Value = path.transform.InverseTransformPoint(moved);
+
+            Handles.Label(world + Vector3.up * 0.5f, i.ToString());
+        }
+
+        serializedObject.ApplyModifiedProperties();
+    }
+
+    void SnapToGround()
+    {
+        var path = (WaypointPath)target;
+        for (int i = 0; i < points.arraySize; i++)
+        {
+            SerializedProperty p = points.GetArrayElementAtIndex(i);
+            Vector3 world = path.transform.TransformPoint(p.vector3Value);
+            if (Physics.Raycast(world + Vector3.up * 50f, Vector3.down, out RaycastHit hit, 200f))
+                p.vector3Value = path.transform.InverseTransformPoint(hit.point + Vector3.up * 0.05f);
+        }
+    }
+}
+#endif
+```
+</Script>
+
+## <span class="sec-tag">Step 3</span>A level checklist window
+
+<Script file="LevelChecklist.cs" on="nothing: put it in an Editor folder; open it from Tools › Level Checklist">
+```csharp
+#if UNITY_EDITOR
+using System.Collections.Generic;
+using UnityEditor;
+using UnityEngine;
+
+public class LevelChecklist : EditorWindow
+{
+    struct Issue
+    {
+        public string Message;
+        public MessageType Kind;
+        public Object Target;
+    }
+
+    readonly List<Issue> issues = new List<Issue>();
+    Vector2 scroll;
+
+    [MenuItem("Tools/Level Checklist")]
+    static void Open()
+    {
+        var w = GetWindow<LevelChecklist>("Level Checklist");
+        w.minSize = new Vector2(360f, 240f);
+        w.Run();
+    }
+
+    void OnGUI()
+    {
+        EditorGUILayout.BeginHorizontal();
+        if (GUILayout.Button("Check scene", GUILayout.Height(28f))) Run();
+        GUILayout.FlexibleSpace();
+        EditorGUILayout.LabelField(issues.Count == 0 ? "No problems found" : $"{issues.Count} to look at", EditorStyles.boldLabel);
+        EditorGUILayout.EndHorizontal();
+
+        scroll = EditorGUILayout.BeginScrollView(scroll);
+        foreach (Issue issue in issues)
+        {
+            EditorGUILayout.BeginHorizontal();
+            EditorGUILayout.HelpBox(issue.Message, issue.Kind);
+            if (issue.Target != null && GUILayout.Button("Select", GUILayout.Width(60f)))
+                Selection.activeObject = issue.Target;               // jump straight to the problem
+            EditorGUILayout.EndHorizontal();
+        }
+        EditorGUILayout.EndScrollView();
+    }
+
+    void Add(string message, MessageType kind, Object target = null) =>
+        issues.Add(new Issue { Message = message, Kind = kind, Target = target });
+
+    void Run()
+    {
+        issues.Clear();
+
+        if (GameObject.FindGameObjectsWithTag("Player").Length != 1)
+            Add("The scene should contain exactly one object tagged Player.", MessageType.Error);
+
+        if (GameObject.FindGameObjectsWithTag("Respawn").Length == 0)
+            Add("No spawn points (objects tagged Respawn).", MessageType.Warning);
+
+        foreach (Health h in FindObjectsByType<Health>(FindObjectsSortMode.None))
+            if (h.GetComponentInChildren<Collider>() == null)
+                Add($"{h.name} has Health but no collider, so nothing can hit it.", MessageType.Error, h);
+
+        foreach (AudioSource a in FindObjectsByType<AudioSource>(FindObjectsSortMode.None))
+            if (a.clip == null && a.playOnAwake)
+                Add($"{a.name} plays on awake but has no clip.", MessageType.Warning, a);
+
+        int shadowLights = 0;
+        foreach (Light l in FindObjectsByType<Light>(FindObjectsSortMode.None))
+            if (l.type != LightType.Directional && l.shadows != LightShadows.None) shadowLights++;
+        if (shadowLights > 4)
+            Add($"{shadowLights} point or spot lights cast shadows; each one redraws the scene. Keep it to a few.", MessageType.Info);
+
+        int cameras = FindObjectsByType<Camera>(FindObjectsSortMode.None).Length;
+        if (cameras > 2)
+            Add($"{cameras} cameras are enabled. Extra cameras draw the whole scene again.", MessageType.Info);
+
+        Repaint();
+    }
+}
+#endif
+```
+</Script>
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### `PropertyAttribute` and `PropertyDrawer`
+
+The attribute is just data attached to a field; it has to be in runtime code because your components use it. The drawer, in editor code, says "whenever a field has this attribute, draw it like this". `BeginProperty`/`EndProperty` make prefab overrides, the right-click menu and copy-paste work for your custom field like for built-in ones.
+
+### `SerializedObject` vs `target`
+
+`serializedObject` is the editor's view of the component's saved data. Reading through `FindProperty` and writing with `ApplyModifiedProperties` gives you undo, multi-object editing and correct saving for free, including inside prefabs. `target` is the component itself, handy for calling methods like `TransformPoint`, but changes made through it need `Undo.RecordObject` first.
+
+### `Update` before, `Apply` after
+
+`serializedObject.Update()` refreshes the editor's copy from the component, in case something else changed it. `ApplyModifiedProperties()` writes your changes back and records them for undo. Every `OnInspectorGUI` and `OnSceneGUI` starts with the first and ends with the second.
+
+### `BeginChangeCheck` and handles
+
+`Handles.PositionHandle` draws the familiar move arrows and returns the position, moved or not. Wrapping it in `BeginChangeCheck`/`EndChangeCheck` means a value is written (and an undo step made) only when you actually drag, not every time the Scene view redraws.
+
+### Local points, world handles
+
+The path stores points relative to its own transform, so moving the whole route moves all its points. Handles work in world space, so the editor converts with `TransformPoint` to draw and `InverseTransformPoint` to store.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Build fails with "UnityEditor could not be found" | Editor code outside an Editor folder | Move it into a folder named Editor, or wrap it in `#if UNITY_EDITOR` |
+| Ctrl+Z doesn't undo the tool | Changed values through `target` without recording | Use `SerializedObject`, or `Undo.RecordObject` first |
+| Changes vanish when the scene reopens | Unity didn't know the object changed | Same fix: changes through `SerializedObject` mark it dirty |
+| Handles don't appear | `OnSceneGUI` is only called while the object is selected, and the Gizmos toggle may be off | Select the object; turn Gizmos on in the Scene view |
+| `FindProperty` returns null | The field name doesn't match, or the field isn't serialized | Use the exact field name; it must be public or `[SerializeField]` |
+| The drawer shows on the wrong field type | Attribute used on a non-Vector2 field | Check `propertyType` and draw an error label instead |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Where must code using UnityEditor live?', o:['Anywhere','In a folder named Editor or inside #if UNITY_EDITOR','In Resources','In StreamingAssets'], a:1, w:'Editor code is left out of builds; outside an Editor folder it breaks the build.'},
+  {q:'Why change values through SerializedObject?', o:['It is faster at run time','You get undo, saving and multi-object editing for free','It works in builds','It avoids garbage'], a:1, w:'SerializedObject handles the editor bookkeeping.'},
+  {q:'What does a PropertyDrawer do?', o:['Draws gizmos','Draws one kind of field in the Inspector wherever it appears','Opens a window','Bakes lighting'], a:1, w:'Drawers change how a field type or attribute is drawn.'},
+  {q:'Why wrap PositionHandle in BeginChangeCheck/EndChangeCheck?', o:['To draw it','So values are written only when the handle is actually dragged','To make it bigger','It is required to compile'], a:1, w:'Otherwise every redraw would write the value and make undo steps.'},
+  {q:'Why does WaypointPath store points in local space?', o:['Handles need it','Moving the route\'s object moves all its points with it','It saves memory','Gizmos only work locally'], a:1, w:'Local points follow their transform.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Guard the drawer
+
+Make the MinMaxRange drawer show a clear error instead of misbehaving when it's put on a field that isn't a `Vector2`.
+
+<details>
+<summary>Show a solution</summary>
+
+Add this check at the top of `OnGUI`:
+
+```csharp
+if (fieldInfo.FieldType != typeof(Vector2))
+{
+    EditorGUI.HelpBox(position, $"[MinMaxRange] only works on Vector2 ({property.name})", MessageType.Error);
+    return;
+}
+```
+
+`fieldInfo` is the drawer's reflection info about the field it's drawing, which is the most reliable way to check the type.
+</details>
+
+### 2. Patrol along the path
+
+Make the patrol AI from lesson 4-1 follow a `WaypointPath` instead of a list of Transforms.
+
+<details>
+<summary>Show a solution</summary>
+
+Replace its `Transform[] patrolPoints` with `[SerializeField] WaypointPath path;` and an `int index`. When the agent arrives (`!agent.pathPending && agent.remainingDistance < 0.5f`), set `index = path.Next(index)` and `agent.SetDestination(path.GetWorldPoint(index))`. Designers can now drag patrol routes into shape in the Scene view and snap them to the ground with one click.
+</details>
+
+### 3. Find missing scripts
+
+Add a check to the Level Checklist for objects with a missing script (the "The referenced script is missing" warning).
+
+<details>
+<summary>Show a solution</summary>
+
+Loop over every GameObject in the scene (`FindObjectsByType<Transform>(FindObjectsInactive.Include, FindObjectsSortMode.None)` gives you all of them, including inactive) and call `GameObjectUtility.GetMonoBehavioursWithMissingScriptCount(t.gameObject)`. Any count above 0 is an issue with that object as the target. `GameObjectUtility.RemoveMonoBehavioursWithMissingScript` can remove them, after `Undo.RegisterCompleteObjectUndo`.
+</details>
