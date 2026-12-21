@@ -67,6 +67,9 @@
         var h = m.dataset.find;
         return words.every(function (w) { return h.indexOf(w) >= 0; });
       });
+      // lessons whose title has the words come first
+      var inTitle = function (m) { var t = m.dataset.title.toLowerCase(); return words.every(function (w) { return t.indexOf(w) >= 0; }) ? 0 : 1; };
+      hits.sort(function (a, b) { return inTitle(a) - inTitle(b); });
       hits.slice(0, 12).forEach(function (m) {
         var li = document.createElement('li'), a = document.createElement('a');
         a.href = m.dataset.href;
