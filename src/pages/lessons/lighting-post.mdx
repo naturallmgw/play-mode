@@ -1,0 +1,396 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Lighting, post-processing and atmosphere"
+world: w
+module: w2
+meta: about 2 hours · after lessons 3-2 and 6-1 · 4 scripts · 5-question quiz · 3 exercises
+lede: "Lighting decides how a level feels before the player has done anything. You'll learn where the light in a frame comes from (direct light, baked indirect light, probes, reflections, fog and post-processing), light the grey-box level from lesson 6-1 properly, then write scripts that blend the whole scene between noon and dusk, make torches flicker, and drain the colour from the screen when the player is badly hurt."
+video: 5r8n1XTTMLc
+videoNote: "A clear URP walkthrough of lighting settings and post-processing volumes, from a dull scene to a moody one."
+buildsOn:
+  - gun-shooting
+next:
+  href: lessons/particles-vfx/
+  label: "Next: particles and VFX Graph"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Five sources of light
+
+<Fig name="w2-lighting" wide caption="What you see in one frame is the sum of five things: direct light from lights, indirect light that has bounced off surfaces, reflections, the atmosphere (fog, sky and ambient colour) and finally post-processing applied to the finished image. Mood comes from changing several of them together." />
+
+Beginners usually add more lights when a scene looks flat. The real fix is almost always somewhere else in that chain:
+
+- **Direct light** is the sun (one Directional Light) and lamps (Point and Spot Lights). Real-time lights are expensive, especially with shadows, so most scenes have one shadowed sun and a few small unshadowed lamps.
+- **Indirect light** is light that bounced. A red wall tints the floor next to it; a room lit through one window isn't black in the corners. Unity works this out ahead of time (**baking**) and stores it in **lightmaps** for things that don't move. Things that do move (the player, enemies, doors) read it from **light probes**: points placed around the level that each store the bounced light at that spot.
+- **Reflections** come from **reflection probes**, which take a 360° picture of their surroundings. Shiny and metal materials show that picture. Without probes, everything reflects the sky, so metal indoors looks wrong.
+- **Atmosphere** is the sky, the **ambient light** that fills shadows, and **fog**, which fades distant things into a colour. Fog is the cheapest way to give a scene depth.
+- **Post-processing** changes the finished picture: **bloom** makes bright things glow, **colour grading** shifts the colours and contrast, **vignette** darkens the edges, and more. In URP it lives on **Volumes**.
+
+<Callout type="core" title="Mixed lighting in one sentence">
+Set your sun to **Mixed**: it lights moving things in real time and casts real-time shadows, while its bounced light is baked into lightmaps and probes. That's the usual choice for an outdoor level.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Light the level
+
+<Steps>
+1. Open your level from lesson 6-1. Select the **Directional Light**, set **Mode** to **Mixed**, and turn it to a low angle (about 30° X rotation): long shadows show shape far better than a midday sun overhead.
+2. Mark everything that never moves as **Static** (the checkbox at the top right of the Inspector), or at least **Contribute GI**. Walls, floors, rocks and the terrain qualify; doors, pickups and characters don't.
+3. Open **Window › Rendering › Lighting**. Create a **Lighting Settings** asset, tick **Baked Global Illumination**, set **Lighting Mode** to **Shadowmask** (best quality) or **Subtractive** (cheapest). Leave **Lightmap Resolution** around 10–20 texels per metre for now, and press **Generate Lighting**.
+4. Add a **Light Probe Group** (**GameObject › Light › Light Probe Group**). Edit it so probes sit about 1 m above the floor along every path, with extra probes where light changes (doorways, under roofs, at shadow edges). Bake again: a capsule walking from sun into shadow now darkens smoothly.
+5. Add a **Reflection Probe** to each indoor room, sized to the room's walls. Set it to **Baked** and bake.
+6. In the Lighting window's **Environment** tab, set **Environment Lighting › Source** to **Gradient**, so the sky, horizon and ground colours can be set separately (the scripts below drive them). Tick **Fog**, set **Mode** to **Exponential** and a density around 0.01.
+7. Add a **Global Volume** (**GameObject › Volume › Global Volume**), press **New** for a profile, and add **Tonemapping** (ACES), **Bloom** (threshold 1, intensity 0.5), **Color Adjustments** and **Vignette**. Make sure your camera's **Post Processing** box is ticked, or none of it shows.
+</Steps>
+
+<Callout type="warn" title="Bake times">
+Baking can take minutes on a big level. While working, lower **Lightmap Resolution** and use **Progressive GPU**; raise them only for the final bake. Turn off **Auto Generate** so Unity doesn't rebake after every change.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>A lighting preset
+
+A preset holds everything that defines a time of day, so two of them can be blended.
+
+<Script file="LightingPreset.cs" on="assets (Create › Lighting › Preset)">
+```csharp
+using UnityEngine;
+
+[CreateAssetMenu(menuName = "Lighting/Preset")]
+public class LightingPreset : ScriptableObject
+{
+    [Header("Sun")]
+    [ColorUsage(false, true)] public Color sunColor = Color.white;
+    [Min(0f)] public float sunIntensity = 1.2f;
+    [Range(-10f, 90f)] public float sunPitch = 45f;     // height above the horizon in degrees
+    [Range(0f, 360f)] public float sunYaw = 30f;        // compass direction
+
+    [Header("Ambient (gradient)")]
+    public Color skyColor = new Color(0.55f, 0.65f, 0.8f);
+    public Color equatorColor = new Color(0.45f, 0.45f, 0.45f);
+    public Color groundColor = new Color(0.2f, 0.18f, 0.15f);
+
+    [Header("Fog")]
+    public Color fogColor = new Color(0.7f, 0.75f, 0.8f);
+    [Range(0f, 0.1f)] public float fogDensity = 0.01f;
+
+    [Header("Post-processing")]
+    [Range(0f, 1f)] public float moodVolumeWeight = 0f; // how much of the mood volume to mix in
+}
+```
+</Script>
+
+Make two: **Noon** (white sun at 55°, intensity 1.3, blue sky colour, light grey fog at 0.005, mood weight 0) and **Dusk** (orange sun at 6°, intensity 0.6, purple sky, dark blue ground, orange-grey fog at 0.02, mood weight 1).
+
+## <span class="sec-tag">Step 3</span>Blend the scene between them
+
+<Script file="LightingBlender.cs" on="an empty Lighting object">
+```csharp
+using UnityEngine;
+using UnityEngine.Rendering;
+
+[ExecuteAlways]                                      // runs in the editor too, so the slider previews
+public class LightingBlender : MonoBehaviour
+{
+    [SerializeField] Light sun;
+    [SerializeField] LightingPreset from;
+    [SerializeField] LightingPreset to;
+    [SerializeField, Range(0f, 1f)] float blend;
+    [SerializeField] Volume moodVolume;              // a second global volume with the dusk grading
+
+    [Header("Automatic cycle")]
+    [SerializeField] bool cycle;
+    [SerializeField, Min(1f)] float secondsPerCycle = 120f;
+
+    float lastAppliedBlend = -1f;
+
+    public float Blend
+    {
+        get => blend;
+        set => blend = Mathf.Clamp01(value);
+    }
+
+    void Update()
+    {
+        if (cycle && Application.isPlaying)
+        {
+            // 0 → 1 → 0 over one cycle, eased at both ends
+            float phase = Time.time / secondsPerCycle * Mathf.PI * 2f;
+            blend = 0.5f - 0.5f * Mathf.Cos(phase);
+        }
+        if (Mathf.Abs(blend - lastAppliedBlend) > 0.001f) Apply();
+    }
+
+    void OnValidate() => lastAppliedBlend = -1f;     // force a refresh after Inspector edits
+
+    void Apply()
+    {
+        if (from == null || to == null) return;
+        float t = blend;
+
+        if (sun != null)
+        {
+            sun.color = Color.Lerp(from.sunColor, to.sunColor, t);
+            sun.intensity = Mathf.Lerp(from.sunIntensity, to.sunIntensity, t);
+            float pitch = Mathf.Lerp(from.sunPitch, to.sunPitch, t);
+            float yaw = Mathf.LerpAngle(from.sunYaw, to.sunYaw, t);
+            sun.transform.rotation = Quaternion.Euler(pitch, yaw, 0f);
+        }
+
+        RenderSettings.ambientSkyColor = Color.Lerp(from.skyColor, to.skyColor, t);
+        RenderSettings.ambientEquatorColor = Color.Lerp(from.equatorColor, to.equatorColor, t);
+        RenderSettings.ambientGroundColor = Color.Lerp(from.groundColor, to.groundColor, t);
+        RenderSettings.fogColor = Color.Lerp(from.fogColor, to.fogColor, t);
+        RenderSettings.fogDensity = Mathf.Lerp(from.fogDensity, to.fogDensity, t);
+
+        if (moodVolume != null)
+            moodVolume.weight = Mathf.Lerp(from.moodVolumeWeight, to.moodVolumeWeight, t);
+
+        // the sky's contribution to ambient and reflections needs a refresh when the sun moves a lot
+        if (Mathf.Abs(blend - lastAppliedBlend) > 0.05f) DynamicGI.UpdateEnvironment();
+        lastAppliedBlend = blend;
+    }
+}
+```
+</Script>
+
+For the **mood volume**, add a second **Global Volume** with **Priority** 1 (above the base volume's 0) and its own profile: **Color Adjustments** with a warm **Color Filter** and slightly raised **Contrast**, plus stronger **Vignette**. Its **Weight** decides how much of it applies, and the blender sets that.
+
+<Callout type="unity" title="Volumes blend by weight and priority">
+Every active volume that affects the camera contributes. Global volumes always do; local volumes (untick **Is Global** and add a collider) only near their shape, fading over **Blend Distance**. Higher **priority** volumes override lower ones for settings both have ticked, scaled by their weight. A cave can have a local volume with dark, cold grading that takes over as the player walks in.
+</Callout>
+
+## <span class="sec-tag">Step 4</span>Living lights
+
+<Script file="LightFlicker.cs" on="each torch or fire's Point Light">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(Light))]
+public class LightFlicker : MonoBehaviour
+{
+    [SerializeField, Range(0f, 1f)] float strength = 0.25f;  // how far intensity dips
+    [SerializeField] float speed = 6f;                       // how fast it changes
+    [SerializeField] float wobble = 0.03f;                   // small position jitter for moving shadows
+
+    Light lamp;
+    float baseIntensity;
+    Vector3 basePosition;
+    float seed;
+
+    void Awake()
+    {
+        lamp = GetComponent<Light>();
+        baseIntensity = lamp.intensity;
+        basePosition = transform.localPosition;
+        seed = Random.value * 100f;                          // each torch flickers differently
+    }
+
+    void Update()
+    {
+        float t = Time.time * speed;
+        float n = Mathf.PerlinNoise(seed, t);                // smooth 0..1 noise
+        lamp.intensity = baseIntensity * (1f - strength * n);
+
+        Vector3 jitter = new Vector3(
+            Mathf.PerlinNoise(seed + 10f, t) - 0.5f,
+            Mathf.PerlinNoise(seed + 20f, t) - 0.5f,
+            Mathf.PerlinNoise(seed + 30f, t) - 0.5f) * wobble;
+        transform.localPosition = basePosition + jitter;
+    }
+}
+```
+</Script>
+
+Set these torch lights to **Realtime** (they change every frame, so their light can't be baked), keep their **Range** small, and give at most one or two of them shadows.
+
+## <span class="sec-tag">Step 5</span>Post-processing that reacts to the game
+
+This script reads the player's `Health` from lesson 3-2 and drives a volume of its own: a red flash on each hit, and colour draining out of the world below a quarter of health.
+
+<Script file="DamagePost.cs" on="the player, with a Global Volume (priority 5) referenced">
+```csharp
+using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
+
+public class DamagePost : MonoBehaviour
+{
+    [SerializeField] Health health;
+    [SerializeField] Volume volume;                    // its profile has Vignette and Color Adjustments added
+    [SerializeField] Color hitColor = new Color(0.6f, 0f, 0f);
+    [SerializeField] float hitVignette = 0.45f;
+    [SerializeField] float hitFadeTime = 0.4f;
+    [SerializeField, Range(0f, 1f)] float lowHealthFraction = 0.25f;
+
+    Vignette vignette;
+    ColorAdjustments colour;
+    float hitAmount;                                   // 1 just after a hit, fades to 0
+    float baseVignette;
+
+    void Awake()
+    {
+        // .profile gives this volume its own copy, so changing it doesn't edit the asset on disk
+        VolumeProfile profile = volume.profile;
+        if (!profile.TryGet(out vignette)) Debug.LogWarning("DamagePost: add a Vignette to the volume profile.");
+        if (!profile.TryGet(out colour)) Debug.LogWarning("DamagePost: add Color Adjustments to the volume profile.");
+        if (vignette != null)
+        {
+            vignette.intensity.overrideState = true;
+            vignette.color.overrideState = true;
+            baseVignette = vignette.intensity.value;
+        }
+        if (colour != null) colour.saturation.overrideState = true;
+    }
+
+    void OnEnable() => health.Damaged += OnDamaged;
+    void OnDisable() => health.Damaged -= OnDamaged;
+
+    void OnDamaged(DamageInfo info) => hitAmount = 1f;
+
+    void Update()
+    {
+        hitAmount = Mathf.MoveTowards(hitAmount, 0f, Time.deltaTime / hitFadeTime);
+
+        float healthFraction = health.Max > 0f ? health.Current / health.Max : 1f;
+        // 0 above the threshold, rising to 1 at zero health
+        float danger = 1f - Mathf.Clamp01(healthFraction / lowHealthFraction);
+
+        if (vignette != null)
+        {
+            float pulse = danger > 0f ? 0.05f * Mathf.Sin(Time.time * 6f) * danger : 0f;
+            vignette.intensity.value = Mathf.Max(baseVignette, hitVignette * hitAmount, 0.35f * danger + pulse);
+            vignette.color.value = Color.Lerp(Color.black, hitColor, Mathf.Max(hitAmount, danger));
+        }
+        if (colour != null)
+            colour.saturation.value = Mathf.Lerp(0f, -80f, danger);   // -100 is fully grey
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Presets as data
+
+Putting a time of day in a `ScriptableObject` means an artist can make **Rainy**, **Night** or **Boss arena** presets without touching code, and any script can blend between any two. `[ColorUsage(false, true)]` gives the sun colour an HDR picker, since light colours can be brighter than white.
+
+### Blending
+
+`Color.Lerp` and `Mathf.Lerp` mix two values by `t`. Angles need `Mathf.LerpAngle`, which goes the short way round: plain `Lerp` from 350° to 10° would swing through 180°. The cycle uses `0.5 − 0.5·cos(phase)`, which moves from 0 to 1 and back smoothly, slowing at noon and at dusk the way a real day lingers.
+
+### Why `[ExecuteAlways]` and `lastAppliedBlend`
+
+`[ExecuteAlways]` runs `Update` in Edit Mode, so dragging the **Blend** slider previews the lighting without pressing Play. Remembering the last applied value means the script only changes the scene when something actually changed; `OnValidate` resets it after any Inspector edit so new preset values show at once.
+
+### `DynamicGI.UpdateEnvironment`
+
+Ambient light from the sky and the default reflections are captured from the environment. When the sun moves a lot, that capture is out of date, so the blender asks for a refresh. It's not free, so it only does it after a big change. Baked lightmaps don't update at runtime at all, which is why a full day-night cycle usually leans on real-time sun and probes rather than baked sunlight.
+
+### Perlin noise for flicker
+
+`Random.value` every frame jumps around and looks like a broken bulb. `Mathf.PerlinNoise` returns values that change smoothly as you move along it, so sliding `t` forward with time gives a natural, organic flicker. Each torch starts at a different `seed` so they don't flicker in sync.
+
+### Changing a volume from code
+
+A volume's settings are **VolumeComponents** (Vignette, Bloom...) inside its profile. `profile.TryGet(out vignette)` finds one. Each setting is a **parameter** with a `value` and an `overrideState`: the value only takes effect when its override checkbox is ticked, so the script ticks it. Reading `volume.profile` (not `sharedProfile`) makes a copy for this volume, so play-mode changes don't permanently edit the profile asset.
+
+### Combining effects with `Max`
+
+The vignette has three reasons to be strong: its normal look, a recent hit, and low health. Taking the largest of the three means a hit while badly hurt doesn't suddenly make the vignette weaker, and nothing has to be added and clamped.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| No post-processing at all | Camera's **Post Processing** box unticked, or URP asset has it off | Tick it on the camera; check the renderer asset |
+| Moving characters look too bright or dark in shadow | No light probes there | Add probes along paths and into shadowed areas, then bake |
+| Black blotches or light leaking through walls after baking | Overlapping lightmap UVs, or walls too thin | Tick **Generate Lightmap UVs** on imported models; make walls thicker than 0.2 m |
+| Metal looks like it reflects the sky indoors | No reflection probe | Add a reflection probe sized to the room |
+| Fog colour doesn't match the sky | Fog colour set separately from the skybox | Blend fog with the same preset as ambient light |
+| Changes to the volume stay after leaving Play Mode | Script edited `sharedProfile` | Use `volume.profile` at runtime |
+| Changing ambient colours from code does nothing | Environment Lighting **Source** is Skybox, not Gradient | Set it to **Gradient** in the Lighting window |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'How do moving characters receive baked indirect light?', o:['From lightmaps','From light probes placed around the level','From reflection probes','They cannot'], a:1, w:'Lightmaps only cover static objects; probes store bounced light for anything that moves.'},
+  {q:'What does a Mixed directional light do?', o:['Only bakes','Lights moving things in real time while its bounced light is baked','Switches between day and night','Disables shadows'], a:1, w:'Mixed lights combine real-time direct light with baked indirect light.'},
+  {q:'Why use Mathf.LerpAngle for the sun\'s yaw?', o:['It is faster','It takes the short way round between two angles','It clamps to 0..90','It converts to radians'], a:1, w:'Plain Lerp from 350° to 10° would turn almost a full circle the wrong way.'},
+  {q:'A setting on a volume parameter does nothing. What is most likely?', o:['Its overrideState is not ticked','The volume weight is 1','The profile was copied','Bloom is enabled'], a:0, w:'A parameter only applies when its override is on.'},
+  {q:'Why does LightFlicker use PerlinNoise rather than Random.value?', o:['Random cannot be used in Update','Perlin noise changes smoothly, giving an organic flicker','Perlin is cheaper','Random only returns integers'], a:1, w:'Smooth noise looks like fire; pure random looks like a faulty bulb.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A cave volume
+
+Make the light change as the player walks into a cave: darker, colder, and with more fog.
+
+<details>
+<summary>Show a solution</summary>
+
+Add a **Volume** to the cave, untick **Is Global**, give it a **Box Collider** covering the cave, set **Blend Distance** to about 4 m and **Priority** above the global ones. In its profile, add **Color Adjustments** (post exposure −0.7, a blue-grey colour filter) and stronger **Vignette**. Fog isn't a volume setting in URP, so add a trigger that blends fog density:
+
+```csharp
+public class FogZone : MonoBehaviour
+{
+    [SerializeField] float insideDensity = 0.05f;
+    [SerializeField] float speed = 0.5f;
+    float outsideDensity, target;
+    bool inside;
+
+    void Start() { outsideDensity = RenderSettings.fogDensity; target = outsideDensity; }
+    void OnTriggerEnter(Collider other) { if (other.CompareTag("Player")) target = insideDensity; }
+    void OnTriggerExit(Collider other) { if (other.CompareTag("Player")) target = outsideDensity; }
+    void Update() => RenderSettings.fogDensity = Mathf.MoveTowards(RenderSettings.fogDensity, target, speed * Time.deltaTime * 0.1f);
+}
+```
+</details>
+
+### 2. Lights that switch on at dusk
+
+Street lamps and windows should turn on as the blender passes dusk, one by one rather than all at once.
+
+<details>
+<summary>Show a solution</summary>
+
+Give each lamp a script with its own threshold, slightly randomised:
+
+```csharp
+public class DuskLamp : MonoBehaviour
+{
+    [SerializeField] LightingBlender blender;
+    [SerializeField] Light lamp;
+    [SerializeField] Renderer bulb;          // its material has an emission colour
+    float threshold;
+
+    void Start() => threshold = Random.Range(0.6f, 0.8f);
+
+    void Update()
+    {
+        bool on = blender.Blend > threshold;
+        if (lamp.enabled != on)
+        {
+            lamp.enabled = on;
+            bulb.material.SetColor("_EmissionColor", on ? Color.white * 3f : Color.black);
+        }
+    }
+}
+```
+
+Bright emission (values above 1) also makes bloom glow around the bulb.
+</details>
+
+### 3. Lighting for the player's eye
+
+Light your level so a new player finds the exit without any signs.
+
+<details>
+<summary>Show a solution</summary>
+
+Players walk towards light and contrast. Keep the routes you want taken brighter than the rest, put a warm, strong light at the exit or the goal and keep its surroundings darker, and make wrong turns end in cooler, dimmer spaces. Check it by lowering **Saturation** to −100 in a temporary volume: in black and white, the brightest part of each view should be where you want them to go.
+</details>

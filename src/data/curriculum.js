@@ -105,14 +105,14 @@ export const T = [
 ['g10','Dialogue and quests','a','Dialogue as data, branching choices, a quest log, conditions and rewards','An NPC who gives a quest and remembers what you said','dialogue-quests',['o8','a4']]]},
 
 {id:'w',num:'6',name:'Worlds and polish',tag:'Worlds',blurb:'Make it look, sound and feel finished: level building, lighting, effects, shaders, cutscenes, vehicles, 2D and mobile.',mods:[
-['w1','Terrain and level design with ProBuilder','b','Terrain sculpting and painting, trees and grass, ProBuilder for blocking out levels, scale and sight lines, grey-boxing first','A grey-boxed level with a terrain outside it',null,[]],
-['w2','Lighting, post-processing and atmosphere','i','Global illumination and light probes, reflection probes, fog, volumes and post-processing (bloom, colour grading, vignette), lighting for mood','The same level at noon and at dusk',null,[]],
-['w3','Particles and VFX Graph','i','The Particle System\'s modules, sub-emitters, trails, VFX Graph for big effects, effects that clean up after themselves','Fire, smoke and sparks for a burning car',null,[]],
-['w4','Shader Graph','a','How shaders work, Shader Graph nodes, a dissolve effect, a hit flash, scrolling water, properties set from code','A dissolve effect when an enemy dies',null,[]],
-['w5','Timeline and cutscenes','i','Timeline tracks, animation and activation tracks, Cinemachine shots, signals that call code, skipping a cutscene','An intro cutscene that hands over to the player',null,[]],
-['w6','Vehicles: wheel colliders and a drivable car','a','WheelColliders and their friction curves, motor torque and braking, steering, centre of mass, a chase camera, drifting','A drivable car on a small track with a lap timer',null,['o6']],
-['w7','2D games: sprites, tilemaps and 2D physics','b','Sprites and the Sprite Editor, Tilemaps and rule tiles, Rigidbody2D and 2D colliders, a 2D character controller, 2D animation','A small 2D platformer level',null,[]],
-['w8','Mobile: touch controls and screen sizes','i','Touch input and on-screen sticks, safe areas and aspect ratios, performance on phones, building for Android','The third-person player made playable on a phone',null,[]]]},
+['w1','Terrain and level design with ProBuilder','b','Terrain sculpting and painting, trees and grass, ProBuilder for blocking out levels, scale and sight lines, grey-boxing first','A grey-boxed level with a terrain outside it','level-design',[]],
+['w2','Lighting, post-processing and atmosphere','i','Global illumination and light probes, reflection probes, fog, volumes and post-processing (bloom, colour grading, vignette), lighting for mood','The same level at noon and at dusk','lighting-post',[]],
+['w3','Particles and VFX Graph','i','The Particle System\'s modules, sub-emitters, trails, VFX Graph for big effects, effects that clean up after themselves','Fire, smoke and sparks for a burning car','particles-vfx',[]],
+['w4','Shader Graph','a','How shaders work, Shader Graph nodes, a dissolve effect, a hit flash, scrolling water, properties set from code','A dissolve effect when an enemy dies','shader-graph',[]],
+['w5','Timeline and cutscenes','i','Timeline tracks, animation and activation tracks, Cinemachine shots, signals that call code, skipping a cutscene','An intro cutscene that hands over to the player','timeline-cutscenes',[]],
+['w6','Vehicles: wheel colliders and a drivable car','a','WheelColliders and their friction curves, motor torque and braking, steering, centre of mass, a chase camera, drifting','A drivable car on a small track with a lap timer','vehicles',['o6']],
+['w7','2D games: sprites, tilemaps and 2D physics','b','Sprites and the Sprite Editor, Tilemaps and rule tiles, Rigidbody2D and 2D colliders, a 2D character controller, 2D animation','A small 2D platformer level','2d-games',[]],
+['w8','Mobile: touch controls and screen sizes','i','Touch input and on-screen sticks, safe areas and aspect ratios, performance on phones, building for Android','The third-person player made playable on a phone','mobile',[]]]},
 
 {id:'s',num:'7',name:'Ship it',tag:'Shipping',blurb:'Finish and release: make it fast, build it for each platform, publish it, add multiplayer, and put everything together in one complete level.',mods:[
 ['s1','Profiling and optimisation','a','The Profiler and the frame debugger, CPU vs GPU bound, garbage in Update, draw calls and batching, LODs and occlusion culling','Take a slow scene from 25 to 60 frames per second',null,['u2','k5']],

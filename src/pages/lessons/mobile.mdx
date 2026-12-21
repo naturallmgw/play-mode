@@ -1,0 +1,403 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Mobile: touch controls and screen sizes"
+world: w
+module: w8
+meta: about 2½ hours · after lessons 1-7 and 2-1 · 4 scripts · 5-question quiz · 3 exercises
+lede: "Phones change three things: there are no buttons, every screen is a different shape (with notches and rounded corners in the way), and the hardware gets hot and slow if you push it. You'll make the third-person player from World 2 playable on a phone without changing its code, by adding on-screen controls that pretend to be a gamepad: a floating stick that appears under the thumb, a drag-to-look area and buttons. Then you'll keep the UI inside the safe area, tune performance for phones, and build and run it on an Android device."
+video: YV5KOZHsIz4
+videoNote: "Shows on-screen sticks and buttons with the Input System, the same approach this lesson builds on, so existing player code works on touch."
+next:
+  href: lessons/profiling/
+  label: "Next: profiling and optimisation"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Thumbs pretending to be a gamepad
+
+<Fig name="w8-mobile" wide caption="The left half of the screen moves (a stick appears wherever the thumb lands), the right half looks, and buttons sit where the right thumb rests. All of it lives inside the safe area, clear of notches and rounded corners. The on-screen controls feed the same Input Actions as a gamepad, so the player scripts never change." />
+
+The Input System you set up in lesson 1-7 is what makes this easy. Your player reads an action called `Move`, not "the left stick" or "WASD". So if something on screen can *pretend to be* a gamepad's left stick, the `Move` action picks it up and the player moves, with no new code in the player at all.
+
+The Input System includes two components for this:
+
+- **On-Screen Stick**: a UI image you drag; it reports itself as a stick, for example `<Gamepad>/leftStick`.
+- **On-Screen Button**: a UI image you press; it reports itself as a button, for example `<Gamepad>/buttonSouth`.
+
+They work, but a fixed stick in a corner is awkward because thumbs land in different places. You'll write a **floating stick** that appears wherever the thumb first touches, and a **look area** for the camera.
+
+<Callout type="core" title="Design for thumbs">
+Touch targets should be at least about 9 mm across (around 48 pixels at typical phone density). Thumbs cover what they press, so put important information at the top of the screen, never under the controls. Keep anything that needs precision away from the edges, where the phone case and curved glass get in the way.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Set up for phones
+
+<Steps>
+1. Open your project from World 2. **File › Build Profiles**, choose **Android** (install the Android module through Unity Hub if it's missing) and press **Switch Platform**.
+2. **Window › General › Device Simulator** shows the Game view as a real phone, with its notch and safe area. Pick a phone from the list at the top; use this all the time while working on the UI.
+3. In your UI Canvas, set the **Canvas Scaler** to **Scale With Screen Size**, reference 1920 × 1080, **Match** 0.5. The UI then grows and shrinks with the screen instead of staying a fixed number of pixels.
+4. Under the Canvas, make a full-screen empty `SafeArea` (anchors stretched to all four corners). Everything else in the HUD goes inside it.
+5. Inside `SafeArea`, make `MoveZone` covering the left half and `LookZone` covering the right half. Give each an **Image** with alpha 0 so it receives touches but is invisible.
+6. In `MoveZone`, add `StickBackground` (a 220 × 220 circle image) with a child `StickHandle` (a 100 × 100 circle).
+7. Add two buttons for **Jump** and **Fire** near the bottom right, each with the **On-Screen Button** component and Control Path `<Gamepad>/buttonSouth` and `<Gamepad>/rightTrigger` (or whatever your Jump and Fire actions are bound to on a gamepad).
+8. Make sure there is an **EventSystem** with **Input System UI Input Module** in the scene.
+</Steps>
+
+## <span class="sec-tag">Step 2</span>A floating stick
+
+<Script file="FloatingStick.cs" on="MoveZone">
+```csharp
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.InputSystem.OnScreen;
+
+public class FloatingStick : OnScreenControl, IPointerDownHandler, IDragHandler, IPointerUpHandler
+{
+    [SerializeField] string stickPath = "<Gamepad>/leftStick";
+    [SerializeField] RectTransform background;
+    [SerializeField] RectTransform handle;
+    [SerializeField] float range = 90f;                       // how far the handle moves, in canvas units
+    [SerializeField, Range(0f, 0.5f)] float deadZone = 0.1f;
+    [SerializeField] bool followThumb = true;                 // background slides along if the thumb goes past the edge
+    [SerializeField] CanvasGroup visuals;                     // faded when not touched
+
+    RectTransform zone;
+    int pointerId = -1;
+    Vector2 restPosition;
+
+    protected override string controlPathInternal
+    {
+        get => stickPath;
+        set => stickPath = value;
+    }
+
+    void Awake()
+    {
+        zone = (RectTransform)transform;
+        restPosition = background.anchoredPosition;
+        SetVisible(false);
+    }
+
+    public void OnPointerDown(PointerEventData eventData)
+    {
+        if (pointerId != -1) return;                          // already following another finger
+        pointerId = eventData.pointerId;
+
+        // move the stick to where the thumb landed
+        RectTransformUtility.ScreenPointToLocalPointInRectangle(zone, eventData.position, eventData.pressEventCamera, out Vector2 local);
+        background.anchoredPosition = local;
+        handle.anchoredPosition = Vector2.zero;
+        SetVisible(true);
+        OnDrag(eventData);
+    }
+
+    public void OnDrag(PointerEventData eventData)
+    {
+        if (eventData.pointerId != pointerId) return;
+
+        RectTransformUtility.ScreenPointToLocalPointInRectangle(zone, eventData.position, eventData.pressEventCamera, out Vector2 local);
+        Vector2 offset = local - background.anchoredPosition;
+
+        if (followThumb && offset.magnitude > range)
+        {
+            // drag the whole stick along so the thumb never "falls off" it
+            background.anchoredPosition += offset - offset.normalized * range;
+            offset = offset.normalized * range;
+        }
+        offset = Vector2.ClampMagnitude(offset, range);
+        handle.anchoredPosition = offset;
+
+        Vector2 value = offset / range;
+        float m = value.magnitude;
+        // remove the dead zone and rescale so the output still reaches 1
+        value = m < deadZone ? Vector2.zero : value.normalized * ((m - deadZone) / (1f - deadZone));
+        SendValueToControl(value);
+    }
+
+    public void OnPointerUp(PointerEventData eventData)
+    {
+        if (eventData.pointerId != pointerId) return;
+        pointerId = -1;
+        handle.anchoredPosition = Vector2.zero;
+        background.anchoredPosition = restPosition;
+        SendValueToControl(Vector2.zero);
+        SetVisible(false);
+    }
+
+    void SetVisible(bool touched)
+    {
+        if (visuals != null) visuals.alpha = touched ? 1f : 0.35f;
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 3</span>Drag to look
+
+A stick is good for moving, but looking with a stick on glass feels sluggish. Dragging the screen like a trackpad is much better. This control pretends to be the mouse's movement, which the `Look` action already reads (it's bound to `<Pointer>/delta`, which includes the mouse).
+
+<Script file="TouchLookArea.cs" on="LookZone">
+```csharp
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.InputSystem.OnScreen;
+
+public class TouchLookArea : OnScreenControl, IPointerDownHandler, IDragHandler, IPointerUpHandler
+{
+    [SerializeField] string deltaPath = "<Mouse>/delta";
+    [SerializeField] float sensitivity = 1.4f;                // phones are high-resolution, so deltas are large
+    [SerializeField] float smoothing = 0.5f;                  // 0 = raw, higher = smoother
+
+    int pointerId = -1;
+    Vector2 smoothed;
+    int lastDragFrame = -1;
+
+    protected override string controlPathInternal
+    {
+        get => deltaPath;
+        set => deltaPath = value;
+    }
+
+    public void OnPointerDown(PointerEventData eventData)
+    {
+        if (pointerId == -1) pointerId = eventData.pointerId;
+    }
+
+    public void OnDrag(PointerEventData eventData)
+    {
+        if (eventData.pointerId != pointerId) return;
+
+        // scale by screen DPI so the same finger movement turns the same amount on every phone
+        float dpiScale = Screen.dpi > 0f ? 160f / Screen.dpi : 1f;
+        Vector2 delta = eventData.delta * sensitivity * dpiScale;
+        smoothed = Vector2.Lerp(delta, smoothed, smoothing);
+        SendValueToControl(smoothed);
+        lastDragFrame = Time.frameCount;
+    }
+
+    public void OnPointerUp(PointerEventData eventData)
+    {
+        if (eventData.pointerId != pointerId) return;
+        pointerId = -1;
+        smoothed = Vector2.zero;
+        SendValueToControl(Vector2.zero);
+    }
+
+    void LateUpdate()
+    {
+        // a delta is "movement this frame": if the finger didn't move this frame, report none
+        if (pointerId != -1 && lastDragFrame != Time.frameCount && smoothed != Vector2.zero)
+        {
+            smoothed = Vector2.zero;
+            SendValueToControl(Vector2.zero);
+        }
+    }
+}
+```
+</Script>
+
+<Callout type="unity" title="Multi-touch comes free">
+Each finger has its own `pointerId`. The stick remembers the finger that started on it and ignores the others, and so does the look area. That's what lets the left thumb move while the right thumb looks and the jump button is pressed, all at once.
+</Callout>
+
+## <span class="sec-tag">Step 4</span>Notches and rounded corners
+
+<Script file="SafeAreaFitter.cs" on="the SafeArea object under the Canvas">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(RectTransform))]
+public class SafeAreaFitter : MonoBehaviour
+{
+    RectTransform panel;
+    Rect lastSafeArea;
+    Vector2Int lastScreenSize;
+
+    void Awake()
+    {
+        panel = GetComponent<RectTransform>();
+        Apply();
+    }
+
+    void Update()
+    {
+        // the safe area changes when the phone rotates
+        if (Screen.safeArea != lastSafeArea || Screen.width != lastScreenSize.x || Screen.height != lastScreenSize.y)
+            Apply();
+    }
+
+    void Apply()
+    {
+        Rect safe = Screen.safeArea;
+        lastSafeArea = safe;
+        lastScreenSize = new Vector2Int(Screen.width, Screen.height);
+        if (Screen.width <= 0 || Screen.height <= 0) return;
+
+        // anchors are fractions of the parent (the full screen), so divide pixels by screen size
+        Vector2 min = new Vector2(safe.xMin / Screen.width, safe.yMin / Screen.height);
+        Vector2 max = new Vector2(safe.xMax / Screen.width, safe.yMax / Screen.height);
+
+        panel.anchorMin = min;
+        panel.anchorMax = max;
+        panel.offsetMin = Vector2.zero;
+        panel.offsetMax = Vector2.zero;
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 5</span>Phone settings and showing the right controls
+
+<Script file="MobileSetup.cs" on="a GameObject in the first scene">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class MobileSetup : MonoBehaviour
+{
+    [SerializeField] int targetFrameRate = 60;               // 30 saves battery for slower games
+    [SerializeField] GameObject touchControls;               // the SafeArea's control children
+    [SerializeField] bool landscapeOnly = true;
+
+    void Awake()
+    {
+        // phones default to 30 fps; ask for what the game is tuned for
+        Application.targetFrameRate = targetFrameRate;
+        QualitySettings.vSyncCount = 0;                      // targetFrameRate is ignored while vSync is on
+
+        // don't let the screen dim during play
+        Screen.sleepTimeout = SleepTimeout.NeverSleep;
+
+        if (landscapeOnly)
+        {
+            Screen.autorotateToPortrait = false;
+            Screen.autorotateToPortraitUpsideDown = false;
+            Screen.autorotateToLandscapeLeft = true;
+            Screen.autorotateToLandscapeRight = true;
+            Screen.orientation = ScreenOrientation.AutoRotation;
+        }
+
+        RefreshControls();
+    }
+
+    void OnEnable() => InputSystem.onDeviceChange += OnDeviceChange;
+    void OnDisable() => InputSystem.onDeviceChange -= OnDeviceChange;
+
+    // hide touch controls when a controller is plugged into the phone, show them again when it's gone
+    void OnDeviceChange(InputDevice device, InputDeviceChange change)
+    {
+        if (device is Gamepad) RefreshControls();
+    }
+
+    void RefreshControls()
+    {
+        bool touch = Application.isMobilePlatform || Touchscreen.current != null;
+        bool pad = Gamepad.current != null;
+        if (touchControls != null) touchControls.SetActive(touch && !pad);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 6</span>Build and run on an Android phone
+
+<Steps>
+1. On the phone, turn on **Developer options** (tap **Build number** in **About phone** seven times) and then **USB debugging**. Connect it with a USB cable and accept the prompt on the phone.
+2. **Edit › Project Settings › Player › Android**: set **Company Name** and **Product Name**, **Default Orientation** to **Auto Rotation** (with only landscape allowed), **Scripting Backend IL2CPP** and **Target Architectures ARM64** (Google Play requires 64-bit).
+3. **Edit › Project Settings › Quality**: make a **Mobile** level with shadows at medium distance, fewer real-time lights, and a URP asset with **Render Scale** around 0.8 and **HDR** off. Select it as the default for Android (the green tick in the Android column).
+4. **Texture compression**: in **Build Profiles › Android** choose **ASTC**. It's supported on all current phones and looks better than the old ETC formats.
+5. In **Build Profiles**, add your scenes, choose your phone under **Run Device**, and press **Build And Run**. The first build takes several minutes.
+6. To see logs from the phone, open the **Android Logcat** package window (install it from the Package Manager) while the game runs.
+</Steps>
+
+<Callout type="warn" title="Phones throttle when they're hot">
+A phone runs fast for a minute, heats up, then slows its processor down. Test for at least 10 minutes, not 30 seconds. If frame rate falls over time, you're doing too much: lower Render Scale, cap at 30 fps, reduce shadow distance and particle counts (lesson 6-3's quality multiplier), and use the Profiler from lesson 7-1 connected to the phone.
+</Callout>
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### `OnScreenControl`
+
+Subclasses of `OnScreenControl` create a hidden virtual device (a gamepad or mouse, depending on the path) and write values into one of its controls. `controlPathInternal` says which control: `<Gamepad>/leftStick` means "the left stick of any gamepad". Every action bound to that control, in every action map, now responds. The player script can't tell a real controller from a thumb.
+
+### Screen point to canvas point
+
+Pointer events report positions in screen pixels. UI elements are positioned in their parent's local units, which the Canvas Scaler changes with screen size. `ScreenPointToLocalPointInRectangle` converts one to the other, so the stick appears exactly under the thumb on any phone.
+
+### Dead zone and rescaling
+
+A tiny accidental movement shouldn't walk the player. Values under 10% become zero. Then the remaining range is stretched back to reach 1, so there's no jump from 0 to 0.1 at the edge of the dead zone.
+
+### Deltas must return to zero
+
+A delta means "how much it moved this frame". An on-screen control keeps reporting its last value until told otherwise, so if the finger stops but stays down, the camera would keep spinning. `LateUpdate` sends zero for any frame without a drag event.
+
+### DPI scaling
+
+A phone with 450 pixels per inch reports three times the pixel movement of a 150 ppi screen for the same finger movement. Multiplying by `160 / Screen.dpi` turns pixels into a physical distance, so sensitivity feels the same on every device.
+
+### Anchors as fractions
+
+A RectTransform's anchors are fractions (0 to 1) of its parent. `Screen.safeArea` is in pixels. Dividing by the screen size gives fractions, and setting both anchors with zero offsets makes the panel exactly fill the safe area. Everything inside it is laid out relative to that.
+
+### Frame rate on phones
+
+Android and iOS default to 30 fps for battery life. `targetFrameRate` asks for more, but only with `vSyncCount` 0. A steady 30 feels better than a frame rate jumping between 40 and 60, so for heavier games 30 is often the right choice.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Touching the screen does nothing | No EventSystem, or the zones' Images have **Raycast Target** off | Add an EventSystem with Input System UI Input Module; tick Raycast Target |
+| The player moves but the camera doesn't | `Look` action not bound to `<Pointer>/delta` or `<Mouse>/delta` | Add that binding, or change the look area's path to match |
+| Buttons hidden under the notch | UI not inside the safe area | Put HUD elements under `SafeArea` |
+| The game runs at 30 fps | Default mobile frame cap, or vSync on | Set `targetFrameRate` and `vSyncCount = 0` |
+| Build fails asking for an SDK or NDK | Android module installed without its tools | In Unity Hub, add the Android module with **OpenJDK** and **SDK & NDK** ticked |
+| UI tiny on tablets, huge on phones | Canvas Scaler on **Constant Pixel Size** | **Scale With Screen Size** |
+| Camera spins on its own | The look delta wasn't reset to zero | Send zero on frames without a drag |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why do the on-screen controls need no changes to the player scripts?', o:['They call the player directly','They pretend to be gamepad or mouse controls that the existing Input Actions are already bound to','They replace the Input System','They use a separate player'], a:1, w:'The actions read the virtual controls just like real ones.'},
+  {q:'What is Screen.safeArea for?', o:['Physics bounds','The part of the screen not covered by notches or rounded corners','The camera view','Collision checks'], a:1, w:'UI placed inside it is never cut off.'},
+  {q:'Why does TouchLookArea send zero in LateUpdate when the finger did not move?', o:['To save battery','A delta reports movement this frame; without a reset the last value would keep turning the camera','Unity requires it','To support two fingers'], a:1, w:'Deltas must go back to zero when nothing moved.'},
+  {q:'Why scale look sensitivity by Screen.dpi?', o:['High-DPI screens report more pixels for the same finger movement','DPI changes frame rate','To make the UI bigger','Android requires it'], a:0, w:'Dividing by DPI makes sensitivity physical, not per pixel.'},
+  {q:'What must be set for Application.targetFrameRate to take effect?', o:['HDR on','QualitySettings.vSyncCount = 0','IL2CPP','Landscape orientation'], a:1, w:'With vSync on, targetFrameRate is ignored.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Auto-fire when aiming at an enemy
+
+Many mobile shooters fire automatically while the crosshair is on an enemy, because a fire button and two sticks are a lot for two thumbs. Add this as an option.
+
+<details>
+<summary>Show a solution</summary>
+
+Make an `AutoFire` script with a raycast from the camera's centre each frame, using the gun's hit mask. If it hits something with `Health` that's on the `Enemy` layer for longer than 0.15 s, press fire; release it when the ray leaves. Press it through the same route as the button, by sending to `<Gamepad>/rightTrigger` from an `OnScreenControl` subclass, so the gun's code is untouched. Put a toggle for it in the pause menu's settings (lesson 5-2).
+</details>
+
+### 2. Let players move the buttons
+
+Add a layout editor where players drag the Jump and Fire buttons where their thumbs like them, saved between sessions.
+
+<details>
+<summary>Show a solution</summary>
+
+In an "Edit layout" mode, disable the On-Screen Button components and add a drag handler to each button that sets its `anchoredPosition` from the pointer (convert with `ScreenPointToLocalPointInRectangle` as the stick does). On Save, store each position with `PlayerPrefs.SetFloat("layout.jump.x", ...)` or in the save file from lesson 5-6; on start, read them back. Store positions as fractions of the safe area's size rather than raw units, so a layout made on one phone fits another.
+</details>
+
+### 3. A gyro aim assist
+
+Let players fine-tune aim by tilting the phone.
+
+<details>
+<summary>Show a solution</summary>
+
+Enable the gyroscope with `InputSystem.EnableDevice(UnityEngine.InputSystem.Gyroscope.current)` and read `Gyroscope.current.angularVelocity.ReadValue()`. Its rotation rates around X and Y map to pitch and yaw. Send them, scaled by a sensitivity and only while aiming down sights, through another `OnScreenControl` writing to the same `<Mouse>/delta` path (or add them in your camera script). Offer it as a setting that's off by default: many players find it disorienting.
+</details>

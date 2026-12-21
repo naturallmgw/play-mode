@@ -19,6 +19,7 @@ namespace UnityEngine
         public static T Instantiate<T>(T original, Vector3 position, Quaternion rotation, Transform parent) where T : Object => throw null;
         public static void Destroy(Object obj) { }
         public static void Destroy(Object obj, float t) { }
+        public static void DestroyImmediate(Object obj) { }
         public static void DontDestroyOnLoad(Object target) { }
         public static T FindFirstObjectByType<T>() where T : Object => throw null;
         public static T FindAnyObjectByType<T>() where T : Object => throw null;
@@ -140,7 +141,7 @@ namespace UnityEngine
     {
         public float x, y;
         public Vector2(float x, float y) { this.x = x; this.y = y; }
-        public static Vector2 zero => default; public static Vector2 one => default; public static Vector2 up => default; public static Vector2 right => default;
+        public static Vector2 zero => default; public static Vector2 one => default; public static Vector2 up => default; public static Vector2 right => default; public static Vector2 down => default; public static Vector2 left => default; public static float Dot(Vector2 a, Vector2 b) => 0; public static float Distance(Vector2 a, Vector2 b) => 0; public Vector2 Scale(Vector2 a, Vector2 b) => default;
         public float magnitude => 0; public float sqrMagnitude => 0; public Vector2 normalized => default;
         public static Vector2 operator +(Vector2 a, Vector2 b) => default; public static Vector2 operator -(Vector2 a, Vector2 b) => default;
         public static Vector2 operator *(Vector2 a, float d) => default; public static Vector2 operator *(float d, Vector2 a) => default; public static Vector2 operator /(Vector2 a, float d) => default;
@@ -220,7 +221,7 @@ namespace UnityEngine
         public float maxColorComponent => 0;
         public static Color Lerp(Color a, Color b, float t) => default;
     }
-    public struct Rect { public float x, y, width, height; public Rect(float x, float y, float w, float h) { this.x = x; this.y = y; width = w; height = h; } }
+    public struct Rect { public float x, y, width, height; public Rect(float x, float y, float w, float h) { this.x = x; this.y = y; width = w; height = h; } public Vector2 position => default; public Vector2 size => default; public Vector2 min => default; public Vector2 max => default; public Vector2 center => default; public float xMin => x; public float yMin => y; public float xMax => x + width; public float yMax => y + height; public bool Contains(Vector2 p) => false; public static bool operator ==(Rect a, Rect b) => true; public static bool operator !=(Rect a, Rect b) => false; public override bool Equals(object o) => true; public override int GetHashCode() => 0; }
     public struct LayerMask
     {
         public int value { get; set; }
@@ -235,7 +236,7 @@ namespace UnityEngine
         public Vector3 point => default; public Vector3 normal => default; public float distance => 0;
         public Collider collider => throw null; public Transform transform => throw null; public Rigidbody rigidbody => throw null;
     }
-    public struct Bounds { public Vector3 center; public Vector3 size; public Vector3 extents; }
+    public struct Bounds { public Vector3 center; public Vector3 size; public Vector3 extents; public Vector3 min => default; public Vector3 max => default; public Bounds(Vector3 center, Vector3 size) { this.center = center; this.size = size; extents = default; } public bool Contains(Vector3 p) => false; public void Encapsulate(Vector3 p) { } public Vector3 ClosestPoint(Vector3 p) => default; }
 
     public static class Mathf
     {
@@ -252,7 +253,7 @@ namespace UnityEngine
         public static float SmoothDampAngle(float current, float target, ref float currentVelocity, float smoothTime) => 0;
         public static float Repeat(float t, float length) => 0; public static float PingPong(float t, float length) => 0;
         public static float Sign(float f) => 0; public static float Pow(float f, float p) => 0; public static float Exp(float p) => 0; public static float Log10(float f) => 0;
-        public static int RoundToInt(float f) => 0; public static int FloorToInt(float f) => 0; public static int CeilToInt(float f) => 0;
+        public static int RoundToInt(float f) => 0; public static float Floor(float f) => 0; public static float Ceil(float f) => 0; public static float Round(float f) => 0; public static int FloorToInt(float f) => 0; public static int CeilToInt(float f) => 0;
         public static bool Approximately(float a, float b) => true;
         public static float DeltaAngle(float current, float target) => 0;
         public static float PerlinNoise(float x, float y) => 0;
@@ -289,14 +290,17 @@ namespace UnityEngine
         public static Color color { get; set; }
         public static void DrawWireSphere(Vector3 center, float radius) { } public static void DrawSphere(Vector3 center, float radius) { }
         public static void DrawLine(Vector3 from, Vector3 to) { } public static void DrawRay(Vector3 from, Vector3 direction) { }
-        public static void DrawWireCube(Vector3 center, Vector3 size) { }
+        public static void DrawWireCube(Vector3 center, Vector3 size) { } public static void DrawCube(Vector3 center, Vector3 size) { } public static Matrix4x4 matrix { get; set; } public static void DrawWireMesh(Mesh mesh, Vector3 position, Quaternion rotation, Vector3 scale) { } public static void DrawFrustum(Vector3 center, float fov, float maxRange, float minRange, float aspect) { }
     }
     public static class Application
     {
         public static void Quit() { } public static bool isEditor => false; public static bool isPlaying => true;
         public static string persistentDataPath => ""; public static int targetFrameRate { get; set; }
         public static RuntimePlatform platform => default; public static string version => "";
+        public static bool isMobilePlatform => false; public static bool isFocused => true; public static event System.Action lowMemory; public static event System.Action<bool> focusChanged;
     }
+    public static class SleepTimeout { public const int NeverSleep = -1; public const int SystemSetting = -2; }
+    public enum ScreenOrientation { Portrait = 1, PortraitUpsideDown, LandscapeLeft, LandscapeRight, AutoRotation }
     public enum RuntimePlatform { WindowsPlayer, OSXPlayer, LinuxPlayer, Android, IPhonePlayer, WebGLPlayer, WindowsEditor }
     public static class Cursor { public static CursorLockMode lockState { get; set; } public static bool visible { get; set; } }
     public enum CursorLockMode { None, Locked, Confined }
@@ -307,7 +311,7 @@ namespace UnityEngine
         public static void SetString(string key, string value) { } public static string GetString(string key, string defaultValue) => "";
         public static bool HasKey(string key) => false; public static void DeleteKey(string key) { } public static void Save() { }
     }
-    public static class Screen { public static int width => 0; public static int height => 0; public static bool fullScreen { get; set; } public static Resolution[] resolutions => null; public static void SetResolution(int w, int h, FullScreenMode mode) { } public static Resolution currentResolution => default; public static FullScreenMode fullScreenMode { get; set; } public static void SetResolution(int w, int h, bool full) { } }
+    public static class Screen { public static Rect safeArea => default; public static float dpi => 0; public static int sleepTimeout { get; set; } public static ScreenOrientation orientation { get; set; } public static bool autorotateToPortrait { get; set; } public static bool autorotateToPortraitUpsideDown { get; set; } public static bool autorotateToLandscapeLeft { get; set; } public static bool autorotateToLandscapeRight { get; set; } public static int width => 0; public static int height => 0; public static bool fullScreen { get; set; } public static Resolution[] resolutions => null; public static void SetResolution(int w, int h, FullScreenMode mode) { } public static Resolution currentResolution => default; public static FullScreenMode fullScreenMode { get; set; } public static void SetResolution(int w, int h, bool full) { } }
     public struct Resolution { public int width; public int height; public RefreshRate refreshRateRatio; }
     public struct RefreshRate { public double value => 0; }
     public enum FullScreenMode { ExclusiveFullScreen, FullScreenWindow, MaximizedWindow, Windowed }
@@ -333,6 +337,17 @@ namespace UnityEngine
     public class ControllerColliderHit { public Collider collider => throw null; public Vector3 normal => default; public Vector3 moveDirection => default; public Rigidbody rigidbody => throw null; }
     public enum ForceMode { Force, Acceleration, Impulse, VelocityChange }
     public enum RigidbodyInterpolation { None, Interpolate, Extrapolate }
+    public struct WheelFrictionCurve { public float extremumSlip { get; set; } public float extremumValue { get; set; } public float asymptoteSlip { get; set; } public float asymptoteValue { get; set; } public float stiffness { get; set; } }
+    public struct WheelHit { public Vector3 point { get; set; } public Vector3 normal { get; set; } public Vector3 forwardDir { get; set; } public Vector3 sidewaysDir { get; set; } public float force { get; set; } public float forwardSlip { get; set; } public float sidewaysSlip { get; set; } public Collider collider { get; set; } }
+    public class WheelCollider : Collider
+    {
+        public float motorTorque { get; set; } public float brakeTorque { get; set; } public float steerAngle { get; set; } public float radius { get; set; } public float suspensionDistance { get; set; } public float mass { get; set; } public float wheelDampingRate { get; set; }
+        public float rpm => 0; public bool isGrounded => false; public float sprungMass => 0;
+        public WheelFrictionCurve forwardFriction { get; set; } public WheelFrictionCurve sidewaysFriction { get; set; }
+        public void GetWorldPose(out Vector3 pos, out Quaternion quat) { pos = default; quat = default; }
+        public bool GetGroundHit(out WheelHit hit) { hit = default; return false; }
+        public void ConfigureVehicleSubsteps(float speedThreshold, int stepsBelowThreshold, int stepsAboveThreshold) { }
+    }
     public class Rigidbody : Component
     {
         public Vector3 linearVelocity { get; set; } public Vector3 angularVelocity { get; set; }
@@ -423,21 +438,56 @@ namespace UnityEngine
     public struct Keyframe { public Keyframe(float time, float value) { this.time = time; this.value = value; } public float time; public float value; }
     public static class RenderSettings { public static Color ambientLight { get; set; } public static Color ambientSkyColor { get; set; } public static Color ambientEquatorColor { get; set; } public static Color ambientGroundColor { get; set; } public static float ambientIntensity { get; set; }
         public static bool fog { get; set; } public static Color fogColor { get; set; } public static float fogDensity { get; set; } public static float fogStartDistance { get; set; } public static float fogEndDistance { get; set; }
-        public static Material skybox { get; set; } public static Light sun { get; set; } public static float reflectionIntensity { get; set; } }
+        public static Material skybox { get; set; } public static FogMode fogMode { get; set; } public static Light sun { get; set; } public static float reflectionIntensity { get; set; } }
+    public enum FogMode { Linear = 1, Exponential, ExponentialSquared }
+    [System.AttributeUsage(System.AttributeTargets.Class)] public sealed class ExecuteAlways : System.Attribute { }
     public static class DynamicGI { public static void UpdateEnvironment() { } }
     public sealed class ColorUsageAttribute : System.Attribute { public ColorUsageAttribute(bool showAlpha) { } public ColorUsageAttribute(bool showAlpha, bool hdr) { } }
     public sealed class GradientUsageAttribute : System.Attribute { public GradientUsageAttribute(bool hdr) { } }
+    public enum RigidbodyType2D { Dynamic, Kinematic, Static }
+    public enum ForceMode2D { Force, Impulse }
+    public enum RigidbodyInterpolation2D { None, Interpolate, Extrapolate }
+    public enum CollisionDetectionMode2D { Discrete, Continuous }
+    public class Rigidbody2D : Component
+    {
+        public Vector2 linearVelocity { get; set; } public float angularVelocity { get; set; } public float gravityScale { get; set; } public float mass { get; set; } public float linearDamping { get; set; }
+        public RigidbodyType2D bodyType { get; set; } public bool simulated { get; set; } public bool freezeRotation { get; set; } public Vector2 position { get; set; } public float rotation { get; set; }
+        public RigidbodyInterpolation2D interpolation { get; set; } public CollisionDetectionMode2D collisionDetectionMode { get; set; }
+        public void AddForce(Vector2 force) { } public void AddForce(Vector2 force, ForceMode2D mode) { } public void MovePosition(Vector2 position) { } public void Sleep() { } public void WakeUp() { }
+    }
+    public class Collider2D : Behaviour { public bool isTrigger { get; set; } public Bounds bounds => default; public Rigidbody2D attachedRigidbody => null; public Vector2 offset { get; set; } public bool OverlapPoint(Vector2 point) => false; public Vector2 ClosestPoint(Vector2 position) => default; }
+    public class BoxCollider2D : Collider2D { public Vector2 size { get; set; } public float edgeRadius { get; set; } }
+    public class CircleCollider2D : Collider2D { public float radius { get; set; } }
+    public class CapsuleCollider2D : Collider2D { public Vector2 size { get; set; } }
+    public class CompositeCollider2D : Collider2D { }
+    public class PlatformEffector2D : Behaviour { public float surfaceArc { get; set; } public bool useOneWay { get; set; } public float rotationalOffset { get; set; } }
+    public struct RaycastHit2D { public Vector2 point => default; public Vector2 normal => default; public float distance => 0; public Collider2D collider => null; public Transform transform => null; public static implicit operator bool(RaycastHit2D h) => false; }
+    public struct ContactPoint2D { public Vector2 point => default; public Vector2 normal => default; public Collider2D collider => null; public Collider2D otherCollider => null; }
+    public class Collision2D { public Collider2D collider => null; public Collider2D otherCollider => null; public GameObject gameObject => null; public Transform transform => null; public Rigidbody2D rigidbody => null; public Vector2 relativeVelocity => default; public int contactCount => 0; public ContactPoint2D GetContact(int index) => default; }
+    public static class Physics2D
+    {
+        public static Vector2 gravity { get; set; }
+        public static Collider2D OverlapBox(Vector2 point, Vector2 size, float angle, int layerMask) => null;
+        public static Collider2D OverlapCircle(Vector2 point, float radius, int layerMask) => null;
+        public static Collider2D OverlapCircle(Vector2 point, float radius) => null;
+        public static RaycastHit2D Raycast(Vector2 origin, Vector2 direction, float distance, int layerMask) => default;
+        public static RaycastHit2D BoxCast(Vector2 origin, Vector2 size, float angle, Vector2 direction, float distance, int layerMask) => default;
+        public static void IgnoreCollision(Collider2D a, Collider2D b, bool ignore = true) { }
+        public static void IgnoreLayerCollision(int a, int b, bool ignore = true) { }
+    }
+    public class SpriteRenderer : Renderer { public Sprite sprite { get; set; } public bool flipX { get; set; } public bool flipY { get; set; } public Color color { get; set; } }
     public class Renderer : Component { public bool enabled { get; set; } public Material material { get; set; } public Material sharedMaterial { get; set; } public Material[] materials { get; set; } public Material[] sharedMaterials { get; set; }
         public Bounds bounds => default; public bool isVisible => true; public UnityEngine.Rendering.ShadowCastingMode shadowCastingMode { get; set; } public bool receiveShadows { get; set; }
         public void SetPropertyBlock(MaterialPropertyBlock properties) { } public void GetPropertyBlock(MaterialPropertyBlock properties) { } }
     public sealed class MaterialPropertyBlock { public void SetColor(int id, Color c) { } public void SetColor(string n, Color c) { } public void SetFloat(int id, float v) { } public void SetFloat(string n, float v) { } public void SetVector(int id, Vector4 v) { } public void Clear() { } }
-    public sealed class Shader : Object { public static int PropertyToID(string name) => 0; public static Shader Find(string name) => null; public static void SetGlobalFloat(int id, float v) { } public static void SetGlobalColor(int id, Color c) { } }
+    public sealed class Shader : Object { public static int PropertyToID(string name) => 0; public static Shader Find(string name) => null; public static void SetGlobalFloat(int id, float v) { } public static void SetGlobalColor(int id, Color c) { } public static void SetGlobalVector(int id, Vector4 v) { } public static void SetGlobalVector(string name, Vector4 v) { } public static void SetGlobalFloat(string name, float v) { } }
     public class Texture : Object { public int width => 0; public int height => 0; }
     public class Texture2D : Texture { public static Texture2D whiteTexture => null; public static Texture2D blackTexture => null; public Texture2D(int w, int h) { } public void SetPixel(int x, int y, Color c) { } public Color GetPixel(int x, int y) => default; public void Apply() { } }
     public class Sprite : Object { public Texture2D texture => null; public Rect rect => default; }
     public class RenderTexture : Texture { public RenderTexture(int w, int h, int d) { } }
     public sealed class Mesh : Object { public Vector3[] vertices { get; set; } public int[] triangles { get; set; } public Bounds bounds => default; public void RecalculateNormals() { } }
     public sealed class MeshFilter : Component { public Mesh mesh { get; set; } public Mesh sharedMesh { get; set; } }
+    public struct Color32 { public byte r, g, b, a; public Color32(byte r, byte g, byte b, byte a) { this.r = r; this.g = g; this.b = b; this.a = a; } public static implicit operator Color32(Color c) => default; public static implicit operator Color(Color32 c) => default; }
     public struct Vector4 { public float x, y, z, w; public Vector4(float x, float y, float z, float w) { this.x = x; this.y = y; this.z = z; this.w = w; } }
     public class MeshRenderer : Renderer { }
     public class SkinnedMeshRenderer : Renderer { }
@@ -457,14 +507,17 @@ namespace UnityEngine
     {
         public void Play() { } public void Play(bool withChildren) { } public void Stop() { } public void Stop(bool withChildren, ParticleSystemStopBehavior stopBehavior = ParticleSystemStopBehavior.StopEmitting) { }
         public bool IsAlive() => false; public bool IsAlive(bool withChildren) => false;
-        public void Emit(int count) { } public void Clear() { } public void Clear(bool withChildren) { } public void Pause() { }
+        public void Emit(int count) { } public void Emit(EmitParams emitParams, int count) { } public void Clear() { } public void Clear(bool withChildren) { } public void Pause() { }
         public bool isPlaying => false; public bool isStopped => true; public bool isEmitting => false; public float time { get; set; } public int particleCount => 0;
         public MainModule main => default; public EmissionModule emission => default;
-        public struct MainModule { public float duration { get; set; } public bool loop { get; set; } public MinMaxGradient startColor { get; set; } public MinMaxCurve startSize { get; set; } public MinMaxCurve startSpeed { get; set; } public ParticleSystemStopAction stopAction { get; set; } public float simulationSpeed { get; set; } }
+        public struct EmitParams { public Vector3 position { get; set; } public Vector3 velocity { get; set; } public Color32 startColor { get; set; } public float startSize { get; set; } public float startLifetime { get; set; } public bool applyShapeToPosition { get; set; } }
+        public struct MainModule { public MinMaxCurve startLifetime { get; set; } public MinMaxCurve gravityModifier { get; set; } public float duration { get; set; } public bool loop { get; set; } public MinMaxGradient startColor { get; set; } public MinMaxCurve startSize { get; set; } public MinMaxCurve startSpeed { get; set; } public ParticleSystemStopAction stopAction { get; set; } public float simulationSpeed { get; set; } }
         public struct EmissionModule { public bool enabled { get; set; } public MinMaxCurve rateOverTime { get; set; } }
         public struct MinMaxGradient { public MinMaxGradient(Color c) { } public static implicit operator MinMaxGradient(Color c) => default; }
-        public struct MinMaxCurve { public MinMaxCurve(float c) { constant = c; } public static implicit operator MinMaxCurve(float c) => default; public float constant { get; set; } }
+        public struct MinMaxCurve { public MinMaxCurve(float c) : this() { constant = c; } public MinMaxCurve(float min, float max) : this() { constant = max; } public float constantMin { get; set; } public float constantMax { get; set; } public float curveMultiplier { get; set; } public static implicit operator MinMaxCurve(float c) => default; public float constant { get; set; } }
     }
+    public struct ParticleCollisionEvent { public Vector3 intersection => default; public Vector3 normal => default; public Vector3 velocity => default; public Component colliderComponent => null; }
+    public static class ParticlePhysicsExtensions { public static int GetCollisionEvents(this ParticleSystem ps, GameObject go, System.Collections.Generic.List<ParticleCollisionEvent> events) => 0; public static int GetSafeCollisionEventSize(this ParticleSystem ps) => 0; }
     public enum ParticleSystemStopBehavior { StopEmittingAndClear, StopEmitting }
     public enum ParticleSystemStopAction { None, Disable, Destroy, Callback }
 
@@ -543,14 +596,18 @@ namespace UnityEngine
     [AttributeUsage(AttributeTargets.Class)] public sealed class CreateAssetMenuAttribute : Attribute { public string fileName { get; set; } public string menuName { get; set; } public int order { get; set; } }
     [AttributeUsage(AttributeTargets.Class)] public sealed class DefaultExecutionOrder : Attribute { public DefaultExecutionOrder(int order) { } }
     [AttributeUsage(AttributeTargets.Method)] public sealed class ContextMenu : Attribute { public ContextMenu(string itemName) { } }
-    public class RectTransform : Transform { public Vector2 anchoredPosition { get; set; } public Vector2 sizeDelta { get; set; } public Vector2 pivot { get; set; } public Vector2 anchorMin { get; set; } public Vector2 anchorMax { get; set; } public Rect rect => default; }
+    public static class RectTransformUtility { public static bool ScreenPointToLocalPointInRectangle(RectTransform rect, Vector2 screenPoint, Camera cam, out Vector2 localPoint) { localPoint = default; return false; } public static bool RectangleContainsScreenPoint(RectTransform rect, Vector2 screenPoint, Camera cam) => false; }
+    public class RectTransform : Transform { public Vector2 anchoredPosition { get; set; } public Vector2 sizeDelta { get; set; } public Vector2 pivot { get; set; } public Vector2 anchorMin { get; set; } public Vector2 anchorMax { get; set; } public Vector2 offsetMin { get; set; } public Vector2 offsetMax { get; set; } public Rect rect => default; }
     public class CanvasGroup : Behaviour { public float alpha { get; set; } public bool interactable { get; set; } public bool blocksRaycasts { get; set; } }
     public enum RenderMode { ScreenSpaceOverlay, ScreenSpaceCamera, WorldSpace }
     public class Canvas : Behaviour { public float scaleFactor { get; set; } public RenderMode renderMode { get; set; } public Camera worldCamera { get; set; } public int sortingOrder { get; set; } }
     public static class JsonUtility { public static string ToJson(object obj) => ""; public static string ToJson(object obj, bool pretty) => ""; public static T FromJson<T>(string json) => default; }
     public struct Vector2Int { public int x, y; public Vector2Int(int x, int y) { this.x = x; this.y = y; } public static Vector2Int zero => default; public int sqrMagnitude => x * x + y * y; public static Vector2Int operator +(Vector2Int a, Vector2Int b) => default; public static Vector2Int operator -(Vector2Int a, Vector2Int b) => default; public static bool operator ==(Vector2Int a, Vector2Int b) => a.x == b.x && a.y == b.y; public static bool operator !=(Vector2Int a, Vector2Int b) => !(a == b); public override bool Equals(object o) => o is Vector2Int v && v == this; public override int GetHashCode() => x ^ y; public static implicit operator Vector2(Vector2Int v) => default; }
-    public struct Vector3Int { public int x, y, z; public Vector3Int(int x, int y, int z) { this.x = x; this.y = y; this.z = z; } }
+    public struct Vector3Int { public int x, y, z; public Vector3Int(int x, int y, int z) { this.x = x; this.y = y; this.z = z; } public Vector3Int(int x, int y) { this.x = x; this.y = y; z = 0; } public static Vector3Int zero => default; public static Vector3Int up => default; public static Vector3Int down => default; public static Vector3Int left => default; public static Vector3Int right => default; public static Vector3Int operator +(Vector3Int a, Vector3Int b) => default; public static Vector3Int operator -(Vector3Int a, Vector3Int b) => default; public static implicit operator Vector3(Vector3Int v) => default; public static bool operator ==(Vector3Int a, Vector3Int b) => true; public static bool operator !=(Vector3Int a, Vector3Int b) => false; public override bool Equals(object o) => true; public override int GetHashCode() => 0; }
     public static class Resources { public static T Load<T>(string path) where T : Object => null; public static Object Load(string path) => null; public static AsyncOperation UnloadUnusedAssets() => null; }
+    public class TerrainLayer : Object { }
+    public class TerrainData : Object { public Vector3 size { get; set; } public int alphamapResolution { get; set; } public int alphamapLayers => 0; public int alphamapWidth => 0; public int alphamapHeight => 0; public int heightmapResolution { get; set; } public TerrainLayer[] terrainLayers { get; set; } public float GetInterpolatedHeight(float x, float y) => 0; public float GetSteepness(float x, float y) => 0; public Vector3 GetInterpolatedNormal(float x, float y) => default; public float[,,] GetAlphamaps(int x, int y, int w, int h) => null; public void SetAlphamaps(int x, int y, float[,,] map) { } public float[,] GetHeights(int x, int y, int w, int h) => null; public void SetHeights(int x, int y, float[,] h) { } }
+    public class Terrain : Behaviour { public static Terrain activeTerrain => null; public TerrainData terrainData { get; set; } public float SampleHeight(Vector3 worldPosition) => 0; public Vector3 GetPosition() => default; }
     public struct Matrix4x4 { public static Matrix4x4 identity => default; public static Matrix4x4 TRS(Vector3 p, Quaternion q, Vector3 s) => default; public Vector3 MultiplyPoint3x4(Vector3 p) => default; }
     public enum RuntimeInitializeLoadType { AfterSceneLoad, BeforeSceneLoad, AfterAssembliesLoaded, BeforeSplashScreen, SubsystemRegistration }
     [System.AttributeUsage(System.AttributeTargets.Method)] public sealed class RuntimeInitializeOnLoadMethodAttribute : System.Attribute { public RuntimeInitializeOnLoadMethodAttribute() { } public RuntimeInitializeOnLoadMethodAttribute(RuntimeInitializeLoadType t) { } }
@@ -659,7 +716,7 @@ namespace UnityEngine.EventSystems
 {
     public class EventSystem : UnityEngine.Behaviour { public static EventSystem current => null; public void SetSelectedGameObject(UnityEngine.GameObject selected) { } public UnityEngine.GameObject currentSelectedGameObject => null; }
     public class BaseEventData { }
-    public class PointerEventData : BaseEventData { public enum InputButton { Left, Right, Middle } public InputButton button => default; public UnityEngine.Vector2 position => default; public UnityEngine.Vector2 delta => default; public UnityEngine.GameObject pointerDrag { get; set; } public UnityEngine.GameObject pointerEnter => null; public int clickCount => 0; }
+    public class PointerEventData : BaseEventData { public enum InputButton { Left, Right, Middle } public InputButton button => default; public int pointerId => 0; public UnityEngine.Camera pressEventCamera => null; public UnityEngine.Vector2 position => default; public UnityEngine.Vector2 delta => default; public UnityEngine.GameObject pointerDrag { get; set; } public UnityEngine.GameObject pointerEnter => null; public int clickCount => 0; }
     public interface IBeginDragHandler : IEventSystemHandler { void OnBeginDrag(PointerEventData eventData); }
     public interface IDragHandler : IEventSystemHandler { void OnDrag(PointerEventData eventData); }
     public interface IEndDragHandler : IEventSystemHandler { void OnEndDrag(PointerEventData eventData); }
@@ -712,7 +769,9 @@ namespace UnityEngine.InputSystem
     }
     public sealed class InputActionMap { public InputAction FindAction(string actionNameOrId, bool throwIfNotFound = false) => null; public void Enable() { } public void Disable() { } }
     public class InputActionReference : UnityEngine.ScriptableObject { public InputAction action => null; }
-    public static class InputSystem { public static InputActionAsset actions { get; set; } }
+    public static class InputSystem { public static InputActionAsset actions { get; set; } public static event System.Action<InputDevice, InputDeviceChange> onDeviceChange; public static System.Collections.Generic.IReadOnlyList<InputDevice> devices => null; }
+    public enum InputDeviceChange { Added, Removed, Disconnected, Reconnected, Enabled, Disabled, UsageChanged, ConfigurationChanged }
+    public class Touchscreen : InputDevice { public static Touchscreen current => null; }
     public class PlayerInput : UnityEngine.Behaviour { public InputActionAsset actions { get; set; } public string currentControlScheme => ""; public void SwitchCurrentActionMap(string mapNameOrId) { } }
     public class InputControl { public InputDevice device => null; public string name => ""; }
     public class InputDevice : InputControl { public bool wasUpdatedThisFrame => false; public double lastUpdateTime => 0; }
@@ -772,7 +831,20 @@ namespace Unity.Cinemachine
     public class CinemachineBrain : UnityEngine.Behaviour { public bool IsBlending => false; public UnityEngine.Object ActiveVirtualCamera => null; }
 }
 
-namespace UnityEngine.Rendering { public enum ShadowCastingMode { Off, On, TwoSided, ShadowsOnly } }
+namespace UnityEngine.Rendering
+{
+    public enum ShadowCastingMode { Off, On, TwoSided, ShadowsOnly }
+    public abstract class VolumeParameter { public bool overrideState { get; set; } }
+    public class VolumeParameter<T> : VolumeParameter { public T value { get; set; } public void Override(T x) { } }
+    public class FloatParameter : VolumeParameter<float> { public FloatParameter(float v) { } }
+    public class ClampedFloatParameter : VolumeParameter<float> { public ClampedFloatParameter(float v, float min, float max) { } }
+    public class MinFloatParameter : VolumeParameter<float> { public MinFloatParameter(float v, float min) { } }
+    public class ColorParameter : VolumeParameter<UnityEngine.Color> { public ColorParameter(UnityEngine.Color v) { } }
+    public class BoolParameter : VolumeParameter<bool> { public BoolParameter(bool v) { } }
+    public class VolumeComponent : UnityEngine.ScriptableObject { public bool active { get; set; } }
+    public class VolumeProfile : UnityEngine.ScriptableObject { public bool TryGet<T>(out T component) where T : VolumeComponent { component = null; return false; } public T Add<T>(bool overrides = false) where T : VolumeComponent => null; public bool Has<T>() where T : VolumeComponent => false; }
+    public class Volume : UnityEngine.Behaviour { public float weight { get; set; } public float priority { get; set; } public bool isGlobal { get; set; } public VolumeProfile profile { get; set; } public VolumeProfile sharedProfile { get; set; } public float blendDistance { get; set; } }
+}
 
 namespace UnityEngine.Pool
 {
@@ -796,6 +868,12 @@ namespace UnityEngine
 namespace UnityEngine.Rendering.Universal
 {
     public class DecalProjector : UnityEngine.Behaviour { public UnityEngine.Vector3 size { get; set; } public UnityEngine.Vector3 pivot { get; set; } public UnityEngine.Material material { get; set; } public float fadeFactor { get; set; } }
+    public class Vignette : UnityEngine.Rendering.VolumeComponent { public UnityEngine.Rendering.ClampedFloatParameter intensity; public UnityEngine.Rendering.ColorParameter color; public UnityEngine.Rendering.ClampedFloatParameter smoothness; }
+    public class ColorAdjustments : UnityEngine.Rendering.VolumeComponent { public UnityEngine.Rendering.FloatParameter postExposure; public UnityEngine.Rendering.ClampedFloatParameter contrast; public UnityEngine.Rendering.ClampedFloatParameter saturation; public UnityEngine.Rendering.ColorParameter colorFilter; public UnityEngine.Rendering.ClampedFloatParameter hueShift; }
+    public class Bloom : UnityEngine.Rendering.VolumeComponent { public UnityEngine.Rendering.MinFloatParameter intensity; public UnityEngine.Rendering.MinFloatParameter threshold; public UnityEngine.Rendering.ColorParameter tint; }
+    public class ChromaticAberration : UnityEngine.Rendering.VolumeComponent { public UnityEngine.Rendering.ClampedFloatParameter intensity; }
+    public class FilmGrain : UnityEngine.Rendering.VolumeComponent { public UnityEngine.Rendering.ClampedFloatParameter intensity; }
+    public class DepthOfField : UnityEngine.Rendering.VolumeComponent { public UnityEngine.Rendering.MinFloatParameter focusDistance; }
 }
 
 namespace UnityEngine.UIElements
@@ -842,4 +920,83 @@ namespace UnityEngine.UIElements
     public class VisualTreeAsset : Object { public TemplateContainer Instantiate() => null; public void CloneTree(VisualElement target) { } }
     public class TemplateContainer : VisualElement { }
     public class UIDocument : Behaviour { public VisualElement rootVisualElement => null; public VisualTreeAsset visualTreeAsset { get; set; } }
+}
+
+namespace UnityEngine.VFX
+{
+    public class VisualEffect : UnityEngine.Behaviour
+    {
+        public void Play() { } public void Stop() { } public void Reinit() { } public void SendEvent(string name) { } public void SendEvent(int id) { }
+        public void SetFloat(string name, float v) { } public void SetInt(string name, int v) { } public void SetBool(string name, bool v) { } public void SetVector3(string name, UnityEngine.Vector3 v) { } public void SetVector4(string name, UnityEngine.Vector4 v) { }
+        public void SetFloat(int id, float v) { } public void SetVector3(int id, UnityEngine.Vector3 v) { }
+        public bool HasFloat(string name) => false; public bool HasVector3(string name) => false; public float GetFloat(string name) => 0;
+        public int aliveParticleCount => 0; public float playRate { get; set; } public bool pause { get; set; }
+    }
+}
+
+namespace UnityEngine.Playables
+{
+    public enum PlayState { Paused, Playing }
+    public enum DirectorWrapMode { Hold, Loop, None }
+    public class PlayableAsset : UnityEngine.ScriptableObject { public virtual double duration => 0; }
+    public struct Playable { public static Playable Null => default; }
+    public struct PropertyName { public PropertyName(string name) { } public static implicit operator PropertyName(string name) => default; }
+    public interface INotification { PropertyName id { get; } }
+    public interface INotificationReceiver { void OnNotify(Playable origin, INotification notification, object context); }
+    public class PlayableDirector : UnityEngine.Behaviour
+    {
+        public void Play() { } public void Play(PlayableAsset asset) { } public void Stop() { } public void Pause() { } public void Resume() { } public void Evaluate() { } public void RebuildGraph() { }
+        public double time { get; set; } public double duration => 0; public double initialTime { get; set; } public PlayState state => default;
+        public DirectorWrapMode extrapolationMode { get; set; } public PlayableAsset playableAsset { get; set; } public bool playOnAwake { get; set; }
+        public event System.Action<PlayableDirector> played; public event System.Action<PlayableDirector> stopped; public event System.Action<PlayableDirector> paused;
+        public void SetGenericBinding(UnityEngine.Object key, UnityEngine.Object value) { }
+    }
+}
+namespace UnityEngine.Timeline
+{
+    public class Marker : UnityEngine.ScriptableObject { public double time { get; set; } }
+    public class SignalAsset : UnityEngine.ScriptableObject { }
+    public class TimelineAsset : UnityEngine.Playables.PlayableAsset { }
+}
+
+namespace UnityEngine.Tilemaps
+{
+    public class TileBase : UnityEngine.ScriptableObject { }
+    public class Tile : TileBase { public UnityEngine.Sprite sprite { get; set; } public UnityEngine.Color color { get; set; } }
+    public class GridLayout : UnityEngine.Behaviour { public UnityEngine.Vector3 cellSize => default; public UnityEngine.Vector3Int WorldToCell(UnityEngine.Vector3 worldPosition) => default; public UnityEngine.Vector3 CellToWorld(UnityEngine.Vector3Int cellPosition) => default; }
+    public class Grid : GridLayout { public UnityEngine.Vector3 GetCellCenterWorld(UnityEngine.Vector3Int position) => default; }
+    public class Tilemap : GridLayout
+    {
+        public TileBase GetTile(UnityEngine.Vector3Int position) => null; public T GetTile<T>(UnityEngine.Vector3Int position) where T : TileBase => null;
+        public void SetTile(UnityEngine.Vector3Int position, TileBase tile) { } public bool HasTile(UnityEngine.Vector3Int position) => false;
+        public UnityEngine.Vector3 GetCellCenterWorld(UnityEngine.Vector3Int position) => default; public void RefreshTile(UnityEngine.Vector3Int position) { } public void CompressBounds() { }
+        public UnityEngine.Color color { get; set; }
+    }
+    public class TilemapCollider2D : UnityEngine.Collider2D { }
+}
+
+namespace UnityEngine.InputSystem.OnScreen
+{
+    public abstract class OnScreenControl : UnityEngine.MonoBehaviour
+    {
+        protected abstract string controlPathInternal { get; set; }
+        public string controlPath { get => controlPathInternal; set => controlPathInternal = value; }
+        protected void SendValueToControl<TValue>(TValue value) where TValue : struct { }
+        protected void SentDefaultValueToControl() { }
+        protected virtual void OnEnable() { } protected virtual void OnDisable() { }
+    }
+    public class OnScreenStick : OnScreenControl { protected override string controlPathInternal { get; set; } public float movementRange { get; set; } }
+    public class OnScreenButton : OnScreenControl { protected override string controlPathInternal { get; set; } }
+}
+namespace UnityEngine.InputSystem.EnhancedTouch
+{
+    public static class EnhancedTouchSupport { public static void Enable() { } public static void Disable() { } public static bool enabled => false; }
+    public class Finger { public int index => 0; }
+    public enum TouchPhase { None, Began, Moved, Ended, Canceled, Stationary }
+    public struct Touch
+    {
+        public static System.Collections.Generic.IReadOnlyList<Touch> activeTouches => null;
+        public UnityEngine.Vector2 screenPosition => default; public UnityEngine.Vector2 startScreenPosition => default; public UnityEngine.Vector2 delta => default;
+        public TouchPhase phase => default; public Finger finger => null; public int touchId => 0; public bool isInProgress => false; public double startTime => 0;
+    }
 }

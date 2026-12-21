@@ -1,0 +1,430 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Particles and VFX Graph"
+world: w
+module: w3
+meta: about 2 hours · after lessons 3-2 and 6-2 · 4 scripts · 5-question quiz · 3 exercises
+lede: "Fire, smoke, sparks, dust and explosions are particles: many small images, each born, moving, changing and dying. You'll learn how Unity's Particle System builds an effect from modules, make smoke, fire and sparks by hand, and then wire them to a car's health so it starts smoking when damaged, catches fire when it's nearly gone, throws sparks that bounce off the ground, and explodes. You'll also see when to reach for VFX Graph instead, and drive a VFX Graph effect from code."
+video: hyBbcFCvDR8
+videoNote: "Unity's own introduction to the Particle System: emission, shape, the lifetime modules and the renderer."
+buildsOn:
+  - gun-shooting
+next:
+  href: lessons/shader-graph/
+  label: "Next: Shader Graph"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>An effect is a recipe for particles
+
+<Fig name="w3-particles" wide caption="A Particle System is a set of modules: Emission decides how many particles appear, Shape where they start, the over-lifetime modules how they change as they age, Collision what happens when they touch the world, and the Renderer how they're drawn. On the right, the four stages of this lesson's burning car." />
+
+A single particle is usually a small square that always faces the camera (a **billboard**) with a soft texture on it. Alone it looks like nothing. Hundreds of them, each starting somewhere slightly different, moving, growing and fading, look like smoke.
+
+Every Particle System has a **Main** module (lifetime, start speed, size and colour, gravity, simulation space) and optional modules you tick on. The ones you'll use most:
+
+| Module | What it does | Typical use |
+|---|---|---|
+| Emission | Particles per second, or **bursts** at set times | 20/s for smoke; one burst of 60 for an explosion |
+| Shape | The area particles start from and their direction | Cone for fire, sphere for explosions, edge for a waterfall |
+| Velocity / Force over Lifetime | Pushes particles as they age | Smoke drifting with the wind |
+| Color over Lifetime | A gradient from birth to death | Bright yellow → orange → transparent for fire |
+| Size over Lifetime | A curve from birth to death | Smoke that grows as it rises |
+| Noise | Swirls particles with turbulence | Smoke that curls instead of moving in straight lines |
+| Collision | Particles hit colliders | Sparks bouncing off the floor |
+| Sub Emitters | A particle spawns another system at birth, collision or death | Each firework spark bursts into smaller sparks |
+| Trails | Each particle leaves a ribbon | Sparks and tracers |
+| Renderer | Material, billboard or stretched, sorting | Stretched billboards make sparks look fast |
+
+<Callout type="core" title="Particle System or VFX Graph?">
+The **Particle System** simulates particles on the CPU. It's simple, works everywhere including phones, and its particles can collide with the normal physics world. **VFX Graph** simulates them on the GPU, so it handles hundreds of thousands to millions of particles, but needs a modern GPU, uses a node graph, and its collisions are against simple shapes or the depth buffer. Start with the Particle System; use VFX Graph for huge effects like a storm, a magic vortex or a field of fireflies.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Make three effects by hand
+
+<Steps>
+1. In the Project window, make a material for particles: **Create › Material**, shader **Universal Render Pipeline › Particles › Unlit**, **Surface Type** Transparent, a soft round texture (the Default-Particle texture is fine).
+2. **Smoke**: **GameObject › Effects › Particle System**. Main: Start Lifetime 3–4 (click the arrow beside it for **Random Between Two Constants**), Start Speed 0.5–1, Start Size 0.5–1, Start Color grey, **Simulation Space World** (so the smoke stays behind when the car moves). Emission 15/s. Shape: Cone, angle 10, radius 0.2. Size over Lifetime: a curve rising from 0.3 to 1. Color over Lifetime: alpha from 0 to 0.6 to 0. Noise: strength 0.3, frequency 0.5. Velocity over Lifetime: a little sideways for wind.
+3. **Fire**: duplicate the smoke. Lifetime 0.6–1, speed 1–2, Start Color white, Color over Lifetime from bright yellow to orange to dark red and alpha 0. Use an **Additive** blend on a separate material so overlapping flames get brighter. Size over Lifetime falling from 1 to 0.2: flames shrink as they rise.
+4. **Sparks**: a new system. Lifetime 0.5–1.2, speed 4–8, size 0.03–0.06, colour orange-white, **Gravity Modifier** 1. Emission: rate 0 and a **Burst** of 5–15 every 0.3 s with probability 0.6. Shape: Hemisphere. Collision: **World**, Dampen 0.4, Bounce 0.5, **Send Collision Messages** ticked. Renderer: **Render Mode Stretched Billboard**, Speed Scale 0.05. Optionally tick **Trails**.
+5. Make a car-sized box (or any car model), add a **Rigidbody** (mass 1200) and the **Health** component from lesson 3-2 with Max Health 200, put the three systems on the bonnet as children, and untick **Play On Awake** on all three.
+6. **Explosion**: a new system with **Looping** off, Duration 1, Emission one **Burst** of 80 at time 0, Shape Sphere, speed 6–12, lifetime 0.4–1, fire colours over lifetime. Add a **Sub Emitter** on **Death** with a smoke burst, set **Stop Action** to **Destroy**, and save it as a prefab.
+</Steps>
+
+<Callout type="tip" title="Particles look better in groups">
+A good fire is three systems layered: a bright core, larger dimmer flames, and smoke above. Each is simple; together they read as fire. Group them under one parent and play them together.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Control how much a system emits
+
+<Script file="EmissionByAmount.cs" on="each of the smoke, fire and sparks systems">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(ParticleSystem))]
+public class EmissionByAmount : MonoBehaviour
+{
+    [SerializeField] float maxRate = 30f;              // particles per second at Amount = 1
+    [SerializeField] float maxSizeMultiplier = 1.5f;   // particles also grow as the effect strengthens
+    [SerializeField] float smoothing = 2f;             // how quickly Amount changes take effect
+
+    ParticleSystem system;
+    float baseSize;
+    float target;
+    float current;
+
+    public float Amount
+    {
+        get => target;
+        set => target = Mathf.Clamp01(value);
+    }
+
+    void Awake()
+    {
+        system = GetComponent<ParticleSystem>();
+        baseSize = system.main.startSize.constant;
+        Apply(0f);
+    }
+
+    void Update()
+    {
+        if (Mathf.Approximately(current, target)) return;
+        current = Mathf.MoveTowards(current, target, smoothing * Time.deltaTime);
+        Apply(current);
+    }
+
+    void Apply(float amount)
+    {
+        // modules are structs that point back at the system, so set through a local copy
+        ParticleSystem.EmissionModule emission = system.emission;
+        emission.rateOverTime = maxRate * amount;
+
+        ParticleSystem.MainModule main = system.main;
+        main.startSize = baseSize * Mathf.Lerp(1f, maxSizeMultiplier, amount);
+
+        if (amount > 0f && !system.isPlaying) system.Play();
+        else if (amount <= 0f && system.isPlaying) system.Stop(true, ParticleSystemStopBehavior.StopEmitting);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 3</span>A car that burns as it's damaged
+
+<Script file="BurningCar.cs" on="the car, next to Health">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(Health))]
+public class BurningCar : MonoBehaviour
+{
+    [Header("Effects on the car")]
+    [SerializeField] EmissionByAmount smoke;
+    [SerializeField] EmissionByAmount fire;
+    [SerializeField] EmissionByAmount sparks;
+
+    [Header("Thresholds (fraction of health)")]
+    [SerializeField, Range(0f, 1f)] float smokeBelow = 0.5f;
+    [SerializeField, Range(0f, 1f)] float fireBelow = 0.25f;
+
+    [Header("Burning down")]
+    [SerializeField] float burnDamagePerSecond = 4f;   // once on fire, it slowly burns itself out
+
+    [Header("Explosion")]
+    [SerializeField] ParticleSystem explosionPrefab;
+    [SerializeField] float explosionRadius = 6f;
+    [SerializeField] float explosionForce = 900f;
+    [SerializeField] float explosionDamage = 60f;
+    [SerializeField] LayerMask explosionMask = ~0;
+    [SerializeField] Material burntMaterial;
+
+    Health health;
+    Rigidbody body;
+    bool exploded;
+    readonly Collider[] hits = new Collider[32];
+
+    void Awake()
+    {
+        health = GetComponent<Health>();
+        body = GetComponent<Rigidbody>();
+    }
+
+    void OnEnable() => health.Died += OnDied;
+    void OnDisable() => health.Died -= OnDied;
+
+    void Update()
+    {
+        if (exploded) return;
+        float fraction = health.Current / health.Max;
+
+        // 0 above the threshold, rising to 1 at zero health
+        smoke.Amount = Mathf.InverseLerp(smokeBelow, 0f, fraction);
+        float burning = Mathf.InverseLerp(fireBelow, 0f, fraction);
+        fire.Amount = burning;
+        sparks.Amount = burning;
+
+        if (burning > 0f)
+        {
+            var info = new DamageInfo
+            {
+                Amount = burnDamagePerSecond * Time.deltaTime,
+                Point = transform.position,
+                Direction = Vector3.up,
+                Source = gameObject
+            };
+            health.TakeDamage(info);
+        }
+    }
+
+    void OnDied(Health _)
+    {
+        if (exploded) return;
+        exploded = true;
+
+        Vector3 centre = transform.position + Vector3.up * 0.5f;
+        if (explosionPrefab != null) Instantiate(explosionPrefab, centre, Quaternion.identity);
+
+        int count = Physics.OverlapSphereNonAlloc(centre, explosionRadius, hits, explosionMask);
+        for (int i = 0; i < count; i++)
+        {
+            Collider other = hits[i];
+            if (other.transform.IsChildOf(transform)) continue;
+
+            if (other.attachedRigidbody != null)
+                other.attachedRigidbody.AddExplosionForce(explosionForce, centre, explosionRadius, 1f, ForceMode.Impulse);
+
+            if (other.TryGetComponent(out IDamageable target))
+            {
+                float distance = Vector3.Distance(centre, other.ClosestPoint(centre));
+                float falloff = 1f - Mathf.Clamp01(distance / explosionRadius);
+                target.TakeDamage(new DamageInfo
+                {
+                    Amount = explosionDamage * falloff,
+                    Point = other.ClosestPoint(centre),
+                    Direction = (other.transform.position - centre).normalized,
+                    Source = gameObject
+                });
+            }
+        }
+
+        // the wreck jumps, keeps smoking, and stops burning
+        body.AddForce(Vector3.up * explosionForce * 0.6f, ForceMode.Impulse);
+        body.AddTorque(Random.insideUnitSphere * explosionForce * 0.3f, ForceMode.Impulse);
+        smoke.Amount = 1f;
+        fire.Amount = 0f;
+        sparks.Amount = 0f;
+        if (burntMaterial != null)
+            foreach (Renderer r in GetComponentsInChildren<Renderer>())
+                if (r.GetComponent<ParticleSystem>() == null) r.sharedMaterial = burntMaterial;
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 4</span>Sparks that land
+
+With **Send Collision Messages** ticked, Unity calls `OnParticleCollision` on the particle system's object for each collider its particles hit this frame.
+
+<Script file="SparkCollisions.cs" on="the sparks system">
+```csharp
+using System.Collections.Generic;
+using UnityEngine;
+
+[RequireComponent(typeof(ParticleSystem))]
+public class SparkCollisions : MonoBehaviour
+{
+    [SerializeField] ParticleSystem landingPuffs;      // a non-looping system with emission 0, used by Emit
+    [SerializeField] AudioSource sizzle;
+    [SerializeField] int maxPuffsPerFrame = 4;
+    [SerializeField] float minSpeedForPuff = 1.5f;
+
+    ParticleSystem sparks;
+    readonly List<ParticleCollisionEvent> events = new List<ParticleCollisionEvent>();
+    int puffsThisFrame;
+    int lastFrame;
+
+    void Awake() => sparks = GetComponent<ParticleSystem>();
+
+    void OnParticleCollision(GameObject other)
+    {
+        if (Time.frameCount != lastFrame) { lastFrame = Time.frameCount; puffsThisFrame = 0; }
+
+        int count = sparks.GetCollisionEvents(other, events);
+        for (int i = 0; i < count && puffsThisFrame < maxPuffsPerFrame; i++)
+        {
+            ParticleCollisionEvent hit = events[i];
+            if (hit.velocity.magnitude < minSpeedForPuff) continue;
+
+            var emit = new ParticleSystem.EmitParams
+            {
+                position = hit.intersection + hit.normal * 0.02f,
+                velocity = hit.normal * 0.3f,
+                applyShapeToPosition = false
+            };
+            landingPuffs.Emit(emit, 1);
+            puffsThisFrame++;
+        }
+
+        if (sizzle != null && !sizzle.isPlaying && count > 0) sizzle.Play();
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 5</span>Driving a VFX Graph effect
+
+Install **Visual Effect Graph** from the Package Manager. **Create › Visual Effects › Visual Effect Graph** gives a graph with four blocks stacked top to bottom: **Spawn** (how many), **Initialize Particle** (starting values), **Update Particle** (each frame) and **Output Particle** (drawing). In the **Blackboard**, add **exposed properties**: a float `Intensity`, a Vector3 `WindDirection`, and add an **Event** named `OnExplode` that triggers a burst. Drag the graph into the scene; it gets a **Visual Effect** component.
+
+<Script file="VfxHeatHaze.cs" on="the Visual Effect object above the car">
+```csharp
+using UnityEngine;
+using UnityEngine.VFX;
+
+public class VfxHeatHaze : MonoBehaviour
+{
+    static readonly int IntensityId = Shader.PropertyToID("Intensity");
+    static readonly int WindId = Shader.PropertyToID("WindDirection");
+
+    [SerializeField] VisualEffect effect;
+    [SerializeField] Health health;
+    [SerializeField] Vector3 wind = new Vector3(1f, 0f, 0.3f);
+
+    bool exploded;
+
+    void OnEnable() => health.Died += OnDied;
+    void OnDisable() => health.Died -= OnDied;
+
+    void Update()
+    {
+        float fraction = health.Current / health.Max;
+        effect.SetFloat(IntensityId, Mathf.InverseLerp(0.3f, 0f, fraction));
+        effect.SetVector3(WindId, wind);
+    }
+
+    void OnDied(Health _)
+    {
+        if (exploded) return;
+        exploded = true;
+        effect.SendEvent("OnExplode");
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Modules are handles, not copies
+
+`system.emission` returns an `EmissionModule` struct. It looks like a copy, but it's a small handle that writes straight back to the system. You can't write `system.emission.rateOverTime = 5` (C# won't let you change a property on a returned struct), so the pattern is always: put the module in a local variable, then set properties on it.
+
+### `MinMaxCurve`
+
+Most particle values can be a constant, a random range, a curve, or a random range between two curves. `MinMaxCurve` holds any of those. Assigning a `float` makes it a constant. Reading `.constant` from one that's set to a range gives the wrong answer, so if you read sizes in code, keep that value a plain constant in the Inspector.
+
+### Stop, don't destroy
+
+`Stop(true, StopEmitting)` stops new particles but lets the ones already alive finish their lives, so smoke fades out naturally. `StopEmittingAndClear` removes them at once. For one-shot effects, **Stop Action Destroy** removes the object once the last particle dies, so nothing needs a timer.
+
+### `InverseLerp` for thresholds
+
+`Mathf.InverseLerp(0.5f, 0f, fraction)` gives 0 when `fraction` is 0.5 or more and 1 at 0, rising in between. That one call turns "smoke starts at half health and gets thicker" into a number, without `if` statements.
+
+### Explosion damage with falloff
+
+`OverlapSphereNonAlloc` finds colliders within the radius into a reusable array (no garbage each time). The distance is measured to `ClosestPoint`, the nearest point on each collider's surface, so a big truck next to the blast is treated as close even if its centre is far. `IsChildOf` skips the car's own parts. Damage goes through `IDamageable`, so it hurts the player, enemies and other cars the same way.
+
+### `OnParticleCollision` and `Emit`
+
+`GetCollisionEvents` fills a list with each collision this frame: where, the surface normal, and the particle's speed. `Emit(EmitParams, 1)` makes one particle in another system at an exact place, overriding only the values you set. Capping puffs per frame matters: a hundred sparks landing at once could otherwise spawn a hundred puffs.
+
+### VFX Graph properties by ID
+
+`SetFloat("Intensity", ...)` looks up the property by name every call. `Shader.PropertyToID` converts the name to a number once, which is faster when you set values every frame. Names must match the Blackboard exactly, including capitals.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Pink squares | Particle material uses a non-URP shader | Use a **Universal Render Pipeline › Particles** shader |
+| Smoke moves with the car like it's glued on | **Simulation Space** is Local | Set it to **World** |
+| Particles have hard square edges | No soft texture, or Surface Type Opaque | Use a soft round texture and Transparent |
+| `OnParticleCollision` never runs | **Send Collision Messages** off, or Collision module type Planes | Tick it; set **Type** to World |
+| Fire looks flat and dull | Alpha blending on flames | Use an **Additive** material for the bright parts |
+| Frame rate drops near big effects | Too many large, overlapping transparent particles (**overdraw**) | Fewer, smaller particles; lower max particles; use the Frame Debugger |
+| VFX Graph effect invisible | Exposed property names don't match, or **Bounds** too small | Match names exactly; enlarge bounds in Initialize |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why set smoke\'s Simulation Space to World?', o:['It is faster','Particles already emitted stay where they were made instead of moving with the emitter','It enables collision','It makes them face the camera'], a:1, w:'In World space, smoke trails behind a moving car instead of being dragged along.'},
+  {q:'How do you change a particle system\'s emission rate from code?', o:['system.emission.rateOverTime = 5;','Copy system.emission to a local variable and set rateOverTime on it','system.SetRate(5)','Recreate the system'], a:1, w:'Modules are struct handles; set properties through a local variable.'},
+  {q:'What does Stop(true, StopEmitting) do?', o:['Deletes all particles','Stops new particles while existing ones finish their lives','Pauses time','Destroys the object'], a:1, w:'It lets smoke fade out naturally.'},
+  {q:'When is VFX Graph a better choice than the Particle System?', o:['For any effect on a phone','For huge GPU-driven effects with hundreds of thousands of particles','When particles must collide with physics colliders','For a single spark'], a:1, w:'VFX Graph simulates on the GPU and scales to very large counts.'},
+  {q:'Why measure explosion distance to ClosestPoint?', o:['It is required by AddExplosionForce','Large objects near the blast count as close even if their centre is far','It ignores walls','It is cheaper than Distance'], a:1, w:'The nearest surface, not the centre, decides how close something really is.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Footstep dust
+
+Make a small puff of dust where the player's feet land, using the footstep animation events from lesson 2-3.
+
+<details>
+<summary>Show a solution</summary>
+
+Put one non-looping dust system (emission 0) in the scene and emit into it at the foot:
+
+```csharp
+public class FootDust : MonoBehaviour
+{
+    [SerializeField] ParticleSystem dust;
+    [SerializeField] Transform leftFoot, rightFoot;
+    [SerializeField] int puffs = 4;
+
+    // called by animation events named "FootL" and "FootR"
+    public void FootL() => Puff(leftFoot.position);
+    public void FootR() => Puff(rightFoot.position);
+
+    void Puff(Vector3 at)
+    {
+        var p = new ParticleSystem.EmitParams { position = at, applyShapeToPosition = true };
+        dust.Emit(p, puffs);
+    }
+}
+```
+
+With the dust system's **Simulation Space** set to World, one system serves every step.
+</details>
+
+### 2. Fireworks with sub-emitters
+
+Build a firework: a rocket particle that rises, leaves a trail, and bursts into coloured sparks when it dies.
+
+<details>
+<summary>Show a solution</summary>
+
+The rocket system: one burst of 1 every 1.5 s, speed 15, lifetime 1.2, gravity 0.3, **Trails** on. Add a child system for the burst: emission one **Burst** of 120, Shape Sphere, speed 4–6, gravity 0.5, colour over lifetime fading out, and **Trails** on with a short lifetime. On the rocket's **Sub Emitters** module, add the burst system with trigger **Death** and tick **Inherit Color**. Give the rocket a **Random Color** start colour from a gradient, and each burst matches its rocket.
+</details>
+
+### 3. Effects that respect performance settings
+
+Halve particle counts when the graphics quality is set to Low (lesson 5-2).
+
+<details>
+<summary>Show a solution</summary>
+
+Scale every `EmissionByAmount` by a shared multiplier read from the quality level:
+
+```csharp
+public static class EffectQuality
+{
+    public static float Multiplier => QualitySettings.GetQualityLevel() == 0 ? 0.5f : 1f;
+}
+```
+
+In `EmissionByAmount.Apply`, set `emission.rateOverTime = maxRate * amount * EffectQuality.Multiplier;`. Lower **Max Particles** on big systems too. The look barely changes, but overdraw halves.
+</details>

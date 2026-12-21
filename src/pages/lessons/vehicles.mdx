@@ -1,0 +1,565 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Vehicles: wheel colliders and a drivable car"
+world: w
+module: w6
+meta: about 3 hours · after lessons 1-6 and 1-7 · 5 scripts · 5-question quiz · 3 exercises
+lede: "A car that feels good is mostly about grip, weight and the camera. You'll build a drivable car on Unity's WheelColliders: engine torque that fades with speed, brakes and reverse, steering that tightens up at speed, anti-roll bars so it doesn't tip over in corners, a handbrake for drifting, tyre smoke and skid marks driven by real wheel slip, a chase camera, and a lap timer with checkpoints so you can race yourself."
+video: tQmxW277dXk
+videoNote: "Builds a car on WheelColliders step by step: setting up the colliders, motor torque, steering and matching the wheel models."
+next:
+  href: lessons/2d-games/
+  label: "Next: 2D games"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Four contact patches and a body
+
+<Fig name="w6-car" wide caption="Left: the car body is one Rigidbody; each WheelCollider is a suspension spring with a tyre model. Front wheels steer, rear wheels drive, and a low centre of mass keeps it upright. Right: how much grip a tyre gives as it slips. Grip rises to a peak, then falls away as the tyre slides." />
+
+A **WheelCollider** isn't a round collider. It's a ray cast downward from its position with a spring and damper (the **suspension**) and a model of a tyre. Every physics step it works out how compressed the spring is, pushes the car up, and works out how hard the tyre grips the ground forwards and sideways. You give it three numbers each frame:
+
+- `motorTorque`: twisting force from the engine, which pushes the car along.
+- `brakeTorque`: force resisting the wheel's spin.
+- `steerAngle`: which way the wheel points, in degrees.
+
+The wheel models you see are just pictures: each frame you copy the collider's position and rotation onto them with `GetWorldPose`.
+
+<Callout type="core" title="Slip is everything">
+A tyre grips by slipping a little. **Forward slip** is the difference between how fast the wheel spins and how fast the ground passes under it (wheelspin when accelerating, locking when braking). **Sideways slip** is how much the tyre is being dragged sideways. Each friction curve says how much grip comes from how much slip. Past the **extremum** there's less grip, so the car slides. Drifting is driving on the far side of that peak on purpose.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Set up the car
+
+<Steps>
+1. Make an empty `Car`. Add a **Rigidbody**: Mass 1200, **Interpolate** on, **Collision Detection Continuous Dynamic** (cars move fast).
+2. Add a child `Body` with the car model (or a stretched cube, about 1.8 × 1 × 4 m) and a **Box Collider** that covers the body but stops above the wheels.
+3. Add four empty children named `WheelFL`, `WheelFR`, `WheelRL`, `WheelRR` at the wheel positions, each with a **WheelCollider**: Radius 0.35, Suspension Distance 0.2, Spring 35000, Damper 4500, Target Position 0.5. Keep them unrotated, because the collider points down along its own Y axis.
+4. Put each wheel's visual model as a sibling, not a child, of its collider: `WheelFL_Mesh` and so on. The script moves them.
+5. Add an empty `CentreOfMass` child, low and slightly forward of the middle (about 0.3 m above the ground).
+6. In the Input System actions asset, add a `Driving` map with `Throttle` (Value, Axis: W/S, right and left triggers), `Steer` (Axis: A/D, left stick X) and `Handbrake` (Button: Space, south button).
+7. Make a test track: a big flat plane plus ProBuilder ramps and curves (lesson 6-1). Set **Edit › Project Settings › Time › Fixed Timestep** to 0.01 for steadier car physics.
+</Steps>
+
+## <span class="sec-tag">Step 2</span>The car controller
+
+<Script file="CarController.cs" on="the Car">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+[RequireComponent(typeof(Rigidbody))]
+public class CarController : MonoBehaviour
+{
+    [System.Serializable]
+    public class Wheel
+    {
+        public WheelCollider collider;
+        public Transform mesh;
+        public bool steers;
+        public bool drives;
+        public bool handbrake;
+        [HideInInspector] public float baseSidewaysStiffness;
+    }
+
+    [Header("Wheels: front left, front right, rear left, rear right")]
+    [SerializeField] Wheel[] wheels = new Wheel[4];
+    [SerializeField] Transform centreOfMass;
+
+    [Header("Engine and brakes")]
+    [SerializeField] float maxMotorTorque = 1500f;
+    [SerializeField] AnimationCurve torqueBySpeed = AnimationCurve.EaseInOut(0f, 1f, 1f, 0.2f); // x = speed / topSpeed
+    [SerializeField] float topSpeedKmh = 180f;
+    [SerializeField] float reverseTopSpeedKmh = 40f;
+    [SerializeField] float maxBrakeTorque = 3000f;
+    [SerializeField] float handbrakeTorque = 5000f;
+    [SerializeField, Range(0f, 1f)] float handbrakeGrip = 0.45f;   // rear sideways grip while drifting
+
+    [Header("Steering")]
+    [SerializeField] float maxSteerAngle = 32f;
+    [SerializeField] float steerAngleAtTopSpeed = 8f;
+    [SerializeField] float steerSpeed = 120f;                       // degrees per second the wheels turn
+
+    [Header("Stability")]
+    [SerializeField] float antiRoll = 8000f;
+    [SerializeField] float downforce = 3f;                          // newtons per (m/s)²
+
+    [Header("Input")]
+    [SerializeField] InputActionReference throttleAction;
+    [SerializeField] InputActionReference steerAction;
+    [SerializeField] InputActionReference handbrakeAction;
+
+    Rigidbody body;
+    float steerAngle;
+    float throttleInput, steerInput;
+    bool handbrakeInput;
+
+    public float SpeedKmh => body.linearVelocity.magnitude * 3.6f;
+    public float ForwardSpeed => Vector3.Dot(body.linearVelocity, transform.forward); // m/s, negative going backwards
+    public Wheel[] Wheels => wheels;
+    public bool Handbrake => handbrakeInput;
+
+    void Awake()
+    {
+        body = GetComponent<Rigidbody>();
+        if (centreOfMass != null) body.centerOfMass = transform.InverseTransformPoint(centreOfMass.position);
+        foreach (Wheel w in wheels)
+        {
+            w.baseSidewaysStiffness = w.collider.sidewaysFriction.stiffness;
+            // more physics sub-steps for the wheels at high speed keeps them stable
+            w.collider.ConfigureVehicleSubsteps(5f, 12, 15);
+        }
+    }
+
+    void OnEnable()
+    {
+        throttleAction.action.Enable();
+        steerAction.action.Enable();
+        handbrakeAction.action.Enable();
+    }
+
+    void Update()
+    {
+        // read input every frame; physics uses it in FixedUpdate
+        throttleInput = throttleAction.action.ReadValue<float>();
+        steerInput = steerAction.action.ReadValue<float>();
+        handbrakeInput = handbrakeAction.action.IsPressed();
+
+        foreach (Wheel w in wheels) UpdateWheelMesh(w);
+    }
+
+    void FixedUpdate()
+    {
+        float forward = ForwardSpeed;
+        float speedFraction = Mathf.Clamp01(Mathf.Abs(forward) * 3.6f / topSpeedKmh);
+
+        // --- throttle, brake and reverse from one axis ---
+        float motor = 0f, brake = 0f;
+        if (throttleInput > 0.05f)
+        {
+            if (forward < -1f) brake = maxBrakeTorque * throttleInput;           // rolling backwards: brake first
+            else motor = maxMotorTorque * throttleInput * torqueBySpeed.Evaluate(speedFraction);
+        }
+        else if (throttleInput < -0.05f)
+        {
+            if (forward > 1f) brake = maxBrakeTorque * -throttleInput;           // moving forwards: brake
+            else if (-forward * 3.6f < reverseTopSpeedKmh) motor = maxMotorTorque * 0.5f * throttleInput;
+        }
+        if (Mathf.Abs(forward) * 3.6f > topSpeedKmh && motor * forward > 0f) motor = 0f;
+
+        // --- steering that tightens at speed ---
+        float maxAngle = Mathf.Lerp(maxSteerAngle, steerAngleAtTopSpeed, speedFraction);
+        steerAngle = Mathf.MoveTowards(steerAngle, steerInput * maxAngle, steerSpeed * Time.fixedDeltaTime);
+
+        int driven = 0;
+        foreach (Wheel w in wheels) if (w.drives) driven++;
+
+        foreach (Wheel w in wheels)
+        {
+            if (w.steers) w.collider.steerAngle = steerAngle;
+            w.collider.motorTorque = w.drives && driven > 0 ? motor / driven : 0f;
+            w.collider.brakeTorque = brake;
+
+            // the handbrake locks the rear wheels and lets them slide sideways
+            WheelFrictionCurve side = w.collider.sidewaysFriction;
+            if (w.handbrake && handbrakeInput)
+            {
+                w.collider.brakeTorque = Mathf.Max(brake, handbrakeTorque);
+                w.collider.motorTorque = 0f;
+                side.stiffness = w.baseSidewaysStiffness * handbrakeGrip;
+            }
+            else
+            {
+                // recover grip gradually so drifts end smoothly
+                side.stiffness = Mathf.MoveTowards(side.stiffness, w.baseSidewaysStiffness, Time.fixedDeltaTime * 1.5f);
+            }
+            w.collider.sidewaysFriction = side;
+        }
+
+        // --- stability ---
+        ApplyAntiRoll(wheels[0].collider, wheels[1].collider);
+        ApplyAntiRoll(wheels[2].collider, wheels[3].collider);
+        body.AddForce(-transform.up * downforce * body.linearVelocity.sqrMagnitude);
+    }
+
+    // an anti-roll bar resists one side's suspension compressing more than the other's
+    void ApplyAntiRoll(WheelCollider left, WheelCollider right)
+    {
+        float travelLeft = 1f, travelRight = 1f;
+        bool leftGrounded = left.GetGroundHit(out WheelHit hitLeft);
+        bool rightGrounded = right.GetGroundHit(out WheelHit hitRight);
+
+        if (leftGrounded)
+            travelLeft = (-left.transform.InverseTransformPoint(hitLeft.point).y - left.radius) / left.suspensionDistance;
+        if (rightGrounded)
+            travelRight = (-right.transform.InverseTransformPoint(hitRight.point).y - right.radius) / right.suspensionDistance;
+
+        float force = (travelLeft - travelRight) * antiRoll;
+        if (leftGrounded) body.AddForceAtPosition(left.transform.up * -force, left.transform.position, ForceMode.Force);
+        if (rightGrounded) body.AddForceAtPosition(right.transform.up * force, right.transform.position, ForceMode.Force);
+    }
+
+    static void UpdateWheelMesh(Wheel w)
+    {
+        if (w.mesh == null) return;
+        w.collider.GetWorldPose(out Vector3 position, out Quaternion rotation);
+        w.mesh.SetPositionAndRotation(position, rotation);
+    }
+}
+```
+</Script>
+
+<Callout type="tip" title="Tuning order">
+Tune in this order, one thing at a time: centre of mass (until it stops tipping), suspension (until it settles after a bump in one bounce), grip (forward and sideways **Stiffness**, starting around 1.5), then engine torque and steering. Changing everything at once makes it impossible to tell what helped.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Tyre smoke, skid marks and engine sound
+
+<Script file="TyreEffects.cs" on="the Car">
+```csharp
+using UnityEngine;
+
+public class TyreEffects : MonoBehaviour
+{
+    [SerializeField] CarController car;
+    [SerializeField] TrailRenderer[] skidTrails = new TrailRenderer[4];   // one per wheel, same order as the car's wheels
+    [SerializeField] ParticleSystem[] smoke = new ParticleSystem[4];
+    [SerializeField] float slipThreshold = 0.35f;                         // combined slip that counts as skidding
+
+    [Header("Audio")]
+    [SerializeField] AudioSource engine;                                   // looping engine sound
+    [SerializeField] AudioSource screech;                                  // looping tyre squeal
+    [SerializeField] float idlePitch = 0.8f, maxPitch = 2.2f;
+    [SerializeField] int gears = 5;
+
+    void Update()
+    {
+        float strongestSlip = 0f;
+        CarController.Wheel[] wheels = car.Wheels;
+
+        for (int i = 0; i < wheels.Length; i++)
+        {
+            bool skidding = false;
+            if (wheels[i].collider.GetGroundHit(out WheelHit hit))
+            {
+                float slip = Mathf.Abs(hit.sidewaysSlip) + Mathf.Abs(hit.forwardSlip) * 0.5f;
+                strongestSlip = Mathf.Max(strongestSlip, slip);
+                skidding = slip > slipThreshold;
+
+                // trails are placed at the contact point, just above the ground
+                if (skidTrails[i] != null) skidTrails[i].transform.position = hit.point + hit.normal * 0.02f;
+            }
+
+            if (skidTrails[i] != null) skidTrails[i].emitting = skidding;
+
+            if (smoke[i] != null)
+            {
+                ParticleSystem.EmissionModule emission = smoke[i].emission;
+                emission.rateOverTime = skidding ? 40f : 0f;
+            }
+        }
+
+        if (screech != null)
+            screech.volume = Mathf.Lerp(screech.volume, Mathf.InverseLerp(slipThreshold, 1f, strongestSlip), Time.deltaTime * 8f);
+
+        if (engine != null)
+        {
+            // fake gears: the pitch climbs within each gear band, then drops
+            float speed01 = Mathf.Clamp01(car.SpeedKmh / 180f);
+            float band = speed01 * gears;
+            float inGear = band - Mathf.Floor(band);
+            if (band >= gears) inGear = 1f;
+            float target = Mathf.Lerp(idlePitch, maxPitch, 0.3f * speed01 + 0.7f * inGear);
+            engine.pitch = Mathf.Lerp(engine.pitch, target, Time.deltaTime * 5f);
+        }
+    }
+}
+```
+</Script>
+
+For each skid trail, add an empty with a **Trail Renderer** (Time 20, Width 0.25, a dark semi-transparent material, **Emitting** off) as a child of the Car but not of a wheel, so the trail stays on the ground. The smoke systems are small grey puffs from lesson 6-3, Simulation Space World.
+
+## <span class="sec-tag">Step 4</span>A chase camera
+
+You could use a Cinemachine camera with a Follow target, and that works. Cars benefit from two extra touches this script adds: looking slightly ahead of where the car is going, and widening the view as speed rises.
+
+<Script file="CarCamera.cs" on="the Main Camera (not a child of the car)">
+```csharp
+using UnityEngine;
+
+public class CarCamera : MonoBehaviour
+{
+    [SerializeField] CarController car;
+    [SerializeField] Vector3 offset = new Vector3(0f, 2.2f, -6f);   // behind and above, in the car's space
+    [SerializeField] float positionSmoothTime = 0.12f;
+    [SerializeField] float turnSpeed = 4f;
+    [SerializeField] float lookAhead = 0.25f;                       // seconds of velocity to look ahead
+    [SerializeField] float baseFov = 60f, fastFov = 75f;
+
+    Camera cam;
+    Vector3 velocity;
+    Rigidbody carBody;
+
+    void Awake()
+    {
+        cam = GetComponent<Camera>();
+        carBody = car.GetComponent<Rigidbody>();
+    }
+
+    void LateUpdate()
+    {
+        Transform t = car.transform;
+
+        // follow the direction of travel, not just the car's nose, so drifts look sideways
+        Vector3 flatVelocity = Vector3.ProjectOnPlane(carBody.linearVelocity, Vector3.up);
+        Vector3 heading = flatVelocity.magnitude > 3f && car.ForwardSpeed > 0f ? flatVelocity.normalized : t.forward;
+        heading = Vector3.ProjectOnPlane(heading, Vector3.up).normalized;
+        Quaternion headingRotation = Quaternion.LookRotation(heading, Vector3.up);
+
+        Vector3 desired = t.position + headingRotation * offset;
+        transform.position = Vector3.SmoothDamp(transform.position, desired, ref velocity, positionSmoothTime);
+
+        Vector3 focus = t.position + Vector3.up * 1f + carBody.linearVelocity * lookAhead;
+        Quaternion look = Quaternion.LookRotation(focus - transform.position, Vector3.up);
+        transform.rotation = Quaternion.Slerp(transform.rotation, look, turnSpeed * Time.deltaTime);
+
+        float speed01 = Mathf.Clamp01(car.SpeedKmh / 160f);
+        cam.fieldOfView = Mathf.Lerp(cam.fieldOfView, Mathf.Lerp(baseFov, fastFov, speed01), Time.deltaTime * 3f);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 5</span>Checkpoints and a lap timer
+
+<Script file="Checkpoint.cs" on="each checkpoint gate (a wide trigger box across the track)">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(Collider))]
+public class Checkpoint : MonoBehaviour
+{
+    [SerializeField] LapTimer timer;
+    [SerializeField] int index;            // 0 is the start/finish line, then 1, 2, 3... around the track
+
+    public int Index => index;
+
+    void Reset() => GetComponent<Collider>().isTrigger = true;
+
+    void OnTriggerEnter(Collider other)
+    {
+        // the car has several colliders; only count the Rigidbody's object
+        if (other.attachedRigidbody != null && other.attachedRigidbody.TryGetComponent(out CarController car))
+            timer.Passed(this, car);
+    }
+}
+```
+</Script>
+
+<Script file="LapTimer.cs" on="a Race object with the HUD texts">
+```csharp
+using TMPro;
+using UnityEngine;
+
+public class LapTimer : MonoBehaviour
+{
+    [SerializeField] int checkpointCount = 4;          // including the start line
+    [SerializeField] int totalLaps = 3;
+    [SerializeField] TMP_Text lapText, timeText, bestText, messageText;
+
+    int nextCheckpoint = 1;                            // you start on the line, so 1 is next
+    int lap;                                           // 0 until the first crossing
+    float lapStart, raceStart;
+    float bestLap = float.PositiveInfinity;
+    bool finished;
+
+    public void Passed(Checkpoint checkpoint, CarController car)
+    {
+        if (finished) return;
+
+        if (lap == 0 && checkpoint.Index == 0)
+        {
+            // first time over the line: the race starts
+            lap = 1; lapStart = raceStart = Time.time; nextCheckpoint = 1;
+            Show("Go!");
+            return;
+        }
+
+        if (checkpoint.Index != nextCheckpoint)
+        {
+            // skipping a checkpoint, or going backwards, doesn't count
+            if (checkpoint.Index != (nextCheckpoint - 1 + checkpointCount) % checkpointCount) Show("Wrong way");
+            return;
+        }
+
+        if (checkpoint.Index == 0)
+        {
+            float lapTime = Time.time - lapStart;
+            if (lapTime < bestLap) { bestLap = lapTime; Show("Best lap!"); }
+            if (lap >= totalLaps)
+            {
+                finished = true;
+                Show($"Finished in {Format(Time.time - raceStart)}");
+                car.enabled = false;                    // stops input; the car rolls to a stop
+                UpdateTexts();
+                return;
+            }
+            lap++;
+            lapStart = Time.time;
+        }
+
+        nextCheckpoint = (checkpoint.Index + 1) % checkpointCount;
+    }
+
+    void Update()
+    {
+        if (!finished) UpdateTexts();
+        if (messageText != null && Time.time > messageUntil) messageText.text = "";
+    }
+
+    void UpdateTexts()
+    {
+        if (lapText != null) lapText.text = lap == 0 ? "Cross the line to start" : $"Lap {lap}/{totalLaps}";
+        if (timeText != null) timeText.text = lap == 0 ? "" : Format(Time.time - lapStart);
+        if (bestText != null) bestText.text = float.IsInfinity(bestLap) ? "" : $"Best {Format(bestLap)}";
+    }
+
+    float messageUntil;
+    void Show(string message)
+    {
+        if (messageText == null) return;
+        messageText.text = message;
+        messageUntil = Time.time + 2f;
+    }
+
+    static string Format(float seconds)
+    {
+        int minutes = (int)(seconds / 60f);
+        return $"{minutes}:{seconds - minutes * 60f:00.00}";
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Input in `Update`, forces in `FixedUpdate`
+
+Input is read every rendered frame so no press is missed; forces go in `FixedUpdate` because physics runs on its own fixed clock (lesson 1-6). The wheel meshes are updated in `Update` so they match the interpolated body you actually see.
+
+### One axis for throttle, brake and reverse
+
+Pressing back while moving forward means "brake", and pressing it when stopped means "reverse". Checking the sign of `ForwardSpeed` (the velocity along the car's nose) gives arcade-style controls without a separate brake button. `torqueBySpeed` makes the engine strong at low speed and weak near the top speed, which is roughly how real cars feel.
+
+### Speed-sensitive steering
+
+At 20 km/h, 32° of steering is right for a tight turn. At 150 km/h the same angle flips the car. Blending the maximum angle down with speed, and turning the wheels at a limited rate (`MoveTowards`), make a keyboard feel smooth even though its key is either fully on or off.
+
+### Centre of mass
+
+Unity puts the centre of mass in the middle of the colliders, which for a tall car body is too high: the car tips in corners. Moving it lower makes the car far more stable. `centerOfMass` is in the Rigidbody's local space, hence `InverseTransformPoint`.
+
+### Anti-roll bars
+
+In a corner the outside suspension compresses and the inside extends, and the body leans. A real anti-roll bar links the two sides. The script measures how far each wheel's spring is extended (0 to 1) from the ground hit point, and pushes down on the more extended side and up on the other, in proportion to the difference.
+
+### Handbrake drifts
+
+Locking the rear wheels and cutting their sideways **stiffness** pushes them over the peak of the friction curve, so the back steps out. Restoring the stiffness gradually instead of at once lets the driver catch the slide.
+
+### Checkpoints in order
+
+Only the expected next checkpoint counts, so cutting across the infield or reversing over the line doesn't complete a lap. `%` wraps the index from the last checkpoint back to 0, the line. A crossing of the checkpoint before the expected one means the car has turned around.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| The car bounces or flies away at start | Wheel colliders touching the body collider, or spring far too stiff for the mass | Keep the body collider above the wheels; Spring ≈ mass × 30 |
+| Wheel models spin around the wrong axis | Model's axes don't match the collider's | Put the model under an empty that's rotated to fix it, and move that empty |
+| The car tips over in every corner | Centre of mass too high | Lower `CentreOfMass`; add anti-roll |
+| It slides like it's on ice | Sideways stiffness too low, or the physics material on the track is slippery | Stiffness 1.5–2.5; WheelColliders ignore physics materials, so tune the curves |
+| It jitters at high speed | Too few physics steps | `ConfigureVehicleSubsteps`; Fixed Timestep 0.01 |
+| Laps never count | Checkpoint indexes wrong or `checkpointCount` doesn't match | Number them 0, 1, 2... in driving order |
+| Skid marks float or are under the road | Trail placed at the wheel centre | Place it at `hit.point` plus a little along the normal |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What is a WheelCollider, physically?', o:['A sphere collider','A downward ray with a suspension spring and a tyre friction model','A mesh collider of the tyre','A hinge joint'], a:1, w:'It casts down, springs the car up, and models tyre grip.'},
+  {q:'What happens past the extremum of a friction curve?', o:['Grip keeps rising','More slip gives less grip, so the tyre slides','The wheel stops','Suspension locks'], a:1, w:'Beyond the peak, grip falls toward the asymptote.'},
+  {q:'Why lower the centre of mass?', o:['To go faster','To stop the car tipping over in corners','To reduce drag','So wheels steer'], a:1, w:'A low centre of mass resists rolling.'},
+  {q:'Why does the max steering angle shrink with speed?', o:['To save CPU','A large angle at high speed makes the car spin or flip','WheelColliders require it','To make drifting impossible'], a:1, w:'Speed-sensitive steering keeps high-speed turns controllable.'},
+  {q:'Why does LapTimer only accept the expected next checkpoint?', o:['Triggers fire twice','So cutting across the track or reversing cannot complete a lap','To show messages','It is faster'], a:1, w:'Order checking stops shortcuts and backwards laps counting.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A speedometer and a ghost of your best lap
+
+Show the speed on the HUD, and record your best lap as a transparent ghost car that drives it again.
+
+<details>
+<summary>Show a solution</summary>
+
+The speedometer is `speedText.text = $"{car.SpeedKmh:0} km/h";`. For the ghost, record a position and rotation every 0.05 s while a lap runs; when a lap beats the best, keep its list. On the next lap, play it back on a car-shaped mesh with a see-through material, no colliders, interpolating between samples:
+
+```csharp
+float t = (Time.time - lapStart) / 0.05f;
+int i = Mathf.Min((int)t, best.Count - 2);
+float f = t - i;
+ghost.SetPositionAndRotation(
+    Vector3.Lerp(best[i].position, best[i + 1].position, f),
+    Quaternion.Slerp(best[i].rotation, best[i + 1].rotation, f));
+```
+</details>
+
+### 2. Surfaces: tarmac, gravel and grass
+
+Make the car lose grip on gravel and grass compared with the road.
+
+<details>
+<summary>Show a solution</summary>
+
+`WheelHit.collider` tells you what each wheel is on. Reuse lesson 3-6's `Surface` component: add a `[Range(0, 1)] public float tyreGrip = 1f;` field to the `SurfaceType` asset, set gravel to 0.7 and grass to 0.6, and scale each wheel's stiffness by it:
+
+```csharp
+if (w.collider.GetGroundHit(out WheelHit hit))
+{
+    float grip = 1f;
+    if (hit.collider.TryGetComponent(out Surface s) && s.Type != null)
+        grip = s.Type.tyreGrip;
+    WheelFrictionCurve fwd = w.collider.forwardFriction;
+    fwd.stiffness = baseForward * grip;
+    w.collider.forwardFriction = fwd;
+}
+```
+
+Do the same for sideways friction (combining with the handbrake factor), and switch the smoke to a dust colour on dirt. For terrain, read the dominant texture under the wheel from the alphamap as in lesson 6-1.
+</details>
+
+### 3. A reset button
+
+When the car is stuck on its roof, let the player put it back on the track.
+
+<details>
+<summary>Show a solution</summary>
+
+Remember the last checkpoint passed. On a Reset action, or automatically when `Vector3.Dot(transform.up, Vector3.up) < 0.3f` for two seconds at low speed:
+
+```csharp
+void ResetCar(Transform checkpoint)
+{
+    body.linearVelocity = Vector3.zero;
+    body.angularVelocity = Vector3.zero;
+    transform.SetPositionAndRotation(checkpoint.position + Vector3.up, checkpoint.rotation);
+    foreach (var w in wheels) { w.collider.motorTorque = 0f; w.collider.brakeTorque = maxBrakeTorque; }
+}
+```
+
+Face each checkpoint's transform along the track so the car is put down facing the right way.
+</details>

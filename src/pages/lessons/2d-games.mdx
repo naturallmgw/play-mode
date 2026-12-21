@@ -1,0 +1,458 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "2D games: sprites, tilemaps and 2D physics"
+world: w
+module: w7
+meta: about 2½ hours · after lessons 1-6, 1-7 and 2-4 · 5 scripts · 5-question quiz · 3 exercises
+lede: "Unity makes 2D games with the same editor and the same C#, but with its own set of parts: sprites instead of meshes, Tilemaps for painting levels, and a separate 2D physics engine. You'll set up a 2D project, cut a sprite sheet, paint a level with Tilemaps and rule tiles, and write a platformer controller that feels good: coyote time, jump buffering, variable jump height and heavier falls. Then you'll add one-way platforms, spikes with checkpoints, and blocks you can break from below."
+video: S4-DtZRbgS0
+videoNote: "A clear walkthrough of Tilemaps: the Tile Palette, painting, rule tiles and adding colliders to a level."
+next:
+  href: lessons/mobile/
+  label: "Next: mobile touch controls"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Same engine, different parts
+
+<Fig name="w7-platformer" wide caption="Left: a level painted on a grid of tiles, with a player sprite standing on it. A small box under the feet checks for ground. Right: the timing aids almost every good platformer uses. None is realistic; all of them make the controls feel like they do what the player meant." />
+
+Unity's 2D tools sit on top of the same engine you've used all along. A few things are swapped:
+
+| 3D | 2D | Notes |
+|---|---|---|
+| Mesh Renderer | **Sprite Renderer** | Draws an image; sorted by **Sorting Layer** and **Order in Layer**, not by distance |
+| Rigidbody | **Rigidbody2D** | Moves in X and Y, rotates around Z only |
+| Box / Capsule Collider | **BoxCollider2D**, **CapsuleCollider2D**... | 2D and 3D colliders never touch each other |
+| `OnCollisionEnter` | `OnCollisionEnter2D(Collision2D)` | Same for triggers: `OnTriggerEnter2D(Collider2D)` |
+| `Physics.Raycast` | `Physics2D.Raycast` | Returns a `RaycastHit2D` that's `false` when nothing was hit |
+| Terrain, ProBuilder | **Tilemap** | Paint levels from a palette of tiles on a grid |
+| Perspective camera | **Orthographic** camera | **Size** is half the screen height in world units |
+
+<Callout type="core" title="Pixels per unit">
+A sprite's **Pixels Per Unit** decides how big it is in the world. With 16 × 16 pixel art and PPU 16, one tile is exactly 1 unit, so the grid, the physics and your code all count in tiles. Keep the same PPU for every sprite in a pixel-art game, or things will be different sizes.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Sprites and a tilemap
+
+<Steps>
+1. In Unity Hub, make a project from the **Universal 2D** template. It sets up an orthographic camera, 2D lights and the 2D packages.
+2. Import a sprite sheet (a single PNG with many frames or tiles). In its Import Settings: **Sprite Mode Multiple**, **Pixels Per Unit** 16 (or your tile size), **Filter Mode Point** and **Compression None** for crisp pixel art. Press **Open Sprite Editor › Slice › Grid By Cell Size** 16 × 16, **Apply**.
+3. **GameObject › 2D Object › Tilemap › Rectangular** creates a **Grid** with a **Tilemap** child. Rename it `Ground`, and add two more tilemaps under the same Grid: `Background` (Order in Layer −10, no collider) and `Hazards`.
+4. **Window › 2D › Tile Palette**, make a new palette, and drag your sliced tiles into it. Pick the `Ground` tilemap as the **Active Tilemap** and paint with the brush (B), box fill (U) and eraser (D).
+5. **Rule tiles**: **Create › 2D › Tiles › Rule Tile**. Add rules like "if there's a tile above, use the dirt sprite; if nothing above, use the grass top". Paint with the rule tile and edges and corners pick themselves.
+6. On `Ground`, add **Tilemap Collider 2D**, tick **Used By Composite**, then add **Composite Collider 2D** (which adds a Rigidbody2D: set it to **Static**). The composite merges hundreds of tile boxes into a few smooth outlines, so the player doesn't snag on the seams between tiles.
+7. On `Hazards`, paint spikes, add a Tilemap Collider 2D with **Is Trigger** ticked, and tag the object `Hazard`.
+8. The player: a sprite with **Rigidbody2D** (Gravity Scale 3, **Freeze Rotation Z**, **Interpolate**, Collision Detection **Continuous**) and a **CapsuleCollider2D**. Put it on a `Player` layer and the level on a `Ground` layer.
+9. Add a **Cinemachine Camera** following the player with **Position Composer**, and a **Cinemachine Confiner 2D** using a Polygon Collider 2D around the level so the camera never shows outside it.
+</Steps>
+
+## <span class="sec-tag">Step 2</span>A platformer controller
+
+<Script file="PlatformerController2D.cs" on="the player">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+[RequireComponent(typeof(Rigidbody2D))]
+public class PlatformerController2D : MonoBehaviour
+{
+    [Header("Running")]
+    [SerializeField] float runSpeed = 8f;
+    [SerializeField] float groundAcceleration = 70f;
+    [SerializeField] float airAcceleration = 35f;
+
+    [Header("Jumping")]
+    [SerializeField] float jumpHeight = 3.2f;                // in tiles, when the button is held
+    [SerializeField] float coyoteTime = 0.1f;
+    [SerializeField] float jumpBufferTime = 0.1f;
+    [SerializeField] float fallGravityMultiplier = 2f;
+    [SerializeField] float releaseGravityMultiplier = 2.5f;  // let go early: come down sooner
+    [SerializeField] float maxFallSpeed = 20f;
+
+    [Header("Ground check")]
+    [SerializeField] Vector2 groundCheckSize = new Vector2(0.7f, 0.1f);
+    [SerializeField] Vector2 groundCheckOffset = new Vector2(0f, -0.95f);
+    [SerializeField] LayerMask groundMask;
+
+    [Header("Input")]
+    [SerializeField] InputActionReference moveAction;
+    [SerializeField] InputActionReference jumpAction;
+
+    [Header("Visuals")]
+    [SerializeField] SpriteRenderer sprite;
+    [SerializeField] Animator animator;
+
+    Rigidbody2D body;
+    float baseGravity;
+    float lastGroundedTime = -10f;
+    float lastJumpPressedTime = -10f;
+    bool jumping;
+    float moveInput;
+
+    public bool Grounded { get; private set; }
+    public float MoveInput => moveInput;
+
+    void Awake()
+    {
+        body = GetComponent<Rigidbody2D>();
+        baseGravity = body.gravityScale;
+    }
+
+    void OnEnable()
+    {
+        moveAction.action.Enable();
+        jumpAction.action.Enable();
+    }
+
+    void Update()
+    {
+        moveInput = moveAction.action.ReadValue<Vector2>().x;
+        if (jumpAction.action.WasPressedThisFrame()) lastJumpPressedTime = Time.time;
+
+        if (sprite != null && Mathf.Abs(moveInput) > 0.01f) sprite.flipX = moveInput < 0f;
+
+        if (animator != null)
+        {
+            animator.SetFloat("Speed", Mathf.Abs(body.linearVelocity.x));
+            animator.SetFloat("VerticalSpeed", body.linearVelocity.y);
+            animator.SetBool("Grounded", Grounded);
+        }
+    }
+
+    void FixedUpdate()
+    {
+        // --- ground ---
+        Vector2 checkCentre = (Vector2)transform.position + groundCheckOffset;
+        Grounded = Physics2D.OverlapBox(checkCentre, groundCheckSize, 0f, groundMask) != null && body.linearVelocity.y <= 0.01f;
+        if (Grounded) { lastGroundedTime = Time.time; jumping = false; }
+
+        Vector2 velocity = body.linearVelocity;
+
+        // --- running: accelerate toward the target speed ---
+        float target = moveInput * runSpeed;
+        float accel = Grounded ? groundAcceleration : airAcceleration;
+        velocity.x = Mathf.MoveTowards(velocity.x, target, accel * Time.fixedDeltaTime);
+
+        // --- jumping with coyote time and a buffer ---
+        bool canJump = Time.time - lastGroundedTime <= coyoteTime && !jumping;
+        bool wantsJump = Time.time - lastJumpPressedTime <= jumpBufferTime;
+        if (canJump && wantsJump)
+        {
+            // v = √(2gh) reaches exactly jumpHeight
+            float gravity = Mathf.Abs(Physics2D.gravity.y) * baseGravity;
+            velocity.y = Mathf.Sqrt(2f * gravity * jumpHeight);
+            jumping = true;
+            lastJumpPressedTime = -10f;
+            lastGroundedTime = -10f;
+        }
+
+        // --- gravity that feels good ---
+        if (velocity.y < 0f) body.gravityScale = baseGravity * fallGravityMultiplier;
+        else if (velocity.y > 0f && !jumpAction.action.IsPressed()) body.gravityScale = baseGravity * releaseGravityMultiplier;
+        else body.gravityScale = baseGravity;
+
+        velocity.y = Mathf.Max(velocity.y, -maxFallSpeed);
+        body.linearVelocity = velocity;
+    }
+
+    void OnDrawGizmosSelected()
+    {
+        Gizmos.color = Grounded ? Color.green : Color.red;
+        Gizmos.DrawWireCube((Vector2)transform.position + groundCheckOffset, groundCheckSize);
+    }
+}
+```
+</Script>
+
+For the Animator, make states `Idle`, `Run`, `Jump` and `Fall` from sliced sprite frames (select frames in the Project window and drag them into the scene to make an animation clip). Transition Idle ↔ Run on `Speed`, any state → Jump when `Grounded` is false and `VerticalSpeed` > 0, → Fall when it's below 0, and back to Idle when `Grounded` is true. Untick **Has Exit Time** on all of them.
+
+## <span class="sec-tag">Step 3</span>One-way platforms
+
+Make a separate `Platforms` tilemap with a Tilemap Collider 2D, Composite (Used By Effector ticked) and a **Platform Effector 2D** with **Use One Way** on. The player jumps up through it and lands on top. To drop down through it:
+
+<Script file="OneWayDrop.cs" on="the player">
+```csharp
+using System.Collections;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class OneWayDrop : MonoBehaviour
+{
+    [SerializeField] Collider2D playerCollider;
+    [SerializeField] InputActionReference moveAction;
+    [SerializeField] InputActionReference jumpAction;
+    [SerializeField] LayerMask platformMask;
+    [SerializeField] float dropTime = 0.3f;
+
+    bool dropping;
+
+    void Update()
+    {
+        if (dropping) return;
+        bool down = moveAction.action.ReadValue<Vector2>().y < -0.5f;
+        if (!down || !jumpAction.action.WasPressedThisFrame()) return;
+
+        // what's directly under the feet?
+        Bounds b = playerCollider.bounds;
+        Vector2 feet = new Vector2(b.center.x, b.min.y);
+        Collider2D platform = Physics2D.OverlapBox(feet + Vector2.down * 0.05f, new Vector2(b.size.x * 0.9f, 0.1f), 0f, platformMask);
+        if (platform != null) StartCoroutine(DropThrough(platform));
+    }
+
+    IEnumerator DropThrough(Collider2D platform)
+    {
+        dropping = true;
+        Physics2D.IgnoreCollision(playerCollider, platform, true);
+        yield return new WaitForSeconds(dropTime);
+        Physics2D.IgnoreCollision(playerCollider, platform, false);
+        dropping = false;
+    }
+}
+```
+</Script>
+
+Because the drop uses the same jump button, also stop the controller jumping when Down is held: in `PlatformerController2D`, only record `lastJumpPressedTime` when `moveAction.action.ReadValue<Vector2>().y > -0.5f`.
+
+## <span class="sec-tag">Step 4</span>Spikes and checkpoints
+
+<Script file="Checkpoint2D.cs" on="checkpoint flags (a sprite with a trigger collider)">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(Collider2D))]
+public class Checkpoint2D : MonoBehaviour
+{
+    [SerializeField] SpriteRenderer flag;
+    [SerializeField] Sprite raisedSprite;
+
+    void OnTriggerEnter2D(Collider2D other)
+    {
+        if (!other.TryGetComponent(out PlayerRespawn2D player)) return;
+        player.SetCheckpoint(transform.position);
+        if (flag != null && raisedSprite != null) flag.sprite = raisedSprite;
+    }
+}
+```
+</Script>
+
+<Script file="PlayerRespawn2D.cs" on="the player">
+```csharp
+using System.Collections;
+using UnityEngine;
+
+public class PlayerRespawn2D : MonoBehaviour
+{
+    [SerializeField] PlatformerController2D controller;
+    [SerializeField] SpriteRenderer sprite;
+    [SerializeField] float respawnDelay = 0.6f;
+    [SerializeField] float fallLimitY = -20f;                // falling out of the level counts too
+
+    Rigidbody2D body;
+    Vector3 checkpoint;
+    bool dying;
+
+    public int Deaths { get; private set; }
+
+    void Awake()
+    {
+        body = GetComponent<Rigidbody2D>();
+        checkpoint = transform.position;
+    }
+
+    public void SetCheckpoint(Vector3 position) => checkpoint = position;
+
+    void Update()
+    {
+        if (!dying && transform.position.y < fallLimitY) StartCoroutine(Die());
+    }
+
+    void OnTriggerEnter2D(Collider2D other)
+    {
+        if (!dying && other.CompareTag("Hazard")) StartCoroutine(Die());
+    }
+
+    IEnumerator Die()
+    {
+        dying = true;
+        Deaths++;
+        controller.enabled = false;
+        body.linearVelocity = new Vector2(0f, 8f);            // a little hop, like classic platformers
+        sprite.color = new Color(1f, 0.4f, 0.4f);
+
+        yield return new WaitForSeconds(respawnDelay);
+
+        body.linearVelocity = Vector2.zero;
+        transform.position = checkpoint + Vector3.up * 0.5f;
+        sprite.color = Color.white;
+        controller.enabled = true;
+        dying = false;
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 5</span>Blocks you break from below
+
+Tilemaps can be changed while the game runs. This script listens for the player's head hitting a `Breakable` tilemap and removes the tile.
+
+<Script file="BreakableTiles.cs" on="the Breakable tilemap (with Tilemap Collider 2D, not merged)">
+```csharp
+using UnityEngine;
+using UnityEngine.Tilemaps;
+
+[RequireComponent(typeof(Tilemap))]
+public class BreakableTiles : MonoBehaviour
+{
+    [SerializeField] ParticleSystem debris;                  // a burst effect, played where a tile breaks
+    [SerializeField] TileBase coinBlock;                     // optional: this tile turns into usedBlock instead
+    [SerializeField] TileBase usedBlock;
+    [SerializeField] GameObject coinPrefab;
+
+    Tilemap tilemap;
+
+    void Awake() => tilemap = GetComponent<Tilemap>();
+
+    void OnCollisionEnter2D(Collision2D collision)
+    {
+        if (!collision.gameObject.CompareTag("Player")) return;
+
+        for (int i = 0; i < collision.contactCount; i++)
+        {
+            ContactPoint2D contact = collision.GetContact(i);
+            // normal points from the tilemap toward the player; downward means the player hit from below
+            if (contact.normal.y > -0.5f) continue;
+
+            // nudge into the tile so a contact on its edge finds the right cell
+            Vector3Int cell = tilemap.WorldToCell(contact.point + Vector2.up * 0.1f);
+            TileBase tile = tilemap.GetTile(cell);
+            if (tile == null) continue;
+
+            Vector3 centre = tilemap.GetCellCenterWorld(cell);
+            if (tile == coinBlock)
+            {
+                tilemap.SetTile(cell, usedBlock);
+                if (coinPrefab != null) Instantiate(coinPrefab, centre + Vector3.up, Quaternion.identity);
+            }
+            else if (tile != usedBlock)
+            {
+                tilemap.SetTile(cell, null);                 // the collider updates by itself
+                if (debris != null)
+                {
+                    debris.transform.position = centre;
+                    debris.Play();
+                }
+            }
+            break;                                           // one block per bump
+        }
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Accelerating instead of setting speed
+
+`MoveTowards(velocity.x, target, accel × dt)` reaches full speed in a fraction of a second rather than instantly. Lower acceleration in the air gives less control mid-jump, which feels more physical. Setting `linearVelocity` directly, rather than adding forces, keeps the controls exact and predictable, which is what platformers want.
+
+### The jump formula
+
+Physics says an object thrown upward at speed *v* under gravity *g* rises to height *v²/2g*. Turning that round, `v = √(2gh)` gives the launch speed for the exact height you asked for, so `jumpHeight` is in tiles instead of a mystery force number. Gravity here is the world's gravity times this body's Gravity Scale.
+
+### Coyote time and the jump buffer
+
+Both are about the gap between what the player meant and the exact frame they pressed. `lastGroundedTime` lets a jump work for a moment after running off a ledge (like a cartoon coyote who hasn't looked down yet). `lastJumpPressedTime` remembers a press made just before landing. Both reset after a jump so one press can't jump twice.
+
+### Three gravities
+
+Normal gravity going up with the button held, heavier gravity if the button is released (so a tap makes a short hop), and heavier still falling. Falling faster than rising makes jumps feel snappy instead of floaty. `maxFallSpeed` keeps long falls readable and stops the player tunnelling through thin platforms.
+
+### `IgnoreCollision` for one pair
+
+`Physics2D.IgnoreCollision(a, b)` turns off collisions between exactly those two colliders, not whole layers, so enemies still stand on the platform while the player drops through it. Switching it back after a short time stops the player falling through every platform below.
+
+### Contact normals
+
+In `OnCollisionEnter2D` on the tilemap, each contact's `normal` points away from the tilemap. A normal pointing down (y close to −1) means the thing touched the tilemap's underside: a head-bump. Standing on top gives a normal pointing up, which is ignored. `WorldToCell` turns the contact point into a tile coordinate; nudging the point slightly into the block avoids picking the empty cell next to it.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| The player snags on flat ground | Separate box per tile | Composite Collider 2D on the tilemap |
+| Pixel art is blurry | Bilinear filtering or compression | Filter **Point**, Compression **None** |
+| Thin lines appear between tiles | Texture bleeding at the edges of tiles | Add padding in the Sprite Editor, or use a **Sprite Atlas** |
+| The player falls over | Rotation not frozen | Rigidbody2D **Freeze Rotation Z** |
+| Can't jump at all | Ground check box not touching ground, or wrong layer mask | Select the player to see the gizmo; set `groundMask` to Ground |
+| Jumps sometimes do nothing | Reading presses in `FixedUpdate` | Record presses in `Update` (the buffer does this) |
+| `OnCollisionEnter` never runs | Using 3D callbacks on 2D colliders | Use `OnCollisionEnter2D(Collision2D)` |
+| Breaking tiles removes the wrong one | Contact point exactly on a cell edge | Nudge the point into the tile before `WorldToCell` |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why add a Composite Collider 2D to the ground tilemap?', o:['To make it render faster','To merge tile boxes into smooth outlines so the player does not snag on seams','To make tiles one-way','It is required for painting'], a:1, w:'Merged outlines remove the bumps between neighbouring tile colliders.'},
+  {q:'What does coyote time allow?', o:['Double jumps','A jump shortly after walking off a ledge','Faster falling','Jumping through platforms'], a:1, w:'It forgives a jump pressed a moment late.'},
+  {q:'How does the controller make a jump reach exactly jumpHeight?', o:['AddForce with a big number','Sets the launch speed to the square root of 2 × gravity × height','Moves the transform up','Turns gravity off'], a:1, w:'v = √(2gh) is the speed that rises exactly h.'},
+  {q:'Why use Physics2D.IgnoreCollision for dropping through a platform?', o:['It is the only option','It affects only the player and that platform, not whole layers','It is faster than layers','It also flips the sprite'], a:1, w:'Pair-wise ignoring leaves everyone else standing on the platform.'},
+  {q:'Can a 2D collider hit a 3D collider?', o:['Yes, always','No, 2D and 3D physics are separate worlds','Only triggers','Only with Rigidbody2D'], a:1, w:'Box2D-style 2D physics and 3D physics never interact.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Wall slide and wall jump
+
+Let the player slide slowly down walls and jump off them.
+
+<details>
+<summary>Show a solution</summary>
+
+Add a side check like the ground check, on the side the player faces. When touching a wall, in the air, falling and pushing toward it, cap the fall: `velocity.y = Mathf.Max(velocity.y, -wallSlideSpeed);`. A jump in that state pushes away and up: `velocity = new Vector2(-wallSide * runSpeed, jumpSpeed);`, then ignore horizontal input for 0.15 s so the player doesn't steer straight back into the wall.
+</details>
+
+### 2. A moving platform that carries the player
+
+A platform moves between two points and the player rides it.
+
+<details>
+<summary>Show a solution</summary>
+
+Make the platform a **Kinematic** Rigidbody2D moved with `MovePosition` in `FixedUpdate`, and track its velocity. In the controller, when the ground check hits a collider with a `MovingPlatform2D` component, add that platform's velocity to the player's:
+
+```csharp
+Collider2D ground = Physics2D.OverlapBox(checkCentre, groundCheckSize, 0f, groundMask);
+Vector2 carry = ground != null && ground.TryGetComponent(out MovingPlatform2D p) ? p.Velocity : Vector2.zero;
+velocity.x = Mathf.MoveTowards(velocity.x, target + carry.x, accel * Time.fixedDeltaTime);
+```
+
+Parenting the player to the platform also works, but fights the Rigidbody2D's own movement.
+</details>
+
+### 3. Paint a level from a picture
+
+Build a level from a small image where each pixel colour is a tile: black for ground, red for spikes, yellow for coins.
+
+<details>
+<summary>Show a solution</summary>
+
+Mark the image **Read/Write** in its import settings, then:
+
+```csharp
+for (int y = 0; y < map.height; y++)
+for (int x = 0; x < map.width; x++)
+{
+    Color c = map.GetPixel(x, y);
+    var cell = new Vector3Int(x, y, 0);
+    if (c == Color.black) ground.SetTile(cell, groundTile);
+    else if (c == Color.red) hazards.SetTile(cell, spikeTile);
+    else if (c == Color.yellow) Instantiate(coinPrefab, ground.GetCellCenterWorld(cell), Quaternion.identity);
+}
+```
+
+Run it from a `[ContextMenu]` method like lesson 6-1's tools so it builds the level in the editor, where you can then touch it up by hand.
+</details>

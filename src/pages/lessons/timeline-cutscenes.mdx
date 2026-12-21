@@ -1,0 +1,384 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Timeline and cutscenes"
+world: w
+module: w5
+meta: about 2 hours · after lessons 1-8 and 2-1 · 5 scripts · 5-question quiz · 3 exercises
+lede: "A cutscene is a short film made from your game's own objects: cameras cutting and blending, characters animating, doors opening, music and lines of dialogue, all lined up on a timeline. You'll build an intro cutscene with Unity's Timeline and Cinemachine, add subtitles from markers, let the player hold a button to skip it, and hand control back cleanly so the game carries on from the last frame."
+video: SjAcvB-_LI8
+videoNote: "A walkthrough of making a cutscene with Timeline and Cinemachine shots, from the first track to triggering it in the game."
+next:
+  href: lessons/vehicles/
+  label: "Next: vehicles and a drivable car"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Tracks, clips and a playhead
+
+<Fig name="w5-timeline" wide caption="A Timeline asset holds tracks, and each track holds clips laid out in time. A Playable Director component plays it: as the playhead moves, each track does its job (cuts or blends cameras, plays animations, switches objects on and off, plays sounds) and markers like the subtitle triangles fire as the playhead passes them." />
+
+Timeline is Unity's tool for anything that must happen at exact times: cutscenes, scripted moments in a level, intros, boss entrances. You arrange it like video editing instead of writing timers in code.
+
+Three pieces work together:
+
+- A **Timeline asset** (in your Project) holds the tracks and clips. It's data, like an animation clip.
+- A **Playable Director** component (in the scene) plays a Timeline asset and connects each track to a scene object. That connection is a **binding**: "this Animation track drives the Guard's Animator".
+- **Cinemachine** cameras (lesson 1-8) do the camera work. A **Cinemachine track** says which camera is live when; overlapping two clips makes a blend between them.
+
+| Track | What it does |
+|---|---|
+| Animation | Plays animation clips on a bound Animator, or records keyframes for any object |
+| Activation | Turns a bound GameObject on during its clip and off outside it |
+| Audio | Plays audio clips on a bound Audio Source |
+| Cinemachine | Chooses the live Cinemachine camera; overlapping clips blend |
+| Signal | Fires **signals** that call methods through a Signal Receiver |
+| Control | Plays particle systems, nested timelines or prefabs |
+
+## <span class="sec-tag">Step 1</span>Build the intro
+
+<Steps>
+1. Install **Timeline** and **Cinemachine** from the Package Manager if they aren't there.
+2. Make an empty `IntroCutscene` object. Open **Window › Sequencing › Timeline**, select the object and press **Create**: Unity saves a Timeline asset and adds a **Playable Director**. Untick **Play On Awake** and set **Wrap Mode** to **None**.
+3. Add three **Cinemachine Cameras**: a wide shot of the gate, a close-up on the guard's face, and a shot over the player's shoulder. Give each a lower **Priority** than the gameplay camera so they're never live outside the cutscene.
+4. In the Timeline, add a **Cinemachine Track** and bind it to the Main Camera's **Cinemachine Brain**. Right-click it to add a shot for each camera. Drag the second clip so it overlaps the first by about 0.7 s: the overlap becomes a blend. Leave no overlap where you want a hard cut.
+5. Add an **Animation Track** bound to the guard's Animator, and drop in a walk clip, then a wave. Animation clips overlap and blend the same way. Tick **Apply Root Motion** on the clip if your walk moves the character, or animate the guard's position with an **Override Track** or by **recording** (the red button) its Transform.
+6. Add an **Activation Track** bound to the open-gate object, with a clip from 5 s to the end.
+7. Add an **Audio Track** with the music clip. Audio clips can be faded at both ends by dragging the clip's corners.
+8. Scrub the playhead to check it frame by frame, then press Play in the Timeline window to preview it without entering Play Mode.
+</Steps>
+
+<Callout type="warn" title="Wrap Mode decides whether it ever ends">
+With **Hold**, the Director keeps holding the last frame forever and never fires `stopped`, so your code never learns the cutscene finished. With **Loop** it restarts. For a cutscene that hands back control, use **None**: the Director stops at the end and every track releases what it was driving.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Play it and give control back
+
+<Script file="Cutscene.cs" on="the IntroCutscene object, next to the Playable Director">
+```csharp
+using System;
+using UnityEngine;
+using UnityEngine.Playables;
+
+[RequireComponent(typeof(PlayableDirector))]
+public class Cutscene : MonoBehaviour
+{
+    [SerializeField] string seenKey = "cutscene.intro";     // remembered between sessions
+    [SerializeField] bool playOnlyOnce = true;
+    [SerializeField] MonoBehaviour[] disableWhilePlaying;    // player movement, look, shooting...
+    [SerializeField] GameObject[] hideWhilePlaying;          // HUD, crosshair
+    [SerializeField] CanvasGroup letterbox;                  // black bars at top and bottom
+
+    public event Action Finished;
+
+    PlayableDirector director;
+    public bool IsPlaying { get; private set; }
+
+    void Awake()
+    {
+        director = GetComponent<PlayableDirector>();
+        director.playOnAwake = false;
+        if (letterbox != null) letterbox.alpha = 0f;
+    }
+
+    void OnEnable() => director.stopped += OnStopped;
+    void OnDisable() => director.stopped -= OnStopped;
+
+    public bool HasBeenSeen => PlayerPrefs.GetInt(seenKey, 0) == 1;
+
+    public void Play()
+    {
+        if (IsPlaying) return;
+        if (playOnlyOnce && HasBeenSeen) { Finished?.Invoke(); return; }
+
+        IsPlaying = true;
+        SetGameplay(false);
+        director.time = 0;
+        director.Play();
+    }
+
+    // jump to the last frame so everything ends where the cutscene would have left it
+    public void Skip()
+    {
+        if (!IsPlaying) return;
+        director.time = director.duration;
+        director.Evaluate();
+        director.Stop();                                     // fires stopped → OnStopped
+    }
+
+    void OnStopped(PlayableDirector _)
+    {
+        if (!IsPlaying) return;
+        IsPlaying = false;
+        PlayerPrefs.SetInt(seenKey, 1);
+        PlayerPrefs.Save();
+        SetGameplay(true);
+        Finished?.Invoke();
+    }
+
+    void SetGameplay(bool on)
+    {
+        foreach (MonoBehaviour b in disableWhilePlaying) if (b != null) b.enabled = on;
+        foreach (GameObject g in hideWhilePlaying) if (g != null) g.SetActive(on);
+        if (letterbox != null) letterbox.alpha = on ? 0f : 1f;
+    }
+}
+```
+</Script>
+
+<Script file="CutsceneTrigger.cs" on="a trigger collider in front of the gate">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(Collider))]
+public class CutsceneTrigger : MonoBehaviour
+{
+    [SerializeField] Cutscene cutscene;
+    [SerializeField] string playerTag = "Player";
+    [SerializeField] bool playOnStart;                       // for an intro at the very beginning
+
+    bool used;
+
+    void Reset() => GetComponent<Collider>().isTrigger = true;
+
+    void Start()
+    {
+        if (playOnStart) Fire();
+    }
+
+    void OnTriggerEnter(Collider other)
+    {
+        if (other.CompareTag(playerTag)) Fire();
+    }
+
+    void Fire()
+    {
+        if (used) return;
+        used = true;
+        cutscene.Play();
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 3</span>Hold to skip
+
+A single press is too easy to hit by accident, especially for a player who's still holding a button from gameplay. Holding for a second is the usual answer.
+
+<Script file="CutsceneSkip.cs" on="the IntroCutscene object; the fill image is a small ring in a corner">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.UI;
+
+public class CutsceneSkip : MonoBehaviour
+{
+    [SerializeField] Cutscene cutscene;
+    [SerializeField] InputActionReference skipAction;        // e.g. UI/Cancel, or a new "Skip" action
+    [SerializeField] float holdTime = 1f;
+    [SerializeField] Image fill;                             // Image Type: Filled, Radial 360
+    [SerializeField] GameObject prompt;                      // "Hold to skip"
+
+    float held;
+    bool armed;                                              // must be released once after the cutscene starts
+
+    void OnEnable() => skipAction.action.Enable();
+
+    void Update()
+    {
+        bool playing = cutscene.IsPlaying;
+        if (prompt != null) prompt.SetActive(playing && held > 0f);
+
+        if (!playing) { held = 0f; armed = false; UpdateFill(); return; }
+
+        bool pressed = skipAction.action.IsPressed();
+        if (!armed)
+        {
+            // a button held down from gameplay shouldn't count
+            if (!pressed) armed = true;
+            return;
+        }
+
+        held = pressed ? held + Time.unscaledDeltaTime : Mathf.Max(0f, held - Time.unscaledDeltaTime * 2f);
+        UpdateFill();
+
+        if (held >= holdTime)
+        {
+            held = 0f;
+            cutscene.Skip();
+        }
+    }
+
+    void UpdateFill()
+    {
+        if (fill != null) fill.fillAmount = Mathf.Clamp01(held / holdTime);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 4</span>Subtitles from markers
+
+Signals call methods with no data. Subtitles need a line of text and how long to show it, so you'll make your own **marker** type that carries both.
+
+<Script file="SubtitleMarker.cs" on="nothing: it's a marker type you add in the Timeline">
+```csharp
+using UnityEngine;
+using UnityEngine.Playables;
+using UnityEngine.Timeline;
+
+[System.Serializable]
+public class SubtitleMarker : Marker, INotification
+{
+    public string speaker = "Guard";
+    [TextArea(2, 4)] public string line;
+    [Min(0.5f)] public float duration = 2.5f;
+
+    public PropertyName id => new PropertyName("Subtitle");
+}
+```
+</Script>
+
+<Script file="SubtitleDisplay.cs" on="the IntroCutscene object (the Director's own object)">
+```csharp
+using TMPro;
+using UnityEngine;
+using UnityEngine.Playables;
+
+public class SubtitleDisplay : MonoBehaviour, INotificationReceiver
+{
+    [SerializeField] TMP_Text text;
+    [SerializeField] CanvasGroup group;
+    [SerializeField] float fadeTime = 0.2f;
+    [SerializeField] Cutscene cutscene;
+
+    float hideAt;
+
+    void Awake() => group.alpha = 0f;
+
+    void OnEnable() => cutscene.Finished += Hide;
+    void OnDisable() => cutscene.Finished -= Hide;
+
+    // Timeline calls this when the playhead passes a marker on this Director's timeline
+    public void OnNotify(Playable origin, INotification notification, object context)
+    {
+        if (notification is SubtitleMarker sub)
+        {
+            text.text = string.IsNullOrEmpty(sub.speaker) ? sub.line : $"<b>{sub.speaker}:</b> {sub.line}";
+            hideAt = Time.time + sub.duration;
+        }
+    }
+
+    void Update()
+    {
+        float target = Time.time < hideAt ? 1f : 0f;
+        group.alpha = Mathf.MoveTowards(group.alpha, target, Time.deltaTime / fadeTime);
+    }
+
+    void Hide() => hideAt = 0f;
+}
+```
+</Script>
+
+To place them, click the **Markers** toggle (the pin icon) at the top of the Timeline window so the marker row shows, right-click in it and choose **Add Subtitle Marker**. Select a marker to type its line in the Inspector.
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Bindings
+
+The Timeline asset doesn't know about your scene: it only knows "an Animator goes here". The Director stores which scene object fills each slot. That's why one Timeline asset can be reused with different characters: bind different ones in another Director, or in code with `SetGenericBinding`.
+
+### Why disable components instead of input maps
+
+`disableWhilePlaying` switches off the player's movement and shooting scripts. While they're off their `Update` doesn't run, so the player can't wander off mid-cutscene, and because each script's `OnDisable` runs, anything they were doing (a held fire button, sprinting) stops cleanly. Switching the Input System's action map is the other common way; this one also works for scripts that don't use input at all, such as enemy AI you want frozen.
+
+### Skipping to the end
+
+Setting `director.time` moves the playhead. `Evaluate()` applies that frame immediately: the gate is open, the guard is in its final pose, the last camera is set. Then `Stop()` releases everything and fires `stopped`, the same path as watching to the end, so there's only one place that gives control back. Markers between the old time and the end don't fire on a skip, which is what you want for subtitles.
+
+### `armed`
+
+If the player is holding the skip button when the cutscene starts (because the same button jumps or fires), counting that hold would skip at once. Requiring one release first means only a deliberate hold counts. `unscaledDeltaTime` keeps the skip working even if the cutscene slows time.
+
+### Custom markers and `INotificationReceiver`
+
+A marker that implements `INotification` is delivered by Timeline to every component on the receiving object that implements `INotificationReceiver`. For markers in the timeline's own marker row, that's the Director's GameObject; for markers on a Signal track, it's the object that track is bound to. `id` is a name for the kind of notification, useful when one receiver handles several kinds.
+
+### Remembering "seen"
+
+`PlayerPrefs` stores small values on the player's machine between sessions. A once-only intro checks it so returning players go straight to the game. For a full game, keep it in your save file from lesson 5-6 instead, so a new save shows the intro again.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| `Finished` never fires | Wrap Mode is **Hold** | Set it to **None** |
+| The cutscene camera never shows | Cinemachine track not bound to the Brain, or gameplay camera has higher priority and no clip overrides it | Bind the Brain; Cinemachine track clips override priority while they play |
+| The character snaps back to where it started after the cutscene | Animation track restores the original pose when the Director stops | Set the track's **Post-Extrapolation** to Hold, or move the character to the end position in `Finished` |
+| The player walked off during the cutscene | Movement script not in `disableWhilePlaying` | Add every gameplay script that reads input |
+| Skip happens instantly | The skip button was already held from gameplay | Keep the `armed` check |
+| Subtitles never appear | `SubtitleDisplay` isn't on the object that receives the markers | Put it on the Director's object for marker-row markers |
+| Audio clips cut off sharply on skip | Stop releases audio at once | Add a quick fade-out of the music in `Finished` |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does a Playable Director do?', o:['Stores the tracks','Plays a Timeline asset and binds its tracks to scene objects','Records animation','Replaces the camera'], a:1, w:'The Director plays the asset and holds the bindings.'},
+  {q:'How do you make two Cinemachine shots blend instead of cut?', o:['Change camera priority','Overlap their clips on the Cinemachine track','Add an Activation track','Use a Signal'], a:1, w:'Overlapping clips blend; touching clips cut.'},
+  {q:'Why set the Director\'s Wrap Mode to None for a cutscene?', o:['To loop it','So it stops at the end and fires stopped','To make it faster','To hold the last frame'], a:1, w:'Hold never stops, so code waiting for stopped never hears it.'},
+  {q:'What does Skip do before calling Stop?', o:['Destroys the cameras','Moves the playhead to the end and Evaluates so everything is in its final state','Plays every marker','Reloads the scene'], a:1, w:'Evaluate applies the last frame so the world matches a completed cutscene.'},
+  {q:'Why use a custom marker for subtitles instead of a signal?', o:['Signals do not work in builds','A marker can carry data like the line and its duration','Markers are faster','Signals cannot be placed on the timeline'], a:1, w:'Signals call methods with no data; a custom marker carries fields.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Fade from black
+
+Start the intro from a black screen that fades in, and fade out to black at the end before control returns.
+
+<details>
+<summary>Show a solution</summary>
+
+Put a full-screen black **Image** in a Canvas with a **CanvasGroup**. Add an **Animation Track** bound to that Canvas Group's object and **record** its Alpha: 1 at 0 s, 0 at 1 s, 0 at 11 s, 1 at 12 s. In `Cutscene.OnStopped`, start a short coroutine that fades the alpha back to 0 over half a second before enabling gameplay, since the Director has already let go of it.
+</details>
+
+### 2. A boss entrance
+
+Play a short Timeline when the player enters the boss arena from lesson 4-6, and start the fight only when it ends.
+
+<details>
+<summary>Show a solution</summary>
+
+Disable the `Boss` component in the scene. Add a `Cutscene` and `CutsceneTrigger` to the arena entrance with `playOnlyOnce` off (so it plays again after a retry, or keep it on to skip it after the first time). Subscribe to `Finished`:
+
+```csharp
+public class BossIntro : MonoBehaviour
+{
+    [SerializeField] Cutscene cutscene;
+    [SerializeField] Boss boss;
+    [SerializeField] BossArena arena;
+
+    void OnEnable() => cutscene.Finished += StartFight;
+    void OnDisable() => cutscene.Finished -= StartFight;
+
+    void StartFight()
+    {
+        boss.enabled = true;
+        arena.gameObject.SetActive(true);   // closes the doors and shows the health bar
+    }
+}
+```
+</details>
+
+### 3. Choices inside a cutscene
+
+Pause the cutscene halfway to let the player pick one of two answers, then continue.
+
+<details>
+<summary>Show a solution</summary>
+
+Add a `ChoiceMarker : Marker, INotification` with two strings. In its receiver, call `director.Pause()`, show two buttons, and on a click call `director.Resume()`. For different outcomes, end the first Timeline at the choice and play one of two follow-up Timelines (or jump `director.time` to one of two sections of the same Timeline). Disable the skip script while the choice is on screen.
+</details>

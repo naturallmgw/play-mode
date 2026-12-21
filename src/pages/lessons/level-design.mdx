@@ -1,0 +1,342 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Terrain and level design with ProBuilder"
+world: w
+module: w1
+meta: about 2 hours · after lesson 2-4 · 3 scripts · 5-question quiz · 3 exercises
+lede: "Good levels are built twice: first out of plain grey boxes at exactly the right sizes, played until they work, and only then dressed with art. You'll grey-box a small level with ProBuilder using your player's real measurements, build the outdoor area around it with Unity's Terrain (sculpting, painting, trees and grass), and write two small tools that save hours: one paints the terrain by height and slope automatically, the other scatters rocks and trees only where they make sense."
+video: YsBniZ5ya7k
+videoNote: "Unity's own walkthrough of grey-boxing with ProBuilder: shapes, extruding faces and quick iteration."
+next:
+  href: lessons/lighting-post/
+  label: "Next: lighting, post-processing and atmosphere"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Measure first, build second
+
+<Fig name="w1-greybox" wide caption="Every space in a level is sized against the player: how tall they are, the biggest step they climb without jumping, the highest ledge they can jump onto, how wide a door must be. A sight line from where the player enters to a landmark tells them where to go without a single arrow." />
+
+The most expensive mistake in level design is building beautiful art for a space that doesn't play well. So levels start as a **grey-box** (also called a *block-out*): plain shapes at real sizes, quick to change. You play it, move walls, widen corridors, raise cover, and only once it's fun does anyone make art for it.
+
+Your movement code sets the rules. With lesson 2-4's controller:
+
+| Measure | Value | What it means for the level |
+|---|---|---|
+| Player height | 1.8 m (capsule) | Ceilings at least 2.4 m; crouch spaces between 1.1 and 1.6 m |
+| Step offset | 0.3 m | Stairs up to 0.3 m per step need no jump |
+| Jump height | about 1.2 m | Ledges under 1.2 m can be climbed; walls over that block |
+| Cover | 1.0–1.2 m | Hides a crouching player, not a standing one |
+| Doors | 1.2 × 2.2 m and up | Wide enough for the camera to follow through comfortably |
+| Corridors | 3 m and up | Third-person cameras need room behind the player |
+
+## <span class="sec-tag">Step 1</span>A ruler in the scene
+
+<Script file="PlayerMetrics.cs" on="empty objects dropped around the block-out">
+```csharp
+using UnityEngine;
+
+// Draws the player's measurements in the Scene view, so every wall and gap
+// can be checked against them while building. It does nothing in the game.
+public class PlayerMetrics : MonoBehaviour
+{
+    [SerializeField] float height = 1.8f;
+    [SerializeField] float radius = 0.3f;
+    [SerializeField] float stepHeight = 0.3f;
+    [SerializeField] float jumpHeight = 1.2f;
+    [SerializeField] float jumpDistance = 3.5f;
+    [SerializeField] float coverHeight = 1.1f;
+
+    void OnDrawGizmos()
+    {
+        Vector3 p = transform.position;
+        Vector3 f = transform.forward;
+
+        // The player: a box the size of the capsule.
+        Gizmos.color = new Color(0.3f, 0.5f, 1f);
+        Gizmos.DrawWireCube(p + Vector3.up * height * 0.5f, new Vector3(radius * 2f, height, radius * 2f));
+
+        // Step, cover and jump heights as short horizontal lines in front.
+        DrawLevel(p, f, stepHeight, new Color(0.6f, 0.6f, 0.6f));
+        DrawLevel(p, f, coverHeight, new Color(1f, 0.6f, 0.2f));
+        DrawLevel(p, f, jumpHeight, new Color(0.2f, 0.8f, 0.4f));
+
+        // How far a running jump reaches.
+        Gizmos.color = new Color(0.2f, 0.8f, 0.4f);
+        Vector3 start = p + Vector3.up * 0.05f;
+        Gizmos.DrawLine(start, start + f * jumpDistance);
+        Gizmos.DrawWireSphere(start + f * jumpDistance, 0.15f);
+    }
+
+    static void DrawLevel(Vector3 p, Vector3 f, float h, Color colour)
+    {
+        Gizmos.color = colour;
+        Vector3 a = p + Vector3.up * h + f * 0.5f;
+        Gizmos.DrawLine(a, a + f * 1.5f);
+    }
+}
+```
+</Script>
+
+<Steps title="Grey-box a level with ProBuilder">
+
+1. **Window → Package Manager → Unity Registry → ProBuilder → Install.** Then **Tools → ProBuilder → ProBuilder Window**.
+2. Turn on grid snapping (the magnet icon in the Scene view toolbar), 0.25 m steps. Snapped geometry lines up, which makes it far faster to change later.
+3. **New Shape → Cube**: drag out a floor 30 × 30 m. Make walls 3 m tall and 0.25 m thick. Use **Face** mode, select a wall face and **Extrude** (Shift-drag) to grow it into the next room.
+4. Cut a doorway: **Face** mode, select the wall's face, **Subdivide** then delete the middle face, or use **New Shape → Door**.
+5. Make one room with a raised platform 1.0 m high reached by stairs (**New Shape → Stairs**, step height 0.25 m), and a balcony 3 m up you can see from the entrance.
+6. Drop `PlayerMetrics` objects at key spots: by each ledge, each gap, each piece of cover. Adjust until every gap you mean to be jumpable falls inside the green line, and every wall you mean to block sits above it.
+7. Give everything one grey material, but use a second colour (say orange) for things the player can interact with or climb. Players learn this language in seconds.
+8. Bake the NavMesh (lesson 4-1) and drop in the player and a few guards. **Play it** before anything else.
+
+</Steps>
+
+<Callout kind="core" title="Leading the player">
+Players go toward light, open space, movement and landmarks. Put the exit somewhere lit and visible from the entrance (a sight line), frame it with the architecture, and keep side areas a little darker. If testers get lost, fix the sight lines before adding signs.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Terrain outside
+
+<Steps title="Sculpt and paint">
+
+1. **GameObject → 3D Object → Terrain**. In its settings (the gear tab), set **Terrain Width** and **Length** to 200 and **Height** to 60.
+2. **Paint Terrain → Raise or Lower Terrain**: hills around the edges (they also hide the end of the world). **Smooth Height** to soften them. **Set Height** to flatten an area where the grey-box building stands, then move the building into it.
+3. **Paint Texture → Edit Terrain Layers → Create Layer**, three times: grass, rock, dirt. Any tileable textures work; Unity's free Terrain Sample Asset Pack has good ones. Paint a dirt path to the door.
+4. **Paint Trees → Edit Trees → Add Tree** with a tree prefab, and paint a few clusters. **Paint Details → Edit Details → Add Grass Texture**, and brush grass in the open.
+
+</Steps>
+
+Painting large terrains by hand is slow, so most projects use a rule: grass on gentle low ground, rock on steep slopes, snow up high. That's a few lines of code.
+
+<Script file="TerrainAutoPaint.cs" on="the Terrain">
+```csharp
+using System;
+using UnityEngine;
+
+[RequireComponent(typeof(Terrain))]
+public class TerrainAutoPaint : MonoBehaviour
+{
+    [Serializable]
+    public struct Rule
+    {
+        [Tooltip("Index in the terrain's layer list.")]
+        public int layer;
+        public float minHeight, maxHeight;      // metres above the terrain's base
+        public float minSlope, maxSlope;        // degrees
+        [Tooltip("Strength of this rule where it applies.")]
+        public float weight;
+    }
+
+    [SerializeField] Rule[] rules =
+    {
+        new Rule { layer = 0, minHeight = 0f,  maxHeight = 40f, minSlope = 0f,  maxSlope = 25f, weight = 1f },   // grass
+        new Rule { layer = 1, minHeight = 0f,  maxHeight = 60f, minSlope = 25f, maxSlope = 90f, weight = 1f },   // rock
+        new Rule { layer = 2, minHeight = 40f, maxHeight = 60f, minSlope = 0f,  maxSlope = 35f, weight = 1f },   // snow
+    };
+    [Tooltip("Degrees and metres over which rules fade in and out, so edges blend.")]
+    [SerializeField] float softness = 4f;
+
+    // Right-click the component's header in the Inspector and choose this.
+    [ContextMenu("Paint By Rules")]
+    void Paint()
+    {
+        TerrainData data = GetComponent<Terrain>().terrainData;
+        int width = data.alphamapWidth, height = data.alphamapHeight, layers = data.alphamapLayers;
+        float[,,] map = new float[height, width, layers];          // note: [y, x, layer]
+
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                // 0..1 across the terrain, for the height and steepness lookups.
+                float u = x / (float)(width - 1);
+                float v = y / (float)(height - 1);
+                float h = data.GetInterpolatedHeight(u, v);
+                float slope = data.GetSteepness(u, v);
+
+                float total = 0f;
+                foreach (Rule r in rules)
+                {
+                    if (r.layer < 0 || r.layer >= layers) continue;
+                    float w = r.weight * Fade(h, r.minHeight, r.maxHeight) * Fade(slope, r.minSlope, r.maxSlope);
+                    map[y, x, r.layer] += w;
+                    total += w;
+                }
+
+                // Weights at one spot must add up to 1. Nothing matched: use layer 0.
+                if (total <= 0f) { map[y, x, 0] = 1f; continue; }
+                for (int l = 0; l < layers; l++) map[y, x, l] /= total;
+            }
+        }
+        data.SetAlphamaps(0, 0, map);
+    }
+
+    // 1 inside [min, max], fading to 0 over `softness` outside it.
+    float Fade(float value, float min, float max)
+    {
+        if (value < min) return Mathf.Clamp01(1f - (min - value) / softness);
+        if (value > max) return Mathf.Clamp01(1f - (value - max) / softness);
+        return 1f;
+    }
+}
+```
+</Script>
+
+<Script file="TerrainScatter.cs" on="an empty Scatter object">
+```csharp
+using UnityEngine;
+
+public class TerrainScatter : MonoBehaviour
+{
+    [SerializeField] Terrain terrain;
+    [SerializeField] GameObject[] prefabs;
+    [SerializeField] int count = 150;
+    [SerializeField] float maxSlope = 20f;
+    [SerializeField] Vector2 heightRange = new Vector2(2f, 35f);
+    [SerializeField] Vector2 scaleRange = new Vector2(0.8f, 1.4f);
+    [Tooltip("Keep clear of these (the building, the path).")]
+    [SerializeField] LayerMask avoid;
+    [SerializeField] float clearance = 3f;
+    [SerializeField] int seed = 1;
+
+    [ContextMenu("Scatter")]
+    void Scatter()
+    {
+        Clear();
+        TerrainData data = terrain.terrainData;
+        Vector3 origin = terrain.GetPosition();
+        var random = new System.Random(seed);        // same seed, same layout every time
+
+        int placed = 0;
+        for (int tries = 0; tries < count * 20 && placed < count; tries++)
+        {
+            float u = (float)random.NextDouble();
+            float v = (float)random.NextDouble();
+            float h = data.GetInterpolatedHeight(u, v);
+            if (h < heightRange.x || h > heightRange.y) continue;
+            if (data.GetSteepness(u, v) > maxSlope) continue;
+
+            Vector3 position = origin + new Vector3(u * data.size.x, h, v * data.size.z);
+            if (Physics.CheckSphere(position, clearance, avoid, QueryTriggerInteraction.Ignore)) continue;
+
+            GameObject prefab = prefabs[random.Next(prefabs.Length)];
+            Quaternion rotation = Quaternion.Euler(0f, (float)random.NextDouble() * 360f, 0f);
+            GameObject thing = Instantiate(prefab, position, rotation, transform);
+            float scale = Mathf.Lerp(scaleRange.x, scaleRange.y, (float)random.NextDouble());
+            thing.transform.localScale = Vector3.one * scale;
+            placed++;
+        }
+        Debug.Log($"Scattered {placed} objects.", this);
+    }
+
+    [ContextMenu("Clear")]
+    void Clear()
+    {
+        for (int i = transform.childCount - 1; i >= 0; i--) DestroyImmediate(transform.GetChild(i).gameObject);
+    }
+}
+```
+</Script>
+
+Add three terrain layers (grass, rock, snow) and `TerrainAutoPaint` to the terrain, then right-click the component's title → **Paint By Rules**. The whole terrain is painted in a second. Add a `Scatter` object with `TerrainScatter`, a few rock prefabs and the building's layer in **Avoid**, then **Scatter**. Change the **Seed** for a different arrangement.
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Gizmos as a ruler
+
+`OnDrawGizmos` runs in the editor to draw lines, boxes and spheres in the Scene view. They're never in a build. Drawing the player's measurements right where you're building is faster and more accurate than remembering numbers.
+
+### The alphamap
+
+A terrain's painted textures are stored as an **alphamap**: a grid where each cell has a weight per layer, and the weights in each cell add up to 1. `float[height, width, layers]` is that grid; note the order: y first, then x. `GetInterpolatedHeight` and `GetSteepness` take positions from 0 to 1 across the terrain, so the loop converts each cell to those.
+
+### Soft rules
+
+A rule that switches hard at 25° makes a visible line where grass meets rock. `Fade` makes each rule's weight fall off over `softness` degrees or metres outside its range, so near the border both rules contribute and the layers blend. Dividing by the total keeps each cell's weights summing to 1.
+
+### ContextMenu tools
+
+`[ContextMenu("Paint By Rules")]` adds an item to the component's menu in the Inspector, and it runs in Edit Mode. That makes small level tools possible without writing a custom editor. `DestroyImmediate` is the edit-mode way to delete objects (plain `Destroy` only works in Play Mode).
+
+### A seeded random
+
+`System.Random(seed)` produces the same sequence of numbers for the same seed. Scatter with seed 1, clear, scatter again: identical layout. That lets you tweak the other settings and see only their effect, and it means a designer can say "seed 7 looked best" and get it back.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| The player can't climb stairs | Steps taller than the controller's **Step Offset** | Keep steps at 0.25–0.3 m |
+| The camera clips through walls in corridors | Corridor too narrow for a third-person camera | 3 m or wider, or add camera collision (lesson 1-8) |
+| Auto-paint makes everything one texture | Rule ranges don't match this terrain's height | Check **Height** in terrain settings; heights are metres above the base |
+| Hard lines between textures | `softness` 0 | Raise it to a few degrees |
+| Painting texture does nothing | No terrain layers added | Add layers in **Paint Texture** first |
+| Scattered rocks float on steep ground | The prefab's pivot isn't at its base | Fix the pivot, or lower each object a little |
+| Undo doesn't undo a scatter | Context menu tools don't record undo by themselves | Use **Clear**, or save the scene before running tools |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why grey-box a level before making art?', o:['Grey looks better','Plain shapes are quick to change while finding out what plays well','ProBuilder requires it','Art cannot be moved'], a:1, w:'Gameplay problems are cheap to fix in grey boxes and expensive in finished art.'},
+  {q:'Which measurement decides whether a ledge can be climbed by jumping?', o:['Player width','The jump height from the movement code','The camera\'s field of view','The NavMesh radius'], a:1, w:'Ledges below the jump height are reachable; walls above it block.'},
+  {q:'What must be true of the weights in one alphamap cell?', o:['Each is 1','They add up to 1','They are all different','Only one can be non-zero'], a:1, w:'Layer weights at a spot are a blend that sums to 1.'},
+  {q:'Why does the scatter tool use a seeded System.Random?', o:['It is faster','The same seed gives the same layout, so changes and favourites can be reproduced','UnityEngine.Random cannot be used in the editor','To avoid duplicates'], a:1, w:'Repeatable randomness makes tools predictable.'},
+  {q:'What leads players toward an exit most naturally?', o:['Arrows on the floor','Light, open space and a landmark visible along a sight line','Loud music','A timer'], a:1, w:'Players follow light, openings and visible goals.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Flatten under buildings
+
+Make a tool that flattens the terrain under a chosen object, so buildings sit flush.
+
+<details>
+<summary>Show a solution</summary>
+
+Convert the object's footprint into heightmap cells and set them to its base height:
+
+```csharp
+[ContextMenu("Flatten Under Target")]
+void Flatten()
+{
+    TerrainData d = terrain.terrainData;
+    Bounds b = target.GetComponentInChildren<Renderer>().bounds;
+    Vector3 o = terrain.GetPosition();
+    int res = d.heightmapResolution;
+    int x0 = Mathf.FloorToInt((b.min.x - o.x) / d.size.x * (res - 1));
+    int z0 = Mathf.FloorToInt((b.min.z - o.z) / d.size.z * (res - 1));
+    int w = Mathf.CeilToInt(b.size.x / d.size.x * (res - 1)) + 1;
+    int h = Mathf.CeilToInt(b.size.z / d.size.z * (res - 1)) + 1;
+    float[,] heights = d.GetHeights(x0, z0, w, h);
+    float level = (b.min.y - o.y) / d.size.y;                 // heights are 0..1 of terrain height
+    for (int z = 0; z < h; z++) for (int x = 0; x < w; x++) heights[z, x] = level;
+    d.SetHeights(x0, z0, heights);
+}
+```
+
+Heightmap values are fractions of the terrain's height, so divide metres by `size.y`.
+</details>
+
+### 2. Paint paths automatically
+
+Paint the dirt layer wherever there's a path object, such as a series of empties along a road.
+
+<details>
+<summary>Show a solution</summary>
+
+Add a rule type for "near a path": for each alphamap cell, convert it back to a world position and find the distance to the nearest segment between consecutive path points. Inside 2 m, set dirt's weight high (say 3) before normalising, fading to 0 by 3 m. Run it after the height and slope rules so paths win. Exercise 1's world-to-cell conversion works in reverse here.
+</details>
+
+### 3. Plan a level on paper first
+
+Before your next block-out, sketch it top-down with: the entry, the goal, two routes between them, one place with height advantage, and where the player first sees the goal.
+
+<details>
+<summary>Show a solution</summary>
+
+There's no code here, and that's the point. A good one-page sketch marks: **critical path** (the shortest route), **an alternative route** (often flanking or stealthy), **landmarks** for orientation, **cover** along both routes, and **pacing** (a calm space before each fight). Block it out at the metrics in this lesson, play it, and compare with the sketch: the differences are what you learned.
+</details>

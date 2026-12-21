@@ -1,0 +1,305 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Shader Graph"
+world: w
+module: w4
+meta: about 2 hours · after lessons 1-9 and 3-2 · 3 scripts · 5-question quiz · 3 exercises
+lede: "A shader is the small program the graphics card runs to decide where each vertex goes and what colour each pixel is. Shader Graph lets you build one from nodes instead of code. You'll learn how shaders work, build a dissolve effect that eats an enemy away with a glowing edge when it dies, a white flash when something is hit, scrolling water with waves, and grass that bends away from the player, then drive all of them from C#."
+video: U60U9KC7jxk
+videoNote: "A step-by-step Shader Graph dissolve: noise, alpha clipping and a glowing edge, the same technique this lesson builds."
+buildsOn:
+  - gun-shooting
+next:
+  href: lessons/timeline-cutscenes/
+  label: "Next: Timeline and cutscenes"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Two small programs per draw
+
+<Fig name="w4-shaders" wide caption="Top: the vertex stage runs once per vertex and can move it; the fragment stage runs once per pixel the mesh covers and decides its colour. Bottom: the dissolve graph you'll build. Noise gives every pixel a random value; pixels whose noise is below the Dissolve amount are cut away, and those just above it glow." />
+
+Every material uses a **shader**. URP's **Lit** shader is a big, general one: base colour, metal, smoothness, normal map. When you need something it can't do (a pixel that disappears, a surface that moves on its own, a colour that depends on the player's position) you write your own.
+
+A shader has two parts that matter here:
+
+- The **vertex stage** runs once for every vertex of the mesh. It can move vertices: waves on water, grass swaying, a character puffing up.
+- The **fragment stage** (also called the pixel stage) runs once for every pixel the mesh covers on screen. It outputs the colour, plus extras like how shiny the pixel is, whether it glows (**emission**), and its **alpha**.
+
+Thousands of these run at the same time on the GPU, each knowing only about its own vertex or pixel. So a shader can't ask "how far is the nearest enemy?" by itself; your C# code works things like that out and hands the shader numbers through **properties**.
+
+<Callout type="core" title="Properties are the bridge">
+A property in the graph's **Blackboard** (a float, colour, texture or vector) shows up on the material in the Inspector, and can be set from C# by its **Reference** name, such as `_Dissolve`. Scripts set numbers; the shader turns numbers into pixels.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Build the dissolve graph
+
+<Steps>
+1. **Create › Shader Graph › URP › Lit Shader Graph**, name it `Dissolve`, and double-click to open it.
+2. In the **Graph Inspector › Graph Settings**, tick **Alpha Clipping**. The **Fragment** block gets an **Alpha Clip Threshold** input: pixels whose Alpha is below it are thrown away.
+3. In the **Blackboard** add: `BaseMap` (Texture2D), `BaseColor` (Color, white), `Dissolve` (Float, slider 0–1, Reference `_Dissolve`), `EdgeWidth` (Float, default 0.05), `EdgeColor` (Color, **HDR**, orange with intensity 4), `NoiseScale` (Float, default 30), `FlashAmount` (Float, Reference `_FlashAmount`), `FlashColor` (Color, white).
+4. **Base colour**: Sample Texture 2D (BaseMap) × BaseColor → keep this as `albedo`.
+5. **Noise**: add a **Simple Noise** node, Scale from `NoiseScale`. Plug its output into **Alpha**. Plug `Dissolve` into **Alpha Clip Threshold**. Drag the Dissolve slider in the material: the mesh gets eaten away in a random pattern.
+6. **Glowing edge**: add `Dissolve` + `EdgeWidth` (an **Add** node). Feed that into a **Step** node's **Edge** input and the noise into its **In**. Step outputs 1 where noise is at least the edge and 0 below it, so take **One Minus** of it: now 1 in a thin band just above the cut. Multiply by `EdgeColor` and plug into **Emission**.
+7. **Hit flash**: a **Lerp** node with A = `albedo`, B = `FlashColor`, T = `FlashAmount`, into **Base Color**.
+8. **Save Asset** (top left). Right-click the graph › **Create › Material**, set its BaseMap, and put the material on your enemy.
+</Steps>
+
+<Callout type="warn" title="Dissolve at 0 should show the whole mesh">
+Simple Noise returns values from 0 to 1. With **Dissolve** at 0, no pixel's noise is below 0, so nothing is clipped. At 1, everything is. If parts vanish at 0, check that Alpha comes from the noise and the threshold from Dissolve, not the other way round.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>A flash on every hit
+
+<Script file="HitFlash.cs" on="anything with Health whose renderers use the Dissolve shader">
+```csharp
+using UnityEngine;
+
+public class HitFlash : MonoBehaviour
+{
+    static readonly int FlashId = Shader.PropertyToID("_FlashAmount");
+
+    [SerializeField] Health health;
+    [SerializeField] float flashTime = 0.12f;
+    [SerializeField, Range(0f, 1f)] float strength = 0.8f;
+
+    Renderer[] renderers;
+    MaterialPropertyBlock block;
+    float amount;
+    bool fading;
+
+    void Awake()
+    {
+        renderers = GetComponentsInChildren<Renderer>();
+        block = new MaterialPropertyBlock();
+        if (health == null) health = GetComponent<Health>();
+    }
+
+    void OnEnable() => health.Damaged += OnDamaged;
+    void OnDisable() => health.Damaged -= OnDamaged;
+
+    void OnDamaged(DamageInfo info)
+    {
+        amount = strength;
+        fading = true;
+    }
+
+    void Update()
+    {
+        if (!fading) return;                  // nothing to do between hits
+        amount = Mathf.MoveTowards(amount, 0f, Time.deltaTime / flashTime * strength);
+        Apply(amount);
+        if (amount <= 0f) fading = false;
+    }
+
+    void Apply(float value)
+    {
+        foreach (Renderer r in renderers)
+        {
+            r.GetPropertyBlock(block);        // keep any other per-object values already set
+            block.SetFloat(FlashId, value);
+            r.SetPropertyBlock(block);
+        }
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 3</span>Dissolve when it dies
+
+<Script file="DissolveOnDeath.cs" on="enemies with Health">
+```csharp
+using System.Collections;
+using UnityEngine;
+
+public class DissolveOnDeath : MonoBehaviour
+{
+    static readonly int DissolveId = Shader.PropertyToID("_Dissolve");
+
+    [SerializeField] Health health;
+    [SerializeField] float delay = 0.8f;             // let the death animation play first
+    [SerializeField] float duration = 1.5f;
+    [SerializeField] AnimationCurve curve = AnimationCurve.EaseInOut(0f, 0f, 1f, 1f);
+    [SerializeField] bool destroyWhenDone = true;
+
+    Renderer[] renderers;
+    MaterialPropertyBlock block;
+
+    void Awake()
+    {
+        renderers = GetComponentsInChildren<Renderer>();
+        block = new MaterialPropertyBlock();
+        if (health == null) health = GetComponent<Health>();
+        SetDissolve(0f);
+    }
+
+    void OnEnable() => health.Died += OnDied;
+    void OnDisable() => health.Died -= OnDied;
+
+    void OnDied(Health _) => StartCoroutine(DissolveRoutine());
+
+    IEnumerator DissolveRoutine()
+    {
+        // stop the body blocking shots and the player while it fades
+        foreach (Collider c in GetComponentsInChildren<Collider>()) c.enabled = false;
+
+        yield return new WaitForSeconds(delay);
+
+        for (float t = 0f; t < duration; t += Time.deltaTime)
+        {
+            SetDissolve(curve.Evaluate(t / duration));
+            yield return null;
+        }
+        SetDissolve(1f);
+
+        if (destroyWhenDone) Destroy(gameObject);
+    }
+
+    void SetDissolve(float value)
+    {
+        foreach (Renderer r in renderers)
+        {
+            r.GetPropertyBlock(block);
+            block.SetFloat(DissolveId, value);
+            r.SetPropertyBlock(block);
+        }
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 4</span>Water and grass: moving vertices
+
+<Steps>
+1. **Water**: a new **URP Lit Shader Graph** with **Surface Type** Transparent. Blackboard: `ShallowColor`, `DeepColor`, `NormalMap`, `ScrollSpeed` (Vector2), `WaveHeight`, `WaveLength`.
+2. **Scrolling ripples**: a **Time** node × `ScrollSpeed` into the **Offset** of a **Tiling And Offset** node; sample `NormalMap` with those UVs. Do it again with a different speed and tiling, and combine the two with **Normal Blend** into **Normal (Tangent Space)**. Two maps moving in different directions never look like one sliding picture.
+3. **Waves**: in the **Vertex** block, take **Position** (Object space), compute `sin((position.x + Time) × 2π / WaveLength) × WaveHeight`, add it to the Y of the position (**Split**, **Add**, **Combine**), and plug that into the vertex **Position**. Use a plane with plenty of vertices (a subdivided ProBuilder plane), or there's nothing to move.
+4. **Colour by depth**: **Scene Depth** (Eye) minus the pixel's own depth (**Screen Position** with **Raw** mode's W component) gives how much water is behind each pixel. Clamp it and use it to **Lerp** from ShallowColor to DeepColor, and for **Alpha**. Tick **Depth Texture** on your URP asset for Scene Depth to work.
+5. **Grass**: a Lit Shader Graph with Alpha Clipping and a grass texture on quads. In the Vertex block, push each vertex sideways by wind (Time and a little noise), multiplied by the **UV's V** so the root of the blade stays put and the tip moves. Then add a push away from a global `_PlayerPosition`, fading with distance, as the script below sets.
+</Steps>
+
+<Script file="ShaderGlobals.cs" on="the player">
+```csharp
+using UnityEngine;
+
+public class ShaderGlobals : MonoBehaviour
+{
+    static readonly int PlayerPositionId = Shader.PropertyToID("_PlayerPosition");
+    static readonly int WindStrengthId = Shader.PropertyToID("_WindStrength");
+
+    [SerializeField] float pushRadius = 1.2f;         // passed in .w so the graph needs one property
+    [SerializeField] float baseWind = 0.3f;
+    [SerializeField] float gustStrength = 0.4f;
+    [SerializeField] float gustSpeed = 0.2f;
+
+    void Update()
+    {
+        Vector3 p = transform.position;
+        Shader.SetGlobalVector(PlayerPositionId, new Vector4(p.x, p.y, p.z, pushRadius));
+
+        // gusts come and go smoothly
+        float gust = Mathf.PerlinNoise(Time.time * gustSpeed, 0f) * gustStrength;
+        Shader.SetGlobalFloat(WindStrengthId, baseWind + gust);
+    }
+}
+```
+</Script>
+
+For a global, add the property to the grass graph's Blackboard, set its Reference to `_PlayerPosition`, and untick **Exposed** in the Graph Inspector. Unexposed properties are read from global values instead of from each material, so one call from C# reaches every blade of grass in the level.
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Alpha clipping
+
+Alpha clipping is a yes-or-no test per pixel: below the threshold, the pixel is discarded completely, as if the mesh had a hole there. Unlike transparency it needs no sorting and casts correct shadows, which is why foliage, fences and dissolves use it.
+
+### `Step` and `One Minus`
+
+`Step(edge, in)` is 0 when `in` is below `edge` and 1 otherwise: a hard switch. The cut happens at `Dissolve`; the step happens at `Dissolve + EdgeWidth`. Pixels between the two survive the clip but are below the step, so `One Minus` makes exactly them 1. That thin band is the glowing rim.
+
+### HDR colours and bloom
+
+An **HDR** colour can be brighter than 1. Emission brighter than the Bloom threshold (lesson 6-2) glows. That's what turns an orange edge into a burning one.
+
+### `MaterialPropertyBlock` vs `renderer.material`
+
+Setting `renderer.material.SetFloat(...)` silently makes a copy of the material for that renderer, which you then have to destroy yourself, and it would make every enemy unique. A **property block** stores per-object overrides without copying the material. `GetPropertyBlock` first keeps values another script set (both the flash and the dissolve write to the same block).
+
+<Callout type="unity" title="The SRP Batcher and property blocks">
+URP's **SRP Batcher** speeds up drawing many objects with the same shader. Renderers with property blocks drop out of it. For a few enemies that's fine. For hundreds of flashing objects, either use `renderer.material` once per object (and `Destroy` that material in `OnDestroy`), or use **Rendering Layers** and a different approach. Check with the Frame Debugger if draw calls jump.
+</Callout>
+
+### Why a `fading` flag and not `enabled = false`
+
+It's tempting to switch the component off between hits so `Update` doesn't run. But disabling a component calls `OnDisable`, which here unsubscribes from `Damaged`, so the enemy would flash once and never again. Subscribing in `OnEnable`/`OnDisable` and turning yourself off don't mix. A `bool` that makes `Update` return early costs almost nothing.
+
+### Global shader properties
+
+`Shader.SetGlobalVector` sets a value every shader can read. Packing the push radius into the vector's `w` saves a second property. Globals are for things true of the whole world (wind, the player's position, time of day); per-object things belong on materials or property blocks.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| The material is pink | Graph not saved, or not a URP graph | **Save Asset**; create the graph from **Shader Graph › URP** |
+| Setting `_Dissolve` from code does nothing | Reference name differs from the property's display name | Check **Reference** in the Graph Inspector, including the underscore |
+| No glowing edge | Emission colour isn't HDR, or Bloom off | Make EdgeColor HDR with intensity 2+; add Bloom to the volume |
+| Water waves don't move | Plane has only four vertices | Use a subdivided mesh |
+| Scene Depth is black | Depth Texture off in the URP asset | Tick **Depth Texture** |
+| Every enemy flashes when one is hit | Changed the shared material | Use a property block, or `renderer.material` |
+| Grass ignores the player | Global property is still **Exposed** | Untick Exposed so it reads the global value |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Which stage of a shader can move vertices to make waves?', o:['Fragment','Vertex','Post-processing','Emission'], a:1, w:'The vertex stage runs per vertex and outputs its position.'},
+  {q:'With Alpha = noise and Alpha Clip Threshold = Dissolve, what happens when Dissolve is 0.6?', o:['Nothing changes','Pixels whose noise is below 0.6 are discarded','The mesh turns 60% transparent','Only the edge glows'], a:1, w:'Clipping removes any pixel whose alpha is below the threshold.'},
+  {q:'Why use a MaterialPropertyBlock for the hit flash?', o:['It is required by Shader Graph','It sets per-object values without copying or changing the shared material','It enables bloom','It works only in the editor'], a:1, w:'Property blocks override values per renderer with no material copies.'},
+  {q:'Why does HitFlash use a fading flag instead of setting enabled = false between hits?', o:['enabled cannot be set from code','Disabling would call OnDisable, which unsubscribes from Damaged, so it would only flash once','Property blocks need Update to run','It makes the flash brighter'], a:1, w:'Turning the component off would remove its event listener.'},
+  {q:'How can one script affect every grass blade at once?', o:['Find every grass object each frame','Set a global shader property that unexposed graph properties read','Use one material per blade','Use a VFX Graph'], a:1, w:'Shader.SetGlobalVector reaches every shader that reads that unexposed property.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A shield that ripples where it's hit
+
+Make a see-through bubble shield that shows a ring spreading out from each hit point.
+
+<details>
+<summary>Show a solution</summary>
+
+In a transparent graph, add `HitPoint` (Vector3, world) and `HitTime` (Float). For each pixel: `d = distance(Position (World), HitPoint)`, `age = Time − HitTime`, `ring = 1 − smoothstep(0, 0.1, abs(d − age × 3))`, fading with `1 − saturate(age)`. Add a **Fresnel Effect** node so the edges of the bubble are always faintly visible, and send `ring + fresnel` to Emission and Alpha. From C#:
+
+```csharp
+void OnDamaged(DamageInfo info)
+{
+    block.SetVector(HitPointId, info.Point);
+    block.SetFloat(HitTimeId, Time.time);   // the graph's Time node uses the same clock
+    shieldRenderer.SetPropertyBlock(block);
+}
+```
+</details>
+
+### 2. Reverse dissolve for spawning
+
+Make enemies from lesson 4-5's waves build up out of nothing when they spawn.
+
+<details>
+<summary>Show a solution</summary>
+
+Run the same coroutine backwards from `OnEnable`: start at 1 and go to 0 over half a second. Keep colliders off until it reaches 0 so enemies can't be shot while half-formed. Because pooled enemies are reused, reset Dissolve and re-enable colliders every time they're taken from the pool, not only in `Awake`.
+</details>
+
+### 3. A scanning line
+
+Make a glowing horizontal line sweep up a model, like a teleporter scan.
+
+<details>
+<summary>Show a solution</summary>
+
+Use **Position** (Object space) Y. With a `ScanHeight` property: `band = 1 − smoothstep(0, 0.05, abs(y − ScanHeight))`, multiplied by an HDR colour into Emission. Drive `ScanHeight` from the mesh's bottom to top with a coroutine, reading the limits from `renderer.localBounds`. Combine with the dissolve, clipping above the line, and it builds the model as it scans.
+</details>

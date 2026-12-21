@@ -73,4 +73,12 @@ export const VIDEOS = {
   '29H30OEZ1d4': { title: 'Improve your code with Event Channels - Unity Tutorial', channel: 'Fluffy GameDev', handle: '@fluffygamedev', length: '', checked: '2026-12-21' },
   u6UJrsZ577k: { title: 'Unity3D UI Toolkit Tutorial - Main Menu', channel: 'Bunny Coding', handle: '@bunnycodingdev', length: '', checked: '2026-12-21' },
   SMbYELakCBc: { title: 'Make Your Own Branching Dialogue & Choice System in Unity C# From SCRATCH With Dynamic Quest Paths!', channel: 'Redstoneinvente Game Studio', handle: '@RedstoneinventeArmoredGuy', length: '', checked: '2026-12-21' },
+  YsBniZ5ya7k: { title: 'ProBuilder for grey-boxing in Unity | Tutorial', channel: 'Unity', handle: '@unity', length: '', checked: '2026-12-21' },
+  '5r8n1XTTMLc': { title: 'Unity URP Tutorial - Lighting And Post-Processing', channel: 'LMHPOLY', handle: '@LMHPOLY', length: '', checked: '2026-12-21' },
+  hyBbcFCvDR8: { title: 'Getting started with the Particle System | Unite Now 2020', channel: 'Unity', handle: '@unity', length: '', checked: '2026-12-21' },
+  U60U9KC7jxk: { title: 'How to Make a Dissolve Shader Unity (Updated 2023)', channel: 'Rigor Mortis Tortoise', handle: '@RigorMortisTortoise', length: '', checked: '2026-12-21' },
+  'SjAcvB-_LI8': { title: 'Create a cut-scene or an intro using Cinemachine and Timeline  - Easy Unity Tutorial', channel: 'Binary Lunar', handle: '@BinaryLunar', length: '', checked: '2026-12-21' },
+  tQmxW277dXk: { title: "UNITY'S WHEEL COLLIDER TUTORIAL", channel: 'RoBust Games', handle: '@robustgames1096', length: '', checked: '2026-12-21' },
+  'S4-DtZRbgS0': { title: 'Simple 2D Platformer Unity Tutorial Episode 1: Tilemaps', channel: 'Damm Labs', handle: '@DammLabs', length: '', checked: '2026-12-21' },
+  YV5KOZHsIz4: { title: 'Mobile Joystick with NEW Input System and Cinemachine - Unity Tutorial', channel: 'samyam', handle: '@samyam', length: '', checked: '2026-12-21' },
 };
