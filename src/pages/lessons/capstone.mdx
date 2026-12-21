@@ -1,0 +1,467 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Capstone: a complete third-person shooter level"
+world: s
+module: s5
+meta: several sessions · after everything · 6 scripts · 5-question quiz · 3 exercises
+lede: "Time to make one complete game out of everything you've built. Not a bigger game: a finished one. A main menu, a short intro, one level with a clear set of objectives (reach a gate, clear a courtyard, survive waves, beat a boss, escape), a way to lose and try again, an ending screen with your stats, and a build a friend can download and play. This lesson gives you the plan, the order to work in, and the small mission system that ties the systems from every world together."
+video: TACTuLDrdgE
+videoNote: "Practical advice on the last stretch of a project: polishing, cutting scope and actually finishing a game in Unity."
+buildsOn:
+  - waves
+  - scene-loading
+next:
+  href: ""
+  label: "Back to the course map"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>The whole loop, small
+
+<Fig name="s5-capstone" wide caption="The capstone is the full loop of a real game: menu, intro, a level with a sequence of objectives, an ending and back to the menu. Each box reuses systems from an earlier world. The level is small on purpose: five objectives you can finish in ten minutes." />
+
+Most unfinished games aren't unfinished because a feature was too hard. They're unfinished because they grew. Every new idea pushes the ending further away until the project is abandoned. The skill this lesson teaches is **finishing**: deciding what the game is, building the whole loop roughly first, and only then making each part better.
+
+<Callout type="core" title="Vertical slice first">
+Get a rough version of the **whole** game working end to end before polishing any part of it: grey boxes, placeholder sounds, plain text for the ending. A complete ugly game can always be made pretty. A beautiful first level of a game that has no ending is still unfinished.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Plan on one page
+
+Write this down before opening Unity. If a line is hard to write, that's a decision you'd otherwise make halfway through.
+
+| Question | Example answer |
+|---|---|
+| What does the player do, in one sentence? | Fights through a ruined fort to stop the warden. |
+| How long is a playthrough? | 8 to 12 minutes |
+| Objectives in order | Reach the gate; clear the courtyard (6 guards); survive 3 waves; defeat the warden; reach the exit |
+| How can the player lose? | Health reaches 0; restart from the last objective |
+| What's on the HUD? | Health, ammo, current objective, crosshair, minimap |
+| What's cut? | Inventory, dialogue, vehicles, multiplayer (good ideas, for the next game) |
+| What does "finished" mean? | Plays start to end, can be lost and retried, 60 fps, a Windows build a friend has played |
+
+## <span class="sec-tag">Step 2</span>The order to work in
+
+<Steps>
+1. **Project setup** (lesson 1-1): a fresh project from your Unity 6 URP template, Git from the first minute, folders for each world's scripts. Copy in the scripts you wrote in earlier lessons rather than rewriting them.
+2. **Grey-box the level** (lesson 6-1) at the player's real measurements: gate, courtyard, wave arena, boss arena, exit, joined by short corridors. Play it with the bare player controller until it's easy to find your way.
+3. **Player** (lessons 2-1 and 2-3): the third-person controller and its animations, camera collision.
+4. **Weapons** (World 3): rifle and pistol with ammo and reloading, impact effects.
+5. **Enemies** (World 4): guards for the courtyard, the wave spawner for the arena, the boss.
+6. **Mission flow** (this lesson): objectives in order, losing and retrying, the ending.
+7. **Menus and HUD** (World 5): main menu, pause menu with settings, HUD, scene loading between menu and level, saving which objective was reached.
+8. **First full playthrough.** Play the whole thing. Write down every problem. Fix the ones that stop someone finishing it.
+9. **Polish** (World 6): lighting, post-processing, particles, an intro cutscene, audio and music.
+10. **Ship** (World 7): profile until it holds 60 fps, build, give it to someone who has never seen it, watch them play without helping, fix what they struggled with, then upload it.
+</Steps>
+
+## <span class="sec-tag">Step 3</span>Objectives
+
+Each objective is a small component that knows when it's done. The mission director turns them on one at a time.
+
+<Script file="Objective.cs" on="nothing directly: the objective types below inherit from it">
+```csharp
+using System;
+using UnityEngine;
+
+public abstract class Objective : MonoBehaviour
+{
+    [SerializeField] string title = "Do something";
+    [SerializeField] GameObject[] activateOnBegin;   // enemies, markers, doors that open for this step
+
+    public string Title => title;
+    public bool IsActive { get; private set; }
+    public bool IsComplete { get; private set; }
+    public event Action<Objective> Completed;
+
+    // extra text after the title, like "3/6"
+    public virtual string Progress => "";
+
+    public void Begin()
+    {
+        if (IsActive || IsComplete) return;
+        IsActive = true;
+        foreach (GameObject g in activateOnBegin) if (g != null) g.SetActive(true);
+        OnBegin();
+    }
+
+    protected virtual void OnBegin() { }
+
+    protected void Complete()
+    {
+        if (!IsActive) return;
+        IsActive = false;
+        IsComplete = true;
+        Completed?.Invoke(this);
+    }
+}
+```
+</Script>
+
+<Script file="ReachZoneObjective.cs" on="a trigger box at the gate or the exit">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(Collider))]
+public class ReachZoneObjective : Objective
+{
+    [SerializeField] GameObject waypointMarker;      // a glowing beam or arrow, shown while active
+
+    void Reset() => GetComponent<Collider>().isTrigger = true;
+
+    protected override void OnBegin()
+    {
+        if (waypointMarker != null) waypointMarker.SetActive(true);
+    }
+
+    void OnTriggerEnter(Collider other)
+    {
+        if (!IsActive || !other.CompareTag("Player")) return;
+        if (waypointMarker != null) waypointMarker.SetActive(false);
+        Complete();
+    }
+}
+```
+</Script>
+
+<Script file="DefeatTargetsObjective.cs" on="an empty object for the courtyard, and another for the boss">
+```csharp
+using System.Collections.Generic;
+using UnityEngine;
+
+public class DefeatTargetsObjective : Objective
+{
+    [SerializeField] List<Health> targets = new List<Health>();   // the courtyard guards, or just the boss
+
+    int defeated;
+
+    public override string Progress => targets.Count > 1 ? $"{defeated}/{targets.Count}" : "";
+
+    protected override void OnBegin()
+    {
+        defeated = 0;
+        foreach (Health h in targets)
+        {
+            if (h == null || h.IsDead) { defeated++; continue; }
+            h.Died += OnTargetDied;
+        }
+        if (defeated >= targets.Count) Complete();
+    }
+
+    void OnTargetDied(Health h)
+    {
+        h.Died -= OnTargetDied;
+        defeated++;
+        RunStats.Kills++;
+        if (defeated >= targets.Count) Complete();
+    }
+
+    void OnDestroy()
+    {
+        foreach (Health h in targets) if (h != null) h.Died -= OnTargetDied;
+    }
+}
+```
+</Script>
+
+For the waves, the spawner from lesson 4-5 already reports each cleared wave:
+
+<Script file="SurviveWavesObjective.cs" on="the wave arena's spawner object (start it disabled)">
+```csharp
+using UnityEngine;
+
+public class SurviveWavesObjective : Objective
+{
+    [SerializeField] WaveSpawner spawner;
+    [SerializeField] int wavesToClear = 3;
+
+    int cleared;
+
+    public override string Progress => $"wave {Mathf.Min(cleared + 1, wavesToClear)}/{wavesToClear}";
+
+    protected override void OnBegin()
+    {
+        cleared = 0;
+        spawner.WaveCleared += OnWaveCleared;
+        spawner.gameObject.SetActive(true);          // its Start begins the first wave
+    }
+
+    void OnWaveCleared(int wave)
+    {
+        cleared++;
+        if (cleared < wavesToClear) return;
+        spawner.WaveCleared -= OnWaveCleared;
+        spawner.enabled = false;                     // no more waves after the objective is done
+        Complete();
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 4</span>The mission director
+
+<Script file="RunStats.cs" on="nothing: a static class any script can update">
+```csharp
+using UnityEngine;
+
+// numbers for the ending screen, kept for one run of the level
+public static class RunStats
+{
+    public static int Kills;
+    public static int Deaths;
+    public static float StartTime;
+
+    public static void Reset()
+    {
+        Kills = 0;
+        Deaths = 0;
+        StartTime = Time.time;
+    }
+
+    public static string FormatTime(float seconds)
+    {
+        int m = (int)(seconds / 60f);
+        return $"{m}:{seconds - m * 60f:00}";
+    }
+}
+```
+</Script>
+
+<Script file="MissionDirector.cs" on="an empty Mission object in the level">
+```csharp
+using System.Collections;
+using System.Collections.Generic;
+using TMPro;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+public class MissionDirector : MonoBehaviour
+{
+    [SerializeField] List<Objective> objectives = new List<Objective>();   // in order
+    [SerializeField] Health player;
+    [SerializeField] TMP_Text objectiveText;
+    [SerializeField] TMP_Text announcement;          // big centred text for "Objective complete"
+    [SerializeField] GameObject endingPanel;
+    [SerializeField] TMP_Text endingStats;
+    [SerializeField] string menuScene = "MainMenu";
+    [SerializeField] float retryDelay = 2.5f;
+
+    static int resumeFrom;                           // survives a scene reload, so a retry skips finished steps
+    int current = -1;
+    bool finished;
+
+    void Start()
+    {
+        if (resumeFrom == 0) RunStats.Reset();
+        endingPanel.SetActive(false);
+        announcement.text = "";
+        foreach (Objective o in objectives) o.Completed += OnObjectiveCompleted;
+        player.Died += OnPlayerDied;
+        StartObjective(resumeFrom);
+    }
+
+    void OnDestroy()
+    {
+        foreach (Objective o in objectives) if (o != null) o.Completed -= OnObjectiveCompleted;
+        if (player != null) player.Died -= OnPlayerDied;
+    }
+
+    void Update()
+    {
+        if (current >= 0 && current < objectives.Count)
+        {
+            Objective o = objectives[current];
+            objectiveText.text = string.IsNullOrEmpty(o.Progress) ? o.Title : $"{o.Title}  {o.Progress}";
+        }
+    }
+
+    void StartObjective(int index)
+    {
+        current = index;
+        if (current >= objectives.Count) { StartCoroutine(Finish()); return; }
+        objectives[current].Begin();
+    }
+
+    void OnObjectiveCompleted(Objective o)
+    {
+        StartCoroutine(Announce("Objective complete"));
+        resumeFrom = current + 1;                    // a checkpoint: dying now restarts from the next step
+        StartObjective(current + 1);
+    }
+
+    void OnPlayerDied(Health _)
+    {
+        if (finished) return;
+        RunStats.Deaths++;
+        StartCoroutine(Retry());
+    }
+
+    IEnumerator Retry()
+    {
+        yield return Announce("You died");
+        SceneLoader.Load(SceneManager.GetActiveScene().name);
+    }
+
+    IEnumerator Finish()
+    {
+        finished = true;
+        objectiveText.text = "";
+        yield return Announce("Mission complete");
+
+        float time = Time.time - RunStats.StartTime;
+        endingStats.text = $"Time  {RunStats.FormatTime(time)}\nEnemies defeated  {RunStats.Kills}\nDeaths  {RunStats.Deaths}";
+        endingPanel.SetActive(true);
+        Cursor.lockState = CursorLockMode.None;
+        resumeFrom = 0;                              // the next run starts from the beginning
+    }
+
+    // the ending panel's button calls this
+    public void BackToMenu() => SceneLoader.Load(menuScene);
+
+    IEnumerator Announce(string message)
+    {
+        announcement.text = message;
+        yield return new WaitForSeconds(retryDelay);
+        announcement.text = "";
+    }
+}
+```
+</Script>
+
+<Callout type="tip" title="Retry from the last objective">
+Because `resumeFrom` is `static`, it survives the scene being reloaded. On a retry, the level reloads fresh, objectives before the checkpoint are skipped, and the player starts again at the step they died on. Put a spawn point at the start of each objective's area, and move the player there in `StartObjective` when resuming, so they don't walk back through cleared areas.
+</Callout>
+
+## <span class="sec-tag">Step 5</span>The last mile
+
+<Steps>
+1. **First playtest by someone else.** Give the build to someone who hasn't seen it. Watch silently. Write down every time they're lost, stuck, or confused about what killed them. Those are your top fixes, ahead of any new feature.
+2. **Difficulty**: most developers make their game too hard, because they've played it a hundred times. Lower enemy accuracy and damage until a new player finishes on the first or second try.
+3. **Feedback**: every hit, kill and objective needs a sound and something on screen. Use the hit markers, camera shake and effects from World 3.
+4. **Audio pass**: music for the menu, the level and the boss (lesson 5-5 cross-fades), footsteps, weapon sounds, a sting for each completed objective.
+5. **Lighting pass** (lesson 6-2): light that leads to each objective; the exit lit warm and bright.
+6. **Performance pass** (lesson 7-1): profile the busiest moment (the waves) in a development build.
+7. **Build and share** (lessons 7-2 and 7-3): a Windows build zipped for friends and a page on itch.io, set to Restricted until you're happy.
+</Steps>
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### An abstract base class
+
+`Objective` holds everything every objective shares: a title, the event, being active or complete, turning on its objects. Each subclass only adds what makes it different, by overriding `OnBegin` and calling `Complete()`. The director never needs to know which kind it's dealing with. Adding a new kind ("defend the generator for 60 seconds") means one small new class and no changes to the director.
+
+### Events instead of checking every frame
+
+Objectives don't poll ("are all six guards dead yet?") each frame. They subscribe to `Health.Died` and react when it happens. The director in turn subscribes to each objective's `Completed`. Every subscription is removed again, either when it fires or in `OnDestroy`, so a reloaded scene doesn't leave old listeners behind.
+
+### `static` state across reloads
+
+Reloading a scene destroys and recreates every object in it, so ordinary fields start fresh. `static` fields belong to the class, not to an object, and keep their values. That's exactly what's needed for "which checkpoint" and the run's stats. It's also why they must be reset deliberately at the start of a new run.
+
+### Showing progress
+
+`Progress` is a virtual property: by default an empty string, overridden to `"3/6"` or `"wave 2/3"`. The director builds the HUD line from it each frame. It's cheap enough for one line of text; if you ever saw it in the Profiler, you'd only update the text when the value changes.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Two objectives complete at once | Several were active, or one completed before starting | Only the director calls `Begin`; `Complete` only works while active |
+| After a retry, the courtyard guards are already "defeated" | Defeated count carried over, or guards inactive | `OnBegin` resets the count and counts already-dead targets |
+| Stats are huge after several runs | `RunStats` not reset on a fresh start | Reset when `resumeFrom` is 0, and set it to 0 after finishing |
+| The wave objective never ends | Spawner's `WaveCleared` fired before subscribing | Keep the spawner disabled until `OnBegin`, as the steps say |
+| The cursor is locked on the ending screen | Gameplay locked it | Unlock it when the panel shows |
+| You keep adding features and never finish | Scope | Write the cut list from Step 1 on a sticky note on your screen |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What is a vertical slice?', o:['One very polished level','A rough version of the whole game working end to end','A cutscene','A build for one platform'], a:1, w:'The whole loop first, then polish.'},
+  {q:'Why is Objective an abstract base class?', o:['To make it faster','So shared behaviour lives in one place and each kind only adds what differs','Unity requires it','To save memory'], a:1, w:'Subclasses override OnBegin and call Complete; the director treats them all the same.'},
+  {q:'Why is resumeFrom static?', o:['Static fields are faster','It must survive the scene reload on a retry','To share it over the network','To show it in the Inspector'], a:1, w:'A reload recreates objects; static fields keep their value.'},
+  {q:'What should you do first after someone else plays your game?', o:['Add more levels','Fix where they got lost or stuck','Change the art style','Add multiplayer'], a:1, w:'Problems a new player hits matter more than new features.'},
+  {q:'Why do objectives subscribe to Health.Died instead of checking every frame?', o:['Events are the only way','They react exactly when something happens, without work every frame','Update is not called on objectives','To save the game'], a:1, w:'Events avoid polling and keep logic clear.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A timed objective
+
+Add "Defend the radio for 60 seconds" between the waves and the boss. If the radio is destroyed, the attempt fails like a death.
+
+<details>
+<summary>Show a solution</summary>
+
+First give `Objective` a way to fail, next to `Completed`:
+
+```csharp
+public event Action<Objective> Failed;
+
+protected void Fail()
+{
+    if (!IsActive) return;
+    IsActive = false;
+    Failed?.Invoke(this);
+}
+```
+
+The new objective:
+
+```csharp
+public class DefendObjective : Objective
+{
+    [SerializeField] Health thingToDefend;
+    [SerializeField] float seconds = 60f;
+    float endTime;
+
+    public override string Progress => $"{Mathf.CeilToInt(Mathf.Max(0f, endTime - Time.time))} s";
+
+    protected override void OnBegin()
+    {
+        endTime = Time.time + seconds;
+        thingToDefend.Died += OnDestroyed;
+    }
+
+    void OnDestroyed(Health h)
+    {
+        h.Died -= OnDestroyed;
+        Fail();
+    }
+
+    void Update()
+    {
+        if (IsActive && Time.time >= endTime)
+        {
+            thingToDefend.Died -= OnDestroyed;
+            Complete();
+        }
+    }
+}
+```
+
+In `MissionDirector.Start`, also subscribe `o.Failed += _ => OnPlayerDied(null);` so a failed objective retries from the checkpoint exactly like a death.
+</details>
+
+### 2. A medal for speed
+
+Show a gold, silver or bronze medal on the ending screen based on the time.
+
+<details>
+<summary>Show a solution</summary>
+
+Add three thresholds to the director (for example 6, 9 and 12 minutes), pick the first one the time is under, and show the matching sprite and text. Save the best time with `PlayerPrefs` or the save system from lesson 5-6, and show "New best!" when it's beaten. A target time gives players a reason to play the level a second time.
+</details>
+
+### 3. Your own game
+
+Use the same plan for a game of your own design.
+
+<details>
+<summary>Show a solution</summary>
+
+Fill in the Step 1 table for your idea, then halve the length and the feature list. Build the grey-box version of the whole loop in the first week, even if every part is crude. If it's a racing game, World 6's car and lap timer replace the shooter systems; if it's 2D, lesson 6-7's controller and tilemaps. The mission director works for any genre: objectives are just "something that can tell when it's done".
+</details>

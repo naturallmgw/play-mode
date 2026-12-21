@@ -1,0 +1,22 @@
+from svg import Fig
+f = Fig(900, 390)
+f.text(20, 28, 'Host and client: one shot, end to end', size=15, weight=700, mono=False)
+# two machines
+f.rect(20, 50, 400, 260, fill='p', stroke='p', op=.08, r=12)
+f.text(220, 76, 'Host (server + player 1)', size=13, weight=700, anchor='middle', fill='p', mono=False)
+f.rect(480, 50, 400, 260, fill='w', stroke='w', op=.08, r=12)
+f.text(680, 76, 'Client (player 2)', size=13, weight=700, anchor='middle', fill='w', mono=False)
+# steps
+f.box(520, 95, 320, 46, '1. Player 2 presses Fire', col='w', size=12, sub='owner reads input')
+f.box(60, 160, 320, 46, '2. ShootRpc runs on the server', col='c', size=12, sub='server raycasts: it decides hits')
+f.box(60, 225, 320, 46, '3. Target health \u2212 25', col='a', size=12, sub='NetworkVariable changed on server')
+f.box(520, 225, 320, 46, '4. Everyone sees the new health', col='a', size=12, sub='synced automatically')
+f.arrow(520, 125, 382, 180, stroke='c')
+f.text(450, 140, 'RPC', size=11, fill='c', anchor='middle')
+f.arrow(382, 248, 518, 248, stroke='a')
+f.text(450, 240, 'sync', size=11, fill='a', anchor='middle')
+f.box(520, 160, 320, 46, 'Effects RPC to everyone', col='s', size=12, sub='muzzle flash, sound, tracer')
+f.arrow(382, 190, 518, 183, stroke='s')
+f.text(20, 340, 'Rule of thumb: the owner sends what the player wants (input), the server decides what happens (hits, health, score),', size=12, mono=False)
+f.text(20, 360, 'and NetworkVariables carry the results to every machine. Never trust a client to report its own hits.', size=12, mono=False)
+f.save('s4-netcode')

@@ -1,0 +1,326 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Building for PC, Android and the web"
+world: s
+module: s2
+meta: about 2 hours · after lesson 6-8 · 4 scripts · 5-question quiz · 3 exercises
+lede: "A game nobody else can run isn't finished. You'll turn one project into three builds: a Windows game you can zip and send, an Android app (an APK to test on your phone and an AAB for Google Play), and a web build that runs in a browser. You'll set the icons, splash screen, version number and player settings that every build needs, learn what each platform can't do, and write an editor menu that builds all three with one click and stamps every build with its version and date."
+video: YK6deOFtzcs
+videoNote: "A Unity 6 walkthrough of setting up Android and building an APK, step by step."
+next:
+  href: lessons/publishing/
+  label: "Next: publishing on itch.io, Steam and Google Play"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Same game, three outputs
+
+<Fig name="s2-builds" wide caption="A build turns your project into a program for one platform. Windows gives a folder with an .exe; Android gives an APK for testing or an AAB for the Play Store; the web gives an index.html and a Build folder for a website. Each platform has its own settings and its own limits." />
+
+Building **compiles your scripts** into the platform's form, **packs the assets** the included scenes actually use (anything unused is left out), and adds Unity's engine for that platform. Two choices matter everywhere:
+
+- **Scripting backend**: **Mono** compiles quickly and is fine for PC testing. **IL2CPP** converts your C# to C++ and compiles that: slower to build, faster to run, and required for Android on the Play Store and for the web.
+- **Development build**: adds the Profiler connection, script debugging and an on-screen console for errors. Use it while testing; never ship it.
+
+<Callout type="core" title="Only listed scenes are built">
+The **Scene List** in **File › Build Profiles** decides which scenes go into the build, and its first scene is the one that opens first. A scene missing from the list fails to load with an error only in the build. Your main menu should be scene 0.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Settings every build needs
+
+<Steps>
+1. **Edit › Project Settings › Player**: set **Company Name**, **Product Name** (the game's name as players see it) and **Version** (start at `0.1.0`).
+2. Set a **Default Icon**: a square PNG at least 1024 × 1024. Android has its own **Adaptive** icon slots (a foreground layer and a background layer) so the phone can crop it to a circle or a rounded square.
+3. **Splash Image**: on Unity's free plan the "Made with Unity" logo shows at start; you can add your own logo after it and choose the background colour.
+4. In **Resolution and Presentation** for Windows: **Fullscreen Window** mode, **Default Is Native Resolution** on. The settings menu from lesson 5-2 lets players change it.
+5. **File › Build Profiles**: check the scene list, in order: main menu first, then levels.
+6. Under **Other Settings**, set **Scripting Backend** per platform and, for Android and the web, **Managed Stripping Level** Low (higher levels shrink builds more but can strip code you call only by reflection).
+</Steps>
+
+## <span class="sec-tag">Step 2</span>Windows
+
+<Steps>
+1. In **Build Profiles**, pick **Windows**, set **Architecture** to x86_64, and press **Build**. Choose an empty folder such as `Builds/Windows`.
+2. The folder contains `YourGame.exe`, `YourGame_Data`, `UnityPlayer.dll` and a few others. **All** of them are needed; send the whole folder as a zip.
+3. Run it on a different computer if you can. Missing scenes, missing shaders and different screen sizes all show up there and not on yours.
+4. Logs from a Windows build are in `%USERPROFILE%\AppData\LocalLow\<Company>\<Product>\Player.log`. That file is the first thing to ask a tester for.
+</Steps>
+
+## <span class="sec-tag">Step 3</span>Android: APK and AAB
+
+<Steps>
+1. Follow lesson 6-8's setup: Android module with OpenJDK, SDK and NDK; **IL2CPP**; **ARM64**; a package name like `com.yourname.yourgame` in **Other Settings › Identification**. The package name can never change once a game is on the Play Store.
+2. Set **Minimum API Level** to what you want to support (the Build Profiles window shows the current recommended minimum) and leave **Target API Level** on **Automatic (highest installed)**.
+3. **Keystore**: under **Publishing Settings**, use **Keystore Manager › Create New** to make a keystore and a key with passwords you'll keep forever, backed up somewhere safe. Every update must be signed with the same key. Don't put the keystore or its passwords in a public repository.
+4. For testing, build an **APK** (untick **Build App Bundle**) and install it with **Build And Run**, or copy it to the phone.
+5. For Google Play, tick **Build App Bundle (Google Play)** to make an **AAB**. Play makes optimised APKs for each phone from it. Every upload needs a higher **Bundle Version Code**.
+</Steps>
+
+## <span class="sec-tag">Step 4</span>The web
+
+<Steps>
+1. Install the **Web** module in Unity Hub. In Build Profiles choose **Web** and **Switch Platform**.
+2. In Player Settings › **Publishing Settings**, set **Compression Format** to **Gzip** or **Brotli** and tick **Decompression Fallback** if the site you upload to doesn't serve compressed files with the right headers (itch.io works with the fallback on).
+3. Build into `Builds/Web`. You get `index.html`, a `Build` folder and a `TemplateData` folder.
+4. Web builds don't run by double-clicking `index.html`: browsers block loading the files from disk. Use **Build And Run** (Unity starts a small local server) to test.
+5. Know the limits: C# threads don't run, memory is limited (keep the build small and avoid loading huge assets at once), no direct file access (saves go to the browser's storage through `Application.persistentDataPath`, which Unity maps for you), and browsers start audio only after the player clicks or presses a key. Mobile browsers support web builds but are slower and use more memory.
+</Steps>
+
+<Callout type="warn" title="Quitting on the web">
+`Application.Quit()` does nothing in a browser: there's no program to close. Hide the Quit button in web builds, as the next script does.
+</Callout>
+
+## <span class="sec-tag">Step 5</span>Small things that differ per platform
+
+<Script file="PlatformTweaks.cs" on="the main menu">
+```csharp
+using UnityEngine;
+
+public class PlatformTweaks : MonoBehaviour
+{
+    [SerializeField] GameObject quitButton;
+    [SerializeField] GameObject graphicsResolutionRow;   // a resolution dropdown means nothing on phones
+    [SerializeField] GameObject clickToStartOverlay;     // web: audio can only start after a click
+
+    void Awake()
+    {
+#if UNITY_WEBGL && !UNITY_EDITOR
+        quitButton.SetActive(false);
+        graphicsResolutionRow.SetActive(false);
+        clickToStartOverlay.SetActive(true);
+#elif UNITY_ANDROID || UNITY_IOS
+        quitButton.SetActive(false);                     // phones close apps from the system, not from a menu
+        graphicsResolutionRow.SetActive(false);
+        clickToStartOverlay.SetActive(false);
+#else
+        clickToStartOverlay.SetActive(false);
+#endif
+    }
+
+    // the overlay's full-screen button calls this
+    public void OnFirstClick()
+    {
+        clickToStartOverlay.SetActive(false);
+        AudioListener.pause = false;                     // audio created before now starts here
+    }
+}
+```
+</Script>
+
+`#if UNITY_WEBGL` is decided when the code is **compiled**, not while it runs: the code inside is simply left out of other platforms' builds. Use `Application.platform` instead when you need to decide while running, for example to treat the editor differently.
+
+## <span class="sec-tag">Step 6</span>A version label everyone can read
+
+When a tester reports a bug, the first question is "which build?". A label in the corner of the menu answers it.
+
+<Script file="BuildStamp.cs" on="nothing: put it in an Editor folder; it runs before every build">
+```csharp
+#if UNITY_EDITOR
+using System;
+using System.IO;
+using UnityEditor;
+using UnityEditor.Build;
+using UnityEditor.Build.Reporting;
+using UnityEngine;
+
+// writes the version, platform and time into a text asset that the game can read
+public class BuildStamp : IPreprocessBuildWithReport
+{
+    public int callbackOrder => 0;
+
+    public void OnPreprocessBuild(BuildReport report)
+    {
+        string folder = Path.Combine(Application.dataPath, "Resources");
+        Directory.CreateDirectory(folder);
+        string stamp = $"{PlayerSettings.bundleVersion} · {EditorUserBuildSettings.activeBuildTarget} · {DateTime.UtcNow:yyyy-MM-dd HH:mm} UTC";
+        File.WriteAllText(Path.Combine(folder, "BuildStamp.txt"), stamp);
+        AssetDatabase.Refresh();
+    }
+}
+#endif
+```
+</Script>
+
+<Script file="VersionLabel.cs" on="a small text on the main menu">
+```csharp
+using TMPro;
+using UnityEngine;
+
+public class VersionLabel : MonoBehaviour
+{
+    [SerializeField] TMP_Text label;
+
+    void Start()
+    {
+        TextAsset stamp = Resources.Load<TextAsset>("BuildStamp");
+        string text = stamp != null ? stamp.text : $"{Application.version} (editor)";
+        if (Debug.isDebugBuild) text += " · development";
+        label.text = text;
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 7</span>Build everything with one click
+
+<Script file="BuildMenu.cs" on="nothing: put it in a folder named Editor">
+```csharp
+#if UNITY_EDITOR
+using System.IO;
+using System.Linq;
+using UnityEditor;
+using UnityEditor.Build.Reporting;
+using UnityEngine;
+
+public static class BuildMenu
+{
+    const string Root = "Builds";
+
+    [MenuItem("Build/Windows")]
+    public static void Windows() => Build(BuildTarget.StandaloneWindows64, "Windows", $"{PlayerSettings.productName}.exe");
+
+    [MenuItem("Build/Android APK (testing)")]
+    public static void AndroidApk()
+    {
+        EditorUserBuildSettings.buildAppBundle = false;
+        Build(BuildTarget.Android, "Android", $"{PlayerSettings.productName}.apk");
+    }
+
+    [MenuItem("Build/Android AAB (Google Play)")]
+    public static void AndroidAab()
+    {
+        EditorUserBuildSettings.buildAppBundle = true;
+        PlayerSettings.Android.bundleVersionCode++;          // Play rejects a repeated code
+        Build(BuildTarget.Android, "Android", $"{PlayerSettings.productName}.aab");
+    }
+
+    [MenuItem("Build/Web")]
+    public static void Web() => Build(BuildTarget.WebGL, "Web", "");
+
+    [MenuItem("Build/All three")]
+    public static void All()
+    {
+        Windows();
+        AndroidApk();
+        Web();
+    }
+
+    static void Build(BuildTarget target, string platformFolder, string fileName)
+    {
+        string[] scenes = EditorBuildSettings.scenes.Where(s => s.enabled).Select(s => s.path).ToArray();
+        if (scenes.Length == 0)
+        {
+            Debug.LogError("No scenes are ticked in the Build Profiles scene list.");
+            return;
+        }
+
+        string folder = Path.Combine(Root, platformFolder, PlayerSettings.bundleVersion);
+        string location = string.IsNullOrEmpty(fileName) ? folder : Path.Combine(folder, fileName);
+
+        var options = new BuildPlayerOptions
+        {
+            scenes = scenes,
+            locationPathName = location,
+            target = target,
+            options = EditorUserBuildSettings.development ? BuildOptions.Development : BuildOptions.None
+        };
+
+        BuildReport report = BuildPipeline.BuildPlayer(options);
+        BuildSummary summary = report.summary;
+
+        if (summary.result == BuildResult.Succeeded)
+        {
+            Debug.Log($"{platformFolder} build done: {summary.totalSize / (1024f * 1024f):0.0} MB in {summary.totalTime.TotalSeconds:0} s → {location}");
+            EditorUtility.RevealInFinder(location);
+        }
+        else
+        {
+            Debug.LogError($"{platformFolder} build {summary.result} with {summary.totalErrors} errors. See the Console.");
+        }
+    }
+}
+#endif
+```
+</Script>
+
+Building for another platform switches the editor to it first, which re-imports textures and can take a while the first time. Using LINQ is fine here: it's editor code that runs once, not every frame.
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Editor folders and `#if UNITY_EDITOR`
+
+Anything in a folder named `Editor` is compiled only for the editor and never goes into a build. `UnityEditor` doesn't exist in a built game, so editor scripts outside such a folder would break the build. The `#if UNITY_EDITOR` wrapper is a second safety net if the file is ever moved.
+
+### `IPreprocessBuildWithReport`
+
+Unity finds every class that implements this interface and calls `OnPreprocessBuild` before each build. Writing the stamp into `Resources` puts it inside the build, where `Resources.Load<TextAsset>` can read it. The build target and time are only known at that moment, which is why it can't be typed in by hand.
+
+### Two version numbers on Android
+
+`bundleVersion` (Version in Player Settings) is the name players see, like `1.2.0`. `bundleVersionCode` is a whole number Google Play uses to know which build is newer: every upload must have a higher one. The AAB menu item increments it automatically so you never upload a duplicate.
+
+### `BuildReport`
+
+`BuildPipeline.BuildPlayer` returns a report with the result, size, time and errors. Checking `summary.result` lets the menu tell you clearly when a build failed instead of leaving you to search for an empty folder.
+
+### Compile-time vs run-time decisions
+
+`#if UNITY_ANDROID` removes code from other builds entirely, so it can call platform-only APIs that wouldn't compile elsewhere. `Application.platform` is an ordinary value checked while running; code using it must compile on every platform.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Pink objects only in the build | A shader isn't included because nothing in a built scene references it | Add it to **Graphics › Always Included Shaders**, or reference its material in a scene |
+| A scene won't load in the build | Not in the Build Profiles scene list | Add and tick it |
+| The web build shows a blank page from disk | Browsers block local file loading | Use **Build And Run**, or upload it |
+| "Unable to parse Build" on a website | Compressed files served without the right headers | Tick **Decompression Fallback** |
+| Play Console says the version code was used | Same `bundleVersionCode` uploaded twice | Increase it (the AAB menu item does this) |
+| Android build fails on SDK licences or Gradle | Android tools incomplete | Reinstall the Android module with SDK, NDK and OpenJDK ticked in Unity Hub |
+| Windows build works only on your computer | Sent the .exe alone | Send the whole build folder |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Which scenes are included in a build?', o:['All scenes in the project','The ticked scenes in the Build Profiles scene list','Only the open scene','Scenes in a Resources folder'], a:1, w:'Only listed, ticked scenes are built; the first opens first.'},
+  {q:'What does Google Play want you to upload?', o:['An APK','An AAB (Android App Bundle)','The project folder','A WebGL build'], a:1, w:'Play uses AABs to make device-specific APKs.'},
+  {q:'Why does #if UNITY_WEBGL hide the Quit button only in web builds?', o:['It checks the browser while running','The code inside is only compiled into web builds','Quit is automatic on the web','It disables input'], a:1, w:'Conditional compilation leaves the code out of other platforms entirely.'},
+  {q:'Why must every Android update use the same keystore?', o:['To make it smaller','Google Play only accepts updates signed with the same key','IL2CPP requires it','For the splash screen'], a:1, w:'The signature proves an update comes from the same developer.'},
+  {q:'Why can\'t a web build open by double-clicking index.html?', o:['It needs Windows','Browsers block pages from loading the build files from disk','It needs IL2CPP','It is compressed'], a:1, w:'It must be served from a web server, even a local one.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A tester's log button
+
+Add a button in the pause menu that copies the current log file's path, or on the web shows the last few errors on screen.
+
+<details>
+<summary>Show a solution</summary>
+
+Collect messages with `Application.logMessageReceived += (msg, stack, type) => { if (type != LogType.Log) lines.Enqueue(msg); }`, keeping the last 50 in a `Queue<string>`. On desktop, `GUIUtility.systemCopyBuffer = Application.consoleLogPath;` copies the path to the clipboard. On the web there's no file, so show the queue's contents in a scrolling text. Remove the handler in `OnDestroy`.
+</details>
+
+### 2. Build size report
+
+After each build, print the ten biggest assets so you know what to shrink.
+
+<details>
+<summary>Show a solution</summary>
+
+The `BuildReport` has `packedAssets`, each with `contents` listing every asset's `sourceAssetPath` and `packedSize`. Flatten them, sort by size descending, take ten, and log each with its size in MB. Usually the winners are uncompressed textures and audio: set textures to a sensible **Max Size** and audio to **Vorbis** compression with **Load Type** Compressed In Memory or Streaming for music.
+</details>
+
+### 3. Build on every push
+
+Make GitHub build the Windows and web versions automatically whenever you push.
+
+<details>
+<summary>Show a solution</summary>
+
+The **GameCI** project provides GitHub Actions for Unity (`game-ci/unity-builder`). It needs your Unity licence stored as repository secrets, a workflow file listing the target platforms, and uploads the builds as workflow artifacts. Call `BuildMenu` methods with its `buildMethod` option if you want your own folder layout. Keep Android signing secrets in the repository's encrypted secrets, never in the files.
+</details>

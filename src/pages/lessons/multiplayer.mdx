@@ -1,0 +1,470 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Multiplayer with Netcode for GameObjects"
+world: s
+module: s4
+meta: about 3 hours · after Worlds 2 and 3 · 5 scripts · 5-question quiz · 3 exercises
+lede: "Multiplayer means several copies of your game, on different machines, agreeing on what's happening. You'll learn how Unity's Netcode for GameObjects divides the work between a server and clients, who owns which object, and the two tools that move information between machines: network variables and RPCs. Then you'll build a small game where two players run around the same arena and shoot targets together, with the server deciding every hit, and test it with two players on one computer."
+video: 3yuBOB3VrCk
+videoNote: "Code Monkey's complete introduction to Netcode for GameObjects: NetworkManager, player prefabs, network variables and RPCs."
+next:
+  href: lessons/capstone/
+  label: "Next: the capstone project"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Who decides what
+
+<Fig name="s4-netcode" wide caption="Player 2 presses Fire on their own machine. Their game sends a request (an RPC) to the server, which does the raycast and decides the hit. The target's health is a network variable, so its new value reaches every machine automatically, and a second RPC tells everyone to play the shot's effects." />
+
+Every machine runs the whole game. What they need is to agree. Netcode for GameObjects (often shortened to **NGO**) gives you a few ideas to build that agreement on:
+
+- **Server**: the one machine whose version of the game is the truth. A **host** is a server that's also playing. **Clients** connect to it.
+- **NetworkObject**: a component that makes an object exist on every machine with the same ID. Only objects with one can be synced.
+- **Owner**: each network object belongs to one machine. A player's character is owned by that player's machine; targets and pickups are owned by the server.
+- **NetworkBehaviour**: a script on a network object that knows `IsServer`, `IsOwner` and `IsLocalPlayer`, and can use the next two tools.
+- **NetworkVariable**: a value that the server (or owner) writes and every machine reads. When it changes, the new value is sent for you.
+- **RPC** (remote procedure call): a method you call on one machine that runs on others. Used for requests ("I want to shoot") and one-off events ("play this explosion").
+
+<Callout type="core" title="The server decides">
+A client can lie. Someone can change their copy of the game to report a hit on every shot. So clients send *intentions* (input, "I fired from here in this direction") and the server works out the *results* (hits, damage, score). This is called **server authority**, and it's the habit that keeps a multiplayer game fair.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Set up Netcode
+
+<Steps>
+1. Install **Netcode for GameObjects** and **Multiplayer Play Mode** from the Package Manager.
+2. Make an empty `NetworkManager` object with the **NetworkManager** component. Set its **Transport** to **Unity Transport** (it adds the component).
+3. Make the player prefab: a capsule with a **CharacterController**, a camera child, a **NetworkObject**, a **NetworkTransform** with **Authority Mode** set to **Owner** (so each player moves their own character smoothly; older Netcode versions without this setting use the `ClientNetworkTransform` from Unity's samples), and the scripts below.
+4. Drag the player prefab into the NetworkManager's **Player Prefab** slot. Netcode spawns one for every player who connects and makes that player its owner.
+5. Make a target prefab: a cylinder with a **NetworkObject** and `NetTarget`. Add it to the NetworkManager's **Network Prefabs** list (every prefab that can be spawned over the network must be in it). Place a few targets in the scene: scene objects with a NetworkObject are spawned automatically when the server starts.
+6. Place a few empty objects tagged `Respawn` around the arena as spawn points.
+7. Open **Window › Multiplayer › Multiplayer Play Mode** and tick **Player 2**. When you press Play, a second editor window starts as another player on the same computer.
+</Steps>
+
+## <span class="sec-tag">Step 2</span>Host and join
+
+<Script file="NetworkMenu.cs" on="a simple menu Canvas">
+```csharp
+using TMPro;
+using Unity.Netcode;
+using Unity.Netcode.Transports.UTP;
+using UnityEngine;
+
+public class NetworkMenu : MonoBehaviour
+{
+    [SerializeField] GameObject menuPanel;
+    [SerializeField] TMP_InputField addressField;          // "127.0.0.1" for the same computer
+    [SerializeField] TMP_Text statusText;
+    [SerializeField] ushort port = 7777;
+
+    void Start()
+    {
+        NetworkManager.Singleton.OnClientConnectedCallback += OnConnected;
+        NetworkManager.Singleton.OnClientDisconnectCallback += OnDisconnected;
+    }
+
+    void OnDestroy()
+    {
+        if (NetworkManager.Singleton == null) return;
+        NetworkManager.Singleton.OnClientConnectedCallback -= OnConnected;
+        NetworkManager.Singleton.OnClientDisconnectCallback -= OnDisconnected;
+    }
+
+    public void Host()
+    {
+        Transport().SetConnectionData("127.0.0.1", port, "0.0.0.0");   // listen on every network card
+        if (NetworkManager.Singleton.StartHost()) Hide("Hosting");
+        else statusText.text = "Couldn't start. Is the port already in use?";
+    }
+
+    public void Join()
+    {
+        string address = string.IsNullOrWhiteSpace(addressField.text) ? "127.0.0.1" : addressField.text.Trim();
+        Transport().SetConnectionData(address, port);
+        statusText.text = $"Connecting to {address}...";
+        NetworkManager.Singleton.StartClient();
+    }
+
+    public void Leave()
+    {
+        NetworkManager.Singleton.Shutdown();
+        menuPanel.SetActive(true);
+        statusText.text = "Left the game";
+    }
+
+    void OnConnected(ulong clientId)
+    {
+        if (clientId == NetworkManager.Singleton.LocalClientId) Hide("Connected");
+    }
+
+    void OnDisconnected(ulong clientId)
+    {
+        // on a client, this also fires when the connection attempt fails
+        if (clientId == NetworkManager.Singleton.LocalClientId || !NetworkManager.Singleton.IsServer)
+        {
+            menuPanel.SetActive(true);
+            statusText.text = "Disconnected";
+        }
+    }
+
+    UnityTransport Transport() => NetworkManager.Singleton.GetComponent<UnityTransport>();
+
+    void Hide(string message)
+    {
+        statusText.text = message;
+        menuPanel.SetActive(false);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 3</span>A networked player
+
+<Script file="NetPlayer.cs" on="the player prefab">
+```csharp
+using Unity.Netcode;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+[RequireComponent(typeof(CharacterController))]
+public class NetPlayer : NetworkBehaviour
+{
+    static readonly Color[] Colours = { new Color(0.2f, 0.5f, 1f), new Color(1f, 0.4f, 0.2f), new Color(0.3f, 0.8f, 0.3f), new Color(0.9f, 0.8f, 0.2f) };
+
+    [SerializeField] float speed = 6f;
+    [SerializeField] float lookSensitivity = 0.1f;
+    [SerializeField] Camera playerCamera;
+    [SerializeField] AudioListener listener;
+    [SerializeField] Renderer body;
+    [SerializeField] InputActionReference moveAction;
+    [SerializeField] InputActionReference lookAction;
+
+    // the server writes these; everyone reads them
+    public readonly NetworkVariable<int> Score = new NetworkVariable<int>();
+    readonly NetworkVariable<Color> colour = new NetworkVariable<Color>();
+
+    CharacterController controller;
+    float pitch;
+    float verticalSpeed;
+
+    void Awake() => controller = GetComponent<CharacterController>();
+
+    public override void OnNetworkSpawn()
+    {
+        // only your own player gets a camera and ears
+        playerCamera.enabled = IsOwner;
+        listener.enabled = IsOwner;
+
+        colour.OnValueChanged += OnColourChanged;
+        if (IsServer) colour.Value = Colours[(int)(OwnerClientId % (ulong)Colours.Length)];
+        OnColourChanged(default, colour.Value);                 // apply the current value on late joiners too
+
+        if (IsOwner)
+        {
+            moveAction.action.Enable();
+            lookAction.action.Enable();
+            Cursor.lockState = CursorLockMode.Locked;
+            MoveToSpawnPoint();
+        }
+    }
+
+    public override void OnNetworkDespawn()
+    {
+        colour.OnValueChanged -= OnColourChanged;
+    }
+
+    void OnColourChanged(Color previous, Color current) => body.material.color = current;
+
+    void MoveToSpawnPoint()
+    {
+        GameObject[] points = GameObject.FindGameObjectsWithTag("Respawn");
+        if (points.Length == 0) return;
+        Transform p = points[(int)(OwnerClientId % (ulong)points.Length)].transform;
+        controller.enabled = false;                             // CharacterController overrides teleports
+        transform.SetPositionAndRotation(p.position, p.rotation);
+        controller.enabled = true;
+    }
+
+    void Update()
+    {
+        if (!IsOwner) return;                                   // other players are moved by NetworkTransform
+
+        Vector2 look = lookAction.action.ReadValue<Vector2>() * lookSensitivity;
+        transform.Rotate(0f, look.x, 0f);
+        pitch = Mathf.Clamp(pitch - look.y, -80f, 80f);
+        playerCamera.transform.localRotation = Quaternion.Euler(pitch, 0f, 0f);
+
+        Vector2 move = moveAction.action.ReadValue<Vector2>();
+        Vector3 velocity = (transform.right * move.x + transform.forward * move.y) * speed;
+        verticalSpeed = controller.isGrounded ? -1f : verticalSpeed - 20f * Time.deltaTime;
+        velocity.y = verticalSpeed;
+        controller.Move(velocity * Time.deltaTime);
+    }
+
+    // called on the server by NetShooter when this player scores
+    public void AddScore(int points)
+    {
+        if (IsServer) Score.Value += points;
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 4</span>Shooting that the server decides
+
+<Script file="NetShooter.cs" on="the player prefab">
+```csharp
+using Unity.Netcode;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class NetShooter : NetworkBehaviour
+{
+    [SerializeField] NetPlayer player;
+    [SerializeField] Transform aim;                         // the player's camera
+    [SerializeField] InputActionReference fireAction;
+    [SerializeField] float fireInterval = 0.2f;
+    [SerializeField] float range = 100f;
+    [SerializeField] int damage = 25;
+    [SerializeField] LayerMask hitMask = ~0;
+    [SerializeField] LineRenderer tracerPrefab;
+    [SerializeField] AudioSource shotSound;
+    [SerializeField] float maxAimOffset = 2.5f;             // how far a claimed origin may be from the player
+
+    float nextShotLocal;
+    double nextShotServer;
+
+    public override void OnNetworkSpawn()
+    {
+        if (IsOwner) fireAction.action.Enable();
+    }
+
+    void Update()
+    {
+        if (!IsOwner) return;
+        if (fireAction.action.IsPressed() && Time.time >= nextShotLocal)
+        {
+            nextShotLocal = Time.time + fireInterval;
+            // a request: "I fired from here, in this direction"
+            ShootRpc(aim.position, aim.forward);
+        }
+    }
+
+    // runs on the server; the name must end in "Rpc"
+    [Rpc(SendTo.Server)]
+    void ShootRpc(Vector3 origin, Vector3 direction, RpcParams rpcParams = default)
+    {
+        // only the owner may fire this player's gun
+        if (rpcParams.Receive.SenderClientId != OwnerClientId) return;
+
+        // don't trust the client's numbers blindly
+        double now = NetworkManager.ServerTime.Time;
+        if (now < nextShotServer) return;                     // firing faster than the gun allows
+        nextShotServer = now + fireInterval * 0.9;            // a little slack for network timing
+        if (Vector3.Distance(origin, transform.position) > maxAimOffset) return;
+        direction = direction.normalized;
+
+        Vector3 end = origin + direction * range;
+        if (Physics.Raycast(origin, direction, out RaycastHit hit, range, hitMask))
+        {
+            end = hit.point;
+            if (hit.collider.TryGetComponent(out NetTarget target) && target.ApplyHit(damage))
+                player.AddScore(1);                           // a target was destroyed by this shot
+        }
+
+        ShotEffectsRpc(origin, end);
+    }
+
+    // runs on every machine, including the host
+    [Rpc(SendTo.Everyone)]
+    void ShotEffectsRpc(Vector3 from, Vector3 to)
+    {
+        if (shotSound != null) shotSound.Play();
+        if (tracerPrefab == null) return;
+        LineRenderer tracer = Instantiate(tracerPrefab);
+        tracer.SetPosition(0, from);
+        tracer.SetPosition(1, to);
+        Destroy(tracer.gameObject, 0.08f);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 5</span>Targets and a scoreboard
+
+<Script file="NetTarget.cs" on="the target prefab (owned by the server)">
+```csharp
+using System.Collections;
+using Unity.Netcode;
+using UnityEngine;
+
+public class NetTarget : NetworkBehaviour
+{
+    [SerializeField] int maxHealth = 100;
+    [SerializeField] float respawnDelay = 3f;
+    [SerializeField] Renderer view;
+    [SerializeField] Collider hitBox;
+    [SerializeField] Gradient colourByHealth;
+
+    readonly NetworkVariable<int> health = new NetworkVariable<int>();
+
+    public override void OnNetworkSpawn()
+    {
+        health.OnValueChanged += OnHealthChanged;
+        if (IsServer) health.Value = maxHealth;
+        OnHealthChanged(0, health.Value);
+    }
+
+    public override void OnNetworkDespawn() => health.OnValueChanged -= OnHealthChanged;
+
+    // server only; returns true when this hit destroyed the target
+    public bool ApplyHit(int damage)
+    {
+        if (!IsServer || health.Value <= 0) return false;
+        health.Value = Mathf.Max(0, health.Value - damage);
+        if (health.Value > 0) return false;
+        StartCoroutine(Respawn());
+        return true;
+    }
+
+    IEnumerator Respawn()
+    {
+        yield return new WaitForSeconds(respawnDelay);
+        health.Value = maxHealth;
+    }
+
+    // runs on every machine whenever the value changes
+    void OnHealthChanged(int previous, int current)
+    {
+        bool alive = current > 0;
+        view.enabled = alive;
+        hitBox.enabled = alive;
+        if (alive) view.material.color = colourByHealth.Evaluate((float)current / maxHealth);
+    }
+}
+```
+</Script>
+
+<Script file="Scoreboard.cs" on="a HUD text (not networked: each machine shows what it knows)">
+```csharp
+using System.Text;
+using TMPro;
+using Unity.Netcode;
+using UnityEngine;
+
+public class Scoreboard : MonoBehaviour
+{
+    [SerializeField] TMP_Text text;
+    [SerializeField] float refreshInterval = 0.5f;
+
+    readonly StringBuilder builder = new StringBuilder();
+    float nextRefresh;
+
+    void Update()
+    {
+        if (Time.time < nextRefresh) return;
+        nextRefresh = Time.time + refreshInterval;
+
+        if (NetworkManager.Singleton == null || !NetworkManager.Singleton.IsListening && !NetworkManager.Singleton.IsClient)
+        {
+            text.text = "";
+            return;
+        }
+
+        builder.Clear();
+        foreach (NetPlayer p in FindObjectsByType<NetPlayer>(FindObjectsSortMode.None))
+        {
+            string who = p.IsOwner ? "You" : $"Player {p.OwnerClientId + 1}";
+            builder.Append(who).Append(": ").Append(p.Score.Value).Append('\n');
+        }
+        text.SetText(builder);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### `OnNetworkSpawn`, not `Start`
+
+A network object exists before it's connected to the network. `IsOwner`, `IsServer` and network variable values are only correct from `OnNetworkSpawn` on, so set-up that depends on them goes there. It runs on every machine for every network object, including for players who join later.
+
+### One prefab, many roles
+
+Every machine has every player's object. On your machine, your player is the owner and gets the camera and input; the others are just bodies moved by `NetworkTransform`. `if (!IsOwner) return;` in `Update` is the line that makes one prefab work as both.
+
+### Network variables
+
+`NetworkVariable<int> Score` is written only on the server (the default write permission) and read everywhere. `OnValueChanged` runs on every machine when the new value arrives, which is where visuals change. Calling the handler once in `OnNetworkSpawn` matters: a player who joins after a target was damaged gets the current value but no change event.
+
+### RPCs
+
+`[Rpc(SendTo.Server)]` on a method whose name ends in `Rpc` makes calling it on a client send a message; the body runs on the server. `SendTo.Everyone` runs it on all machines, including the caller. Arguments are sent along, so they must be types Netcode can serialise: numbers, `bool`, vectors, quaternions, colours, fixed-size strings and structs made of those. Object references can't be sent directly; send a `NetworkObjectReference` or an ID instead.
+
+### Checking requests on the server
+
+`RpcParams.Receive.SenderClientId` says who sent the RPC, so the server refuses a request to fire someone else's gun. It also checks the fire rate with its own clock and that the claimed origin is near where the server thinks the player is. Each check is small; together they stop the easiest kinds of cheating.
+
+### Effects are not authority
+
+The tracer and sound don't change the game's state, so they're sent to everyone with an RPC and nothing is stored. If one is lost, nothing goes wrong. The health is state, so it lives in a network variable where the latest value always wins.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Both players move together | Input isn't checked for ownership | `if (!IsOwner) return;` in `Update` |
+| You see through the other player's camera | Every player prefab's camera is enabled | Enable the camera and AudioListener only when `IsOwner` |
+| The client's player snaps back when moving | NetworkTransform is server-authoritative | Set **Authority Mode** to **Owner** |
+| "NetworkPrefab not registered" | Spawned prefab not in the Network Prefabs list | Add it to the NetworkManager's list |
+| Writing a NetworkVariable on a client throws an error | Only the server may write it by default | Send an RPC to the server and write it there |
+| A late joiner sees targets at full colour | Visual only updated in `OnValueChanged` | Call the handler once in `OnNetworkSpawn` |
+| The RPC never arrives | Method name doesn't end in `Rpc`, or the object isn't spawned | Rename it; only spawned network objects can send RPCs |
+| Friends on the internet can't join | Your router doesn't forward the port to you | Use **Relay** from Unity Gaming Services, or forward port 7777 |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What is a host?', o:['A dedicated server with no player','A server that is also a player','A client with extra speed','The NetworkManager component'], a:1, w:'A host runs the server and plays at the same time.'},
+  {q:'Why does the server, not the client, decide whether a shot hit?', o:['Servers are faster','A client could be changed to report hits that never happened','Clients cannot raycast','To save bandwidth'], a:1, w:'Server authority keeps results fair.'},
+  {q:'Where should code that checks IsOwner go when an object appears?', o:['Awake','Start','OnNetworkSpawn','OnEnable'], a:2, w:'Network state is only correct from OnNetworkSpawn.'},
+  {q:'When should you use an RPC rather than a NetworkVariable?', o:['For lasting state like health','For one-off events and requests, like "I fired" or "play this effect"','Never','Only for strings'], a:1, w:'Variables hold state; RPCs carry events and requests.'},
+  {q:'Why call OnHealthChanged once in OnNetworkSpawn?', o:['To double the damage','So players who join later see the current value, not just later changes','It is required by Netcode','To reset health'], a:1, w:'Late joiners get the value but no change event.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Player names
+
+Let each player type a name in the menu and show it above their head on every machine.
+
+<details>
+<summary>Show a solution</summary>
+
+Store it in a `NetworkVariable<FixedString32Bytes>` on `NetPlayer` (from `Unity.Collections`; fixed-size so it can be sent cheaply). The owner sends the name to the server in `OnNetworkSpawn` with `SetNameRpc(FixedString32Bytes name)`; the server trims it, limits its length and writes the variable. Every machine updates a world-space TextMeshPro label in `OnValueChanged`, turned each frame to face the local camera. Show names in the scoreboard instead of "Player 2".
+</details>
+
+### 2. Players shooting players
+
+Let shots damage other players, with a respawn.
+
+<details>
+<summary>Show a solution</summary>
+
+Give `NetPlayer` a server-written `NetworkVariable<int> health`. In `ShootRpc`, if the hit collider has a `NetPlayer` that isn't the shooter, reduce its health and, at 0, add a point to the shooter. Because the client owns its position, the server can't move it to a spawn point directly: send `RespawnRpc` to that player's owner with `[Rpc(SendTo.Owner)]` and let the owner call `MoveToSpawnPoint()`, then the server resets health.
+</details>
+
+### 3. Play over the internet with Relay
+
+Make it possible to join a friend's game with a short code instead of an IP address.
+
+<details>
+<summary>Show a solution</summary>
+
+Install **Multiplayer Services** (or the Relay package), link the project to Unity Cloud, and sign players in anonymously. The host creates a Relay allocation and gets a **join code**; it configures `UnityTransport` with the allocation's relay server data and calls `StartHost`. A client enters the code, joins the allocation, sets the transport's relay data and calls `StartClient`. Relay passes traffic through Unity's servers, so neither player needs to change router settings. Check the service's current free tier limits on Unity's site before relying on it.
+</details>

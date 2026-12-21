@@ -1,0 +1,354 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Profiling and optimisation"
+world: s
+module: s1
+meta: about 2½ hours · after World 4 · 4 scripts · 5-question quiz · 3 exercises
+lede: "A slow game is never fixed by guessing. You'll learn to measure first: what a frame budget is, how to tell whether the CPU or the GPU is the limit, and how to read the Profiler and the Frame Debugger. Then you'll take a deliberately slow scene with hundreds of enemies from around 25 frames per second to 60 by fixing the things that most often go wrong: garbage created every frame, work done every frame that doesn't need to be, too many draw calls, and detail nobody can see."
+video: csJCo4vN-jI
+videoNote: "A practical tour of the CPU Profiler: finding what takes the time in a frame and fixing it."
+more:
+  - Uuzd39AjFWQ
+next:
+  href: lessons/building/
+  label: "Next: building for PC, Android and the web"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Two workers and one budget
+
+<Fig name="s1-budget" wide caption="The CPU prepares each frame (your scripts, physics, animation, and working out what to draw) and the GPU draws it. They work side by side, so the frame takes as long as the slower of the two. Here the CPU was over budget; once it was fixed, the GPU became the limit." />
+
+At 60 frames per second you have **16.7 milliseconds** for everything in a frame. At 30, you have 33.3. Optimising means getting the frame under that budget, and the first question is always: **which side is over?**
+
+- **CPU bound**: the CPU takes longer than the GPU. Making shaders cheaper or lowering resolution won't help at all. You need less script work, less physics, fewer objects to sort, or fewer draw calls.
+- **GPU bound**: the GPU takes longer. Script optimisation won't help. You need fewer pixels (resolution, overdraw from transparent particles), cheaper shaders, fewer real-time shadows or post effects.
+
+<Callout type="core" title="Measure, change one thing, measure again">
+Every optimisation has a cost: more complex code, lower quality, more memory. Only pay it where the Profiler shows a real problem. Then check the numbers again: a "fix" that didn't move the frame time should be undone.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Make a slow scene and measure it
+
+<Steps>
+1. Duplicate your enemy arena from World 4 and spawn 300 enemies (or stand-ins: capsules with an Animator and one of the AI scripts). Leave all their shadows on and give each its own material instance.
+2. **Window › Analysis › Profiler** (Ctrl+7). Press **Record** and play for a few seconds, then pause.
+3. Look at the **CPU Usage** module's timeline. Click a frame that's typical (not a spike), and switch the lower panel to **Hierarchy**. Sort by **Total ms**. The top items say where the time goes: `PlayerLoop › Update.ScriptRunBehaviourUpdate` is your `Update` methods, `FixedUpdate.PhysicsFixedUpdate` is physics, `PostLateUpdate.FinishFrameRendering` is rendering.
+4. Turn on **Deep Profile** only when you need to see inside your own methods. It slows everything down a lot, so the absolute numbers become meaningless, but the proportions stay useful.
+5. Watch the **GC Alloc** column. Anything above 0 B in a normal frame is garbage being created, which later causes a garbage-collection spike.
+6. Check the **Rendering** module for **Batches** and **SetPass calls**. Thousands of batches usually means the CPU is busy just telling the GPU what to draw.
+7. **Window › Analysis › Frame Debugger**, press **Enable**, and step through every draw the frame makes. You'll see exactly why things weren't batched together.
+8. Make a **Development Build** with **Autoconnect Profiler** ticked (File › Build Profiles) and profile that. The editor itself costs several milliseconds a frame; the build is the truth.
+</Steps>
+
+## <span class="sec-tag">Step 2</span>An honest frame counter
+
+FPS shown as one number hides the problem players feel: spikes. This counter shows the average, the worst frame in the last second, and how much garbage was created this frame.
+
+<Script file="FrameStats.cs" on="a small UI text in a corner">
+```csharp
+using TMPro;
+using Unity.Profiling;
+using UnityEngine;
+
+public class FrameStats : MonoBehaviour
+{
+    [SerializeField] TMP_Text label;
+    [SerializeField] float window = 1f;              // seconds per update
+
+    ProfilerRecorder gcAllocRecorder;
+    float elapsed, worst;
+    int frames;
+
+    void OnEnable()
+    {
+        // reads one of the Profiler's own counters, also in builds
+        gcAllocRecorder = ProfilerRecorder.StartNew(ProfilerCategory.Memory, "GC Allocated In Frame");
+    }
+
+    void OnDisable() => gcAllocRecorder.Dispose();
+
+    void Update()
+    {
+        float dt = Time.unscaledDeltaTime;           // not affected by pausing or slow motion
+        elapsed += dt;
+        frames++;
+        if (dt > worst) worst = dt;
+
+        if (elapsed < window) return;
+
+        float avgMs = elapsed / frames * 1000f;
+        float worstMs = worst * 1000f;
+        float gcKb = gcAllocRecorder.Valid ? gcAllocRecorder.LastValue / 1024f : 0f;
+
+        // SetText with numbers formats without creating a new string each time
+        label.SetText("{0:0} fps  avg {1:0.0} ms  worst {2:0.0} ms", 1000f / avgMs, avgMs, worstMs);
+        label.color = worstMs > 33.4f ? Color.red : worstMs > 16.8f ? Color.yellow : Color.white;
+        if (gcKb > 0f) Debug.Log($"GC alloc this frame: {gcKb:0.0} KB");   // only for finding the source; remove later
+
+        elapsed = 0f; frames = 0; worst = 0f;
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 3</span>Stop making garbage
+
+C# frees memory with a **garbage collector**. Every `new` of a class, every string built with `+`, every LINQ query and every `foreach` over some collections allocates memory that the collector later has to clean up, and the cleanup pauses the game. The fix is to allocate once and reuse.
+
+| Creates garbage every call | Allocation-free version |
+|---|---|
+| `yield return new WaitForSeconds(0.5f)` | Cache it: `readonly WaitForSeconds wait = new WaitForSeconds(0.5f);` |
+| `Physics.OverlapSphere(...)` | `Physics.OverlapSphereNonAlloc(..., buffer)` with a reused array |
+| `text.text = "Ammo: " + ammo;` every frame | Only when the value changes, with `SetText("Ammo: {0}", ammo)` |
+| `GetComponents<T>()` | `GetComponents<T>(list)` with a reused `List<T>` |
+| `enemies.Where(e => e.alive).ToList()` | A plain `for` loop into a reused list |
+| `gameObject.tag == "Enemy"` | `CompareTag("Enemy")` |
+| `Camera.main` in older Unity versions | Cache the camera in `Awake` |
+| Lambdas that capture local variables, created each frame | Create the delegate once in `Awake` |
+
+Here's a typical before and after for an enemy's perception script.
+
+<Script file="CheapSenses.cs" on="each enemy (replaces a version that allocated every frame)">
+```csharp
+using Unity.Profiling;
+using UnityEngine;
+
+public class CheapSenses : MonoBehaviour
+{
+    static readonly ProfilerMarker SenseMarker = new ProfilerMarker(ProfilerCategory.Ai, "CheapSenses.Sense");
+
+    [SerializeField] float radius = 15f;
+    [SerializeField] LayerMask targetMask;
+    [SerializeField] LayerMask blockMask;
+    [SerializeField] float interval = 0.2f;          // think five times a second, not every frame
+
+    readonly Collider[] hits = new Collider[16];     // allocated once, reused forever
+    float nextSense;
+    Transform eyes;
+
+    public Transform Target { get; private set; }
+
+    void Awake()
+    {
+        eyes = transform;
+        // spread enemies across frames so they don't all think at once
+        nextSense = Time.time + Random.value * interval;
+    }
+
+    void Update()
+    {
+        if (Time.time < nextSense) return;
+        nextSense = Time.time + interval;
+
+        using (SenseMarker.Auto())                   // shows as its own row in the Profiler
+            Sense();
+    }
+
+    void Sense()
+    {
+        Target = null;
+        float bestDistance = float.MaxValue;
+        Vector3 eye = eyes.position + Vector3.up * 1.6f;
+
+        int count = Physics.OverlapSphereNonAlloc(eye, radius, hits, targetMask);
+        for (int i = 0; i < count; i++)
+        {
+            Transform t = hits[i].transform;
+            Vector3 toTarget = t.position + Vector3.up - eye;
+            float sqr = toTarget.sqrMagnitude;       // compare squared distances: no square root
+            if (sqr >= bestDistance) continue;
+            if (Physics.Raycast(eye, toTarget, Mathf.Sqrt(sqr), blockMask)) continue;
+            bestDistance = sqr;
+            Target = t;
+        }
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 4</span>One Update instead of three hundred
+
+Unity calls every `Update` through a small bridge from its engine code to your C# code. With hundreds of objects that bridge itself shows up in the Profiler. A manager that loops over a plain list in one `Update` is measurably cheaper, and it gives you one place to control how often things run.
+
+<Script file="UpdateManager.cs" on="one object in the scene">
+```csharp
+using System.Collections.Generic;
+using Unity.Profiling;
+using UnityEngine;
+
+public interface IManagedUpdate
+{
+    void ManagedUpdate(float deltaTime);
+}
+
+public class UpdateManager : MonoBehaviour
+{
+    static readonly ProfilerMarker Marker = new ProfilerMarker(ProfilerCategory.Scripts, "UpdateManager");
+    static UpdateManager instance;
+    static readonly List<IManagedUpdate> pending = new List<IManagedUpdate>();
+
+    readonly List<IManagedUpdate> items = new List<IManagedUpdate>(512);
+
+    public static void Register(IManagedUpdate item)
+    {
+        if (instance != null) instance.items.Add(item);
+        else pending.Add(item);                      // registered before the manager woke up
+    }
+
+    public static void Unregister(IManagedUpdate item)
+    {
+        if (instance == null) { pending.Remove(item); return; }
+        int i = instance.items.IndexOf(item);
+        if (i < 0) return;
+        // swap with the last item and remove that: no shifting the whole list
+        int last = instance.items.Count - 1;
+        instance.items[i] = instance.items[last];
+        instance.items.RemoveAt(last);
+    }
+
+    void Awake()
+    {
+        instance = this;
+        items.AddRange(pending);
+        pending.Clear();
+    }
+
+    void OnDestroy()
+    {
+        if (instance == this) instance = null;
+    }
+
+    void Update()
+    {
+        float dt = Time.deltaTime;
+        using (Marker.Auto())
+        {
+            // backwards, so an item that unregisters itself during the loop doesn't skip another
+            for (int i = items.Count - 1; i >= 0; i--)
+                items[i].ManagedUpdate(dt);
+        }
+    }
+}
+```
+</Script>
+
+<Script file="Spinner.cs" on="pickups and other simple objects that used to have their own Update">
+```csharp
+using UnityEngine;
+
+public class Spinner : MonoBehaviour, IManagedUpdate
+{
+    [SerializeField] float degreesPerSecond = 90f;
+
+    void OnEnable() => UpdateManager.Register(this);
+    void OnDisable() => UpdateManager.Unregister(this);
+
+    public void ManagedUpdate(float deltaTime)
+    {
+        transform.Rotate(0f, degreesPerSecond * deltaTime, 0f);
+    }
+}
+```
+</Script>
+
+<Callout type="warn" title="Only when it shows up">
+For a few dozen objects, normal `Update` is fine and simpler. Reach for a manager when the Profiler shows `ScriptRunBehaviourUpdate` taking real time across many small scripts.
+</Callout>
+
+## <span class="sec-tag">Step 5</span>Fewer draws, less detail
+
+<Steps>
+1. **Materials**: objects that share a material can be drawn together. Instead of one material per enemy, use one shared material and the property blocks from lesson 6-4 for differences.
+2. **SRP Batcher**: on by default in URP (check the URP asset). It makes many objects with the *same shader* cheap even with different materials. The Frame Debugger shows "SRP Batch" groups when it's working.
+3. **GPU Resident Drawer** (Unity 6, URP asset › **GPU Resident Drawer: Instanced Drawing**, with **BatchRendererGroup Variants** set to Keep All in Graphics settings): draws many copies of the same mesh in very few calls. Excellent for forests and crowds of identical props.
+4. **Static batching**: tick **Static › Batching Static** on scenery that never moves.
+5. **LOD Groups**: add an **LOD Group** to detailed models, with a simpler mesh for medium distance and a very simple one for far away, then **Culled**. Most model sources ship LOD meshes; otherwise tools like the **Mesh Simplifier** packages generate them.
+6. **Occlusion culling**: mark walls and big buildings **Occluder Static** and smaller things **Occludee Static**, then **Window › Rendering › Occlusion Culling › Bake**. Objects hidden behind walls are no longer drawn at all. Helps most in indoor and city levels.
+7. **Shadows**: turn **Cast Shadows** off on small props and distant objects, and lower **Shadow Distance** in the URP asset. Every shadow-casting light draws the scene again for its shadow map.
+8. **Animator culling**: set **Culling Mode** to **Cull Update Transforms** on enemies' Animators, so off-screen characters skip most animation work.
+</Steps>
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### `unscaledDeltaTime` and the worst frame
+
+`Time.deltaTime` is scaled by `Time.timeScale`, so it reads 0 while paused; the real frame time is `unscaledDeltaTime`. Players feel the worst frame (a stutter), not the average, so the counter tracks the maximum over a window and colours it.
+
+### `ProfilerRecorder`
+
+It reads the same counters the Profiler window shows, from code, in builds too. "GC Allocated In Frame" is how many bytes of garbage this frame made. In a smooth game it's 0 almost every frame.
+
+### `ProfilerMarker.Auto()`
+
+A marker shows up as a named row in the Profiler's Hierarchy, so you can see exactly how long `CheapSenses.Sense` takes across all enemies. `using (marker.Auto())` begins the sample and ends it automatically when the block ends, even if an exception happens. Markers cost almost nothing and are removed from release builds.
+
+### Spreading work across frames
+
+Starting each enemy's timer at a random offset means 300 enemies thinking five times a second do about 25 checks per frame, every frame, instead of 300 checks every 0.2 s and nothing in between. Even load is just as important as total load: one heavy frame is a visible stutter.
+
+### Squared distances
+
+Comparing `sqrMagnitude` avoids a square root per enemy. It's a small saving, but it's free: if `a² < b²` then `a < b` for distances. The square root is only taken once, for the winner's raycast.
+
+### Swap-remove
+
+Removing from the middle of a `List` shifts every later item down one. Swapping the item with the last one and removing the end is constant time. The order changes, which doesn't matter for an update list.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Fine in the editor, slow on the phone | Profiling the editor, not the device | Development build with Autoconnect Profiler |
+| Regular big spikes every few seconds | Garbage collection | Find GC Alloc above 0 B per frame and remove it |
+| Hundreds of SetPass calls | Many different materials or shaders | Share materials; use the SRP Batcher and GPU Resident Drawer |
+| Frame time didn't change after a big script optimisation | GPU bound | Check the GPU module; reduce resolution, shadows, overdraw |
+| `Gfx.WaitForPresent` or `WaitForTargetFPS` at the top | The CPU is waiting: for the GPU or for vSync | Not a CPU problem; look at the GPU or your frame cap |
+| Deep Profile shows huge times everywhere | Deep Profile's own cost | Use it for proportions only, or add markers instead |
+| Things disappear wrongly with occlusion culling | Occluders marked on thin or transparent objects | Only big, solid things are Occluder Static |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'The CPU takes 22 ms per frame and the GPU 9 ms. What will lowering the screen resolution do?', o:['Halve the frame time','Almost nothing, because the game is CPU bound','Double the frame rate','Reduce garbage collection'], a:1, w:'The frame waits for the slower side; the GPU isn\'t the limit.'},
+  {q:'Why cache a WaitForSeconds instead of writing new WaitForSeconds in a loop?', o:['It is more accurate','Each new one creates garbage that the collector must later clean up','It runs on another thread','Unity requires it'], a:1, w:'Allocating every iteration feeds the garbage collector.'},
+  {q:'What does starting each enemy\'s timer at a random offset achieve?', o:['Enemies become smarter','Their work is spread evenly across frames instead of all landing on one','It saves memory','It fixes physics'], a:1, w:'Even load avoids periodic heavy frames.'},
+  {q:'Where should you trust the numbers from?', o:['The editor\'s Play Mode','A development build on the target device','Deep Profile','The Stats window only'], a:1, w:'The editor adds its own cost; builds show real performance.'},
+  {q:'What does an LOD Group do?', o:['Batches materials','Swaps to simpler meshes as the object gets farther away','Bakes lighting','Removes garbage'], a:1, w:'Distant objects need fewer triangles.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Find the leak
+
+Add a script that does `text.text = "Score: " + score;` in `Update`, and a coroutine that does `yield return new WaitForSeconds(0.1f)` in a loop. Find both in the Profiler without reading the code, then fix them.
+
+<details>
+<summary>Show a solution</summary>
+
+Record, select a frame, sort the Hierarchy by **GC Alloc**. Expand `ScriptRunBehaviourUpdate` until you reach your script's `Update`, and with Deep Profile on you'll see `String.Concat`. The coroutine appears under `ScriptRunDelayedDynamicFrameRate` (coroutines) with `WaitForSeconds..ctor`. Fixes: update the score text only when the score changes, using `SetText("Score: {0}", score)`; cache `new WaitForSeconds(0.1f)` in a field.
+</details>
+
+### 2. AI that thinks less when far away
+
+Make enemies far from the player think less often and turn off their animation when off screen.
+
+<details>
+<summary>Show a solution</summary>
+
+In `CheapSenses`, scale `interval` by distance to the player: `interval = Mathf.Lerp(0.15f, 1f, Mathf.InverseLerp(10f, 60f, distance));`. For animation, set the Animator's **Culling Mode** to **Cull Completely** on enemies that only matter when seen, and in `OnBecameInvisible` / `OnBecameVisible` (called on the object with the Renderer) disable or enable effects like footstep sounds and particle systems.
+</details>
+
+### 3. A performance budget for the project
+
+Write down budgets for your game and check them every week.
+
+<details>
+<summary>Show a solution</summary>
+
+For a 60 fps PC game, a reasonable starting budget: scripts 4 ms, physics 2 ms, animation 2 ms, rendering CPU 4 ms, GPU 12 ms, under 1,000 batches, 0 B GC per frame in normal play, and a worst frame under 25 ms. Wrap each system's main loop in a `ProfilerMarker` with a clear name. Once a week, play a fixed route in a development build with the Profiler recording, save the capture (**Save** in the Profiler toolbar), and compare it with last week's in the **Profile Analyzer** package. Whatever grew, look at first.
+</details>

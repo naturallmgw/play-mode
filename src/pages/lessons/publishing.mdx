@@ -1,0 +1,302 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Publishing on itch.io, Steam and Google Play"
+world: s
+module: s3
+meta: about 2 hours · after lesson 7-2 · 3 scripts · 5-question quiz · 3 exercises
+lede: "Publishing is its own skill: a store page that makes people want to click, builds uploaded the right way, and the forms each store asks for. You'll put your game live on itch.io, which is free and takes minutes, push updates from the command line with butler, and take store-quality screenshots from inside the game. Then you'll walk through what Steam and Google Play need, so you know the steps, costs and waiting times before you commit to either."
+video: c2T7GOXR8xo
+videoNote: "Builds a Unity game for the web and uploads it to itch.io, including the page settings that make it play in the browser."
+next:
+  href: lessons/multiplayer/
+  label: "Next: multiplayer with Netcode for GameObjects"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Three stores, three kinds of effort
+
+<Fig name="s3-stores" wide caption="itch.io is free and instant, which makes it the right place for a first release, a jam game or a demo. Steam has a fee per game, a store review and weeks of setup, but the biggest PC audience. Google Play has a one-time account fee, a signed app bundle, several forms and, for new personal accounts, a testing period before you can publish." />
+
+A store page is the first and often only thing a player sees, and most decide in a few seconds. Whatever the store, the page needs:
+
+- A **name** that's easy to say and search for.
+- A **cover image** or **capsule**: readable when small, showing what the game *is* (a character, a vehicle, the setting), not just a logo.
+- **3 to 5 screenshots** of real gameplay, each showing something different: combat, exploration, a menu with choices, a boss.
+- A **short video** (30 to 60 seconds) that starts with gameplay in the first 3 seconds, not a logo.
+- A **one-line description** that says what the player does, then a few lines of features.
+
+<Callout type="core" title="Before uploading anything">
+Play the exact build you're about to upload, on a machine that isn't yours if possible. Check: it starts, the menu works with mouse and controller, a full level can be finished, settings save, and it quits (or, on the web, doesn't need to). A broken first build costs you the players who tried it.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Store-quality screenshots
+
+Game View screenshots are small and include your debug UI. This script takes full-quality shots at several times the screen's resolution, with the HUD optionally hidden.
+
+<Script file="StoreScreenshot.cs" on="a GameObject that's only in development builds">
+```csharp
+using System;
+using System.Collections;
+using System.IO;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class StoreScreenshot : MonoBehaviour
+{
+    [SerializeField] Key captureKey = Key.F5;
+    [SerializeField, Range(1, 4)] int superSize = 2;        // 1920×1080 at 2 gives 3840×2160
+    [SerializeField] Canvas[] hideWhileCapturing;           // HUD, debug overlays
+    [SerializeField] bool pauseTime = true;
+
+    string folder;
+    bool busy;
+
+    void Awake()
+    {
+        if (!Debug.isDebugBuild && !Application.isEditor) { Destroy(gameObject); return; }
+        folder = Path.Combine(Application.persistentDataPath, "Screenshots");
+        Directory.CreateDirectory(folder);
+    }
+
+    void Update()
+    {
+        if (!busy && Keyboard.current != null && Keyboard.current[captureKey].wasPressedThisFrame)
+            StartCoroutine(Capture());
+    }
+
+    IEnumerator Capture()
+    {
+        busy = true;
+        float oldScale = Time.timeScale;
+        if (pauseTime) Time.timeScale = 0f;
+
+        foreach (Canvas c in hideWhileCapturing) if (c != null) c.enabled = false;
+        yield return new WaitForEndOfFrame();                 // wait until the frame without the HUD is drawn
+
+        string file = Path.Combine(folder, $"shot_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+        ScreenCapture.CaptureScreenshot(file, superSize);
+        yield return null;                                     // the file is written at the end of this frame
+
+        foreach (Canvas c in hideWhileCapturing) if (c != null) c.enabled = true;
+        Time.timeScale = oldScale;
+        Debug.Log($"Saved {file}");
+        busy = false;
+    }
+}
+```
+</Script>
+
+Combine it with the Cinemachine cameras from lesson 1-8: a "photo mode" camera with a long lens (field of view around 30) and a low angle almost always looks better than the gameplay camera.
+
+## <span class="sec-tag">Step 2</span>Go live on itch.io
+
+<Steps>
+1. Make a free account on itch.io and choose **Upload new project** from your dashboard.
+2. Fill in the **Title**, a **Short description or tagline**, and set **Kind of project** to **HTML** for a web build or **Downloadable** for Windows.
+3. **Pricing**: **No payments**, **Paid**, or **Donate** (free with an option to pay). You can change it later.
+4. **Uploads**: for the web, zip the *contents* of your web build folder (so `index.html` is at the top level of the zip) and upload it, then tick **This file will be played in the browser**. For Windows, zip the whole build folder and tick the Windows platform on the file.
+5. **Embed options** (web): set the **Viewport dimensions** to your game's resolution (for example 1280 × 720), tick **Fullscreen button** and **Mobile friendly** if you made touch controls in lesson 6-8.
+6. Add the cover image (630 × 500), screenshots, the video link, genre and tags.
+7. Set **Visibility** to **Draft** first and open the page yourself. Play the web version in the page. When it works, set it to **Public**.
+</Steps>
+
+<Callout type="tip" title="Restricted first">
+**Restricted** visibility lets only people with a secret link see the page. That's perfect for sending a build to friends for testing before anyone else sees it.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Push updates with butler
+
+Uploading zips by hand gets tedious. **butler** is itch.io's command-line uploader: it sends only the files that changed, keeps a version number, and players with the itch.io app get the update automatically.
+
+<Steps>
+1. Download butler from itch.io's butler page, put it somewhere on your computer and add that folder to your PATH.
+2. Run `butler login` once. It opens a browser to connect butler to your account.
+3. Push a build folder to a **channel**: `butler push Builds/Web/0.2.0 yourname/your-game:html5 --userversion 0.2.0`. Channels named `windows`, `linux`, `mac`, `android` or `html5` are tagged with the right platform automatically.
+4. `butler status yourname/your-game` shows each channel's latest version.
+</Steps>
+
+<Script file="ButlerPush.cs" on="nothing: put it in an Editor folder, next to BuildMenu from lesson 7-2">
+```csharp
+#if UNITY_EDITOR
+using System.Diagnostics;
+using System.IO;
+using UnityEditor;
+using Debug = UnityEngine.Debug;
+
+public static class ButlerPush
+{
+    // change these to your own itch.io user and project
+    const string Project = "yourname/your-game";
+
+    [MenuItem("Build/Push Web to itch.io")]
+    public static void PushWeb() => Push(Path.Combine("Builds", "Web", PlayerSettings.bundleVersion), "html5");
+
+    [MenuItem("Build/Push Windows to itch.io")]
+    public static void PushWindows() => Push(Path.Combine("Builds", "Windows", PlayerSettings.bundleVersion), "windows");
+
+    static void Push(string folder, string channel)
+    {
+        if (!Directory.Exists(folder))
+        {
+            Debug.LogError($"No build at {folder}. Build it first from the Build menu.");
+            return;
+        }
+        if (!EditorUtility.DisplayDialog("Push to itch.io",
+                $"Upload {folder} to {Project}:{channel} as version {PlayerSettings.bundleVersion}?", "Upload", "Cancel"))
+            return;
+
+        var info = new ProcessStartInfo
+        {
+            FileName = "butler",
+            Arguments = $"push \"{folder}\" {Project}:{channel} --userversion {PlayerSettings.bundleVersion}",
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+
+        using (Process process = Process.Start(info))
+        {
+            string output = process.StandardOutput.ReadToEnd();
+            string errors = process.StandardError.ReadToEnd();
+            process.WaitForExit();
+            if (process.ExitCode == 0) Debug.Log($"butler: pushed {channel}\n{output}");
+            else Debug.LogError($"butler failed ({process.ExitCode}):\n{errors}\n{output}");
+        }
+    }
+}
+#endif
+```
+</Script>
+
+## <span class="sec-tag">Step 4</span>Ask players for feedback
+
+<Script file="FeedbackButton.cs" on="a button in the pause menu">
+```csharp
+using System;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+public class FeedbackButton : MonoBehaviour
+{
+    // a form you made (for example a Google Form or your itch.io page's comments)
+    [SerializeField] string feedbackUrl = "https://example.com/feedback";
+
+    public void OpenFeedback()
+    {
+        // pre-fill which build and where the player was, so reports are useful
+        string details = $"version {Application.version}, {Application.platform}, scene {SceneManager.GetActiveScene().name}";
+        string url = feedbackUrl + (feedbackUrl.Contains("?") ? "&" : "?") + "details=" + Uri.EscapeDataString(details);
+        Application.OpenURL(url);
+    }
+}
+```
+</Script>
+
+Replace the example address with your own form's address. Most form tools let you pre-fill a field by adding it to the address; check what name your form uses for the field.
+
+## <span class="sec-tag">Step 5</span>What Steam needs
+
+<Steps>
+1. Sign up for **Steamworks** as a developer, fill in the tax and bank forms, and pay the **Steam Direct** fee for each game (check Steamworks' current fee and terms).
+2. Build the **store page** in Steamworks: several capsule images in exact sizes, at least five screenshots, a trailer, the description and system requirements.
+3. Publish a **Coming Soon** page as early as you can. Players can **wishlist** the game, and Steam emails everyone on the wishlist when it launches: wishlists are the main thing that decides how a launch goes.
+4. Upload builds with **SteamPipe**: you describe the build folder in a small script and the **steamcmd** tool uploads it to a **depot**, then you set it live on a **branch** (default for players, others for testers).
+5. For achievements, cloud saves and the overlay, add a Steamworks wrapper for C# such as **Steamworks.NET** or **Facepunch.Steamworks** and initialise it when the game starts.
+6. Before launch, Valve reviews the store page and the build. Plan for it to take several days, and for any changes they ask for.
+</Steps>
+
+## <span class="sec-tag">Step 6</span>What Google Play needs
+
+<Steps>
+1. Create a **Google Play Console** developer account (one-time fee; check the current amount) and complete identity verification.
+2. **Create app**: name, default language, game or app, free or paid. A free app can never become paid later.
+3. Upload the signed **AAB** from lesson 7-2 to an **internal testing** track first, add testers by email and install it from the link they get.
+4. New personal developer accounts must run a **closed test** with a minimum number of testers for a set period before applying for production access. Check the current numbers in the Play Console's help, and plan the time for it.
+5. Fill in the required forms: **content rating** questionnaire, **target audience**, **data safety** (what data the game or its plugins collect), **ads** declaration, and a **privacy policy** web address.
+6. Complete the **store listing**: icon 512 × 512, feature graphic 1024 × 500, phone screenshots, short and full descriptions.
+7. Send the release for review. Updates follow the same path: higher version code, upload, roll out (you can release to a percentage of players first).
+</Steps>
+
+<Callout type="warn" title="Plugins collect data too">
+Ads, analytics and some multiplayer services send data from players' devices. The data safety form must include what they collect, not just your own code. Check each plugin's documentation before filling it in.
+</Callout>
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### `WaitForEndOfFrame` before capturing
+
+Hiding a Canvas takes effect on the next drawn frame. Waiting for the end of the frame means the frame without the HUD has been drawn before the capture. `CaptureScreenshot` itself writes the file at the end of the frame it's called in, which is why the HUD comes back one frame later.
+
+### `superSize`
+
+The game renders the shot at a multiple of the screen's resolution, so a 1080p screen produces a 4K image. Store pages and trailers look much better with images larger than they're shown.
+
+### Calling butler from the editor
+
+`Process.Start` runs a program the same way you would in a terminal, and the editor waits for it to finish. Reading `StandardOutput` and `StandardError` shows butler's own messages in Unity's Console. The confirmation dialog matters: an upload to a public channel goes straight to players.
+
+### Escaping text in an address
+
+Addresses can't contain spaces and some other characters. `Uri.EscapeDataString` turns `version 0.2.0, WindowsPlayer` into a safe form like `version%200.2.0%2C%20WindowsPlayer`, so the form receives exactly the text you meant.
+
+### Channels and versions
+
+Each itch.io channel holds the latest build for one platform. `--userversion` labels it with your game's version, so players and the itch.io app can tell which build they have. Pushing to the same channel again replaces the build, and only changed files are uploaded.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| itch.io web page shows a file list or a blank frame | `index.html` isn't at the top level of the zip | Zip the build folder's contents, not the folder |
+| "Unable to parse Build/....br" | Brotli files served without the right header | Enable **Decompression Fallback**, or use Gzip |
+| The game is cut off on the itch.io page | Viewport smaller than the game's resolution | Set **Viewport dimensions** to match, and add a fullscreen button |
+| butler: command not found | butler isn't on the PATH | Add its folder to PATH and restart the editor |
+| Play Console rejects the upload | Same version code, or not signed with the upload key | Increase the code; sign with the same keystore |
+| Steam build won't start for players | Missing files or the wrong launch option executable | Check the depot's file list and the **Launch Options** in Steamworks |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Which store is the quickest way to get a first game in front of players?', o:['Steam','Google Play','itch.io','The App Store'], a:2, w:'itch.io is free and a page can be live in minutes.'},
+  {q:'What does a Coming Soon page on Steam let players do?', o:['Play early','Add the game to their wishlist and get told when it launches','Download the source','Leave reviews'], a:1, w:'Wishlists before launch drive launch-day sales.'},
+  {q:'Why push to itch.io with butler instead of uploading zips?', o:['It is required','It sends only changed files, labels versions and updates the itch.io app automatically','It makes builds smaller','It signs Android builds'], a:1, w:'butler patches and versions uploads.'},
+  {q:'Why does StoreScreenshot wait for the end of the frame after hiding the HUD?', o:['To save memory','So the frame without the HUD is drawn before capturing','Unity crashes otherwise','To use super-sampling'], a:1, w:'Hidden canvases only disappear from the next drawn frame.'},
+  {q:'What must the Google Play data safety form include?', o:['Only your own scripts\' data','Data collected by your game and any plugins such as ads or analytics','Your bank details','The source code'], a:1, w:'Plugins\' data collection counts too.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A trailer in Timeline
+
+Make a 45-second trailer from gameplay using lesson 6-5's tools.
+
+<details>
+<summary>Show a solution</summary>
+
+Build a Timeline in a dedicated scene: Cinemachine shots of your best moments (keep each shot 2 to 4 seconds), the player and enemies driven by Animation tracks or recorded play, music on an Audio track with cuts on the beat. Install the **Recorder** package, add a **Movie** recorder at 1920 × 1080, 60 fps, and record the Timeline to an MP4. Open with action in the first three seconds and end on the game's name and where to get it.
+</details>
+
+### 2. A devlog page
+
+Write the first devlog post on your itch.io page.
+
+<details>
+<summary>Show a solution</summary>
+
+On the project's page, **Devlog › Create new post**. Keep it short and concrete: what you made this week (with a GIF or two), one problem you solved and how, and what's next. Players follow projects that show progress, and each post reminds followers the game exists. Posting regularly matters more than posting long.
+</details>
+
+### 3. Release checklist
+
+Write the checklist you'll go through before every upload.
+
+<details>
+<summary>Show a solution</summary>
+
+A good one has: version number raised; release build (not development); every scene in the list; played start to end on a clean machine; settings save and load; controller and keyboard both work; no errors in the log file; screenshots and description still match the game; for Android, version code raised and signed with the release key; for the web, tested in two browsers. Keep it as a text file in the repository and tick it every time.
+</details>

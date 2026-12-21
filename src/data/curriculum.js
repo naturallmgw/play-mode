@@ -115,11 +115,11 @@ export const T = [
 ['w8','Mobile: touch controls and screen sizes','i','Touch input and on-screen sticks, safe areas and aspect ratios, performance on phones, building for Android','The third-person player made playable on a phone','mobile',[]]]},
 
 {id:'s',num:'7',name:'Ship it',tag:'Shipping',blurb:'Finish and release: make it fast, build it for each platform, publish it, add multiplayer, and put everything together in one complete level.',mods:[
-['s1','Profiling and optimisation','a','The Profiler and the frame debugger, CPU vs GPU bound, garbage in Update, draw calls and batching, LODs and occlusion culling','Take a slow scene from 25 to 60 frames per second',null,['u2','k5']],
-['s2','Building for PC, Android and the web','i','Build profiles, player settings, icons and splash screen, Android setup and APKs vs AABs, WebGL limits, development builds','One project built for Windows, Android and the web',null,[]],
-['s3','Publishing on itch.io, Steam and Google Play','i','Store pages and screenshots, itch.io uploads with butler, Steamworks basics, the Google Play Console, ratings and versions','Your game live on itch.io',null,[]],
-['s4','Multiplayer with Netcode for GameObjects','a','Server, host and client, NetworkObject and NetworkBehaviour, network variables and RPCs, who owns what, testing with several players on one computer','Two players shooting at targets together',null,['a8']],
-['s5','Capstone: a complete third-person shooter level','a','Everything together: player, animation, weapons, enemies, HUD, menus, audio, saving and a build you can share','A finished one-level shooter with a menu and an ending',null,['u1','u2','u3']]]},
+['s1','Profiling and optimisation','a','The Profiler and the frame debugger, CPU vs GPU bound, garbage in Update, draw calls and batching, LODs and occlusion culling','Take a slow scene from 25 to 60 frames per second','profiling',['u2','k5']],
+['s2','Building for PC, Android and the web','i','Build profiles, player settings, icons and splash screen, Android setup and APKs vs AABs, WebGL limits, development builds','One project built for Windows, Android and the web','building',[]],
+['s3','Publishing on itch.io, Steam and Google Play','i','Store pages and screenshots, itch.io uploads with butler, Steamworks basics, the Google Play Console, ratings and versions','Your game live on itch.io','publishing',[]],
+['s4','Multiplayer with Netcode for GameObjects','a','Server, host and client, NetworkObject and NetworkBehaviour, network variables and RPCs, who owns what, testing with several players on one computer','Two players shooting at targets together','multiplayer',['a8']],
+['s5','Capstone: a complete third-person shooter level','a','Everything together: player, animation, weapons, enemies, HUD, menus, audio, saving and a build you can share','A finished one-level shooter with a menu and an ending','capstone',['u1','u2','u3']]]},
 ];
 
 export const ALL = T.flatMap((t) => t.mods.map((m) => ({ id: m[0], title: m[1], track: t.id, lesson: m[5] || null })));

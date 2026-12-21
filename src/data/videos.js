@@ -81,4 +81,10 @@ export const VIDEOS = {
   tQmxW277dXk: { title: "UNITY'S WHEEL COLLIDER TUTORIAL", channel: 'RoBust Games', handle: '@robustgames1096', length: '', checked: '2026-12-21' },
   'S4-DtZRbgS0': { title: 'Simple 2D Platformer Unity Tutorial Episode 1: Tilemaps', channel: 'Damm Labs', handle: '@DammLabs', length: '', checked: '2026-12-21' },
   YV5KOZHsIz4: { title: 'Mobile Joystick with NEW Input System and Cinemachine - Unity Tutorial', channel: 'samyam', handle: '@samyam', length: '', checked: '2026-12-21' },
+  'csJCo4vN-jI': { title: 'How to Optimize your Game - CPU & PROFILER', channel: 'The Naked Dev', handle: '', length: '', checked: '2026-12-21' },
+  YK6deOFtzcs: { title: 'Unity 6 Android Setup for Beginners in 2026 | Build APK Step by Step', channel: 'CodeGame Labs', handle: '', length: '', checked: '2026-12-21' },
+  c2T7GOXR8xo: { title: 'How to Build and Publish your Unity Game to Itch.io (Updated 2024)', channel: 'Rigor Mortis Tortoise', handle: '@RigorMortisTortoise', length: '', checked: '2026-12-21' },
+  '3yuBOB3VrCk': { title: 'COMPLETE Unity Multiplayer Tutorial (Netcode for Game Objects)', channel: 'Code Monkey', handle: '@CodeMonkeyUnity', length: '', checked: '2026-12-21' },
+  TACTuLDrdgE: { title: 'How to Polish and Finish a Game in Unity', channel: 'bitOps Dev', handle: '', length: '', checked: '2026-12-21' },
+  Uuzd39AjFWQ: { title: 'Memory Profiler Walkthrough & Tutorial | Unity', channel: 'Unity', handle: '@unity', length: '', checked: '2026-12-21' },
 };

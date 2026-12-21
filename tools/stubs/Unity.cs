@@ -295,10 +295,12 @@ namespace UnityEngine
     public static class Application
     {
         public static void Quit() { } public static bool isEditor => false; public static bool isPlaying => true;
-        public static string persistentDataPath => ""; public static int targetFrameRate { get; set; }
+        public static string persistentDataPath => ""; public static string dataPath => ""; public static void OpenURL(string url) { } public static string productName => ""; public static string companyName => ""; public static string consoleLogPath => ""; public static int targetFrameRate { get; set; }
         public static RuntimePlatform platform => default; public static string version => "";
         public static bool isMobilePlatform => false; public static bool isFocused => true; public static event System.Action lowMemory; public static event System.Action<bool> focusChanged;
     }
+    public static class ScreenCapture { public static void CaptureScreenshot(string filename) { } public static void CaptureScreenshot(string filename, int superSize) { } public static Texture2D CaptureScreenshotAsTexture() => null; }
+    public class TextAsset : Object { public string text => ""; public byte[] bytes => null; }
     public static class SleepTimeout { public const int NeverSleep = -1; public const int SystemSetting = -2; }
     public enum ScreenOrientation { Portrait = 1, PortraitUpsideDown, LandscapeLeft, LandscapeRight, AutoRotation }
     public enum RuntimePlatform { WindowsPlayer, OSXPlayer, LinuxPlayer, Android, IPhonePlayer, WebGLPlayer, WindowsEditor }
@@ -734,7 +736,8 @@ namespace UnityEngine.EventSystems
 
 namespace TMPro
 {
-    public class TMP_Text : UnityEngine.Behaviour { public int maxVisibleCharacters { get; set; } public float fontSize { get; set; } public UnityEngine.RectTransform rectTransform => null; public string text { get; set; } public UnityEngine.Color color { get; set; } public void SetText(string text) { } }
+    public class TMP_InputField : UnityEngine.Behaviour { public string text { get; set; } public bool interactable { get; set; } }
+    public class TMP_Text : UnityEngine.Behaviour { public int maxVisibleCharacters { get; set; } public float fontSize { get; set; } public UnityEngine.RectTransform rectTransform => null; public string text { get; set; } public UnityEngine.Color color { get; set; } public void SetText(string text) { } public void SetText(string format, float a) { } public void SetText(string format, float a, float b) { } public void SetText(string format, float a, float b, float c) { } public void SetText(System.Text.StringBuilder sb) { } }
     public class TextMeshProUGUI : TMP_Text { }
     public class TMP_Dropdown : UnityEngine.UI.Selectable
     {
@@ -999,4 +1002,111 @@ namespace UnityEngine.InputSystem.EnhancedTouch
         public UnityEngine.Vector2 screenPosition => default; public UnityEngine.Vector2 startScreenPosition => default; public UnityEngine.Vector2 delta => default;
         public TouchPhase phase => default; public Finger finger => null; public int touchId => 0; public bool isInProgress => false; public double startTime => 0;
     }
+}
+
+namespace Unity.Profiling
+{
+    public enum ProfilerCategory { Render, Scripts, Memory, Physics, Animation, Ai, Audio, Gui, Internal }
+    public struct ProfilerMarker
+    {
+        public ProfilerMarker(string name) { }
+        public ProfilerMarker(ProfilerCategory category, string name) { }
+        public void Begin() { } public void End() { }
+        public AutoScope Auto() => default;
+        public struct AutoScope : System.IDisposable { public void Dispose() { } }
+    }
+    public struct ProfilerRecorder : System.IDisposable
+    {
+        public static ProfilerRecorder StartNew(ProfilerCategory category, string statName, int capacity = 1) => default;
+        public long LastValue => 0; public bool Valid => false; public long CurrentValue => 0; public void Dispose() { }
+    }
+}
+namespace UnityEngine.Profiling
+{
+    public static class Profiler { public static void BeginSample(string name) { } public static void EndSample() { } public static long GetTotalAllocatedMemoryLong() => 0; public static long GetMonoUsedSizeLong() => 0; }
+}
+
+namespace UnityEditor
+{
+    public enum BuildTarget { StandaloneWindows64, StandaloneOSX, StandaloneLinux64, Android, iOS, WebGL }
+    public enum BuildTargetGroup { Standalone, Android, iOS, WebGL }
+    [System.Flags] public enum BuildOptions { None = 0, Development = 1, AutoRunPlayer = 4, ConnectWithProfiler = 256, AllowDebugging = 512, CompressWithLz4 = 1024, CompressWithLz4HC = 2048, CleanBuildCache = 4096 }
+    public struct BuildPlayerOptions { public string[] scenes { get; set; } public string locationPathName { get; set; } public BuildTarget target { get; set; } public BuildTargetGroup targetGroup { get; set; } public BuildOptions options { get; set; } }
+    public class EditorBuildSettingsScene { public bool enabled { get; set; } public string path { get; set; } }
+    public static class EditorBuildSettings { public static EditorBuildSettingsScene[] scenes { get; set; } }
+    public static class EditorUserBuildSettings { public static bool buildAppBundle { get; set; } public static BuildTarget activeBuildTarget => default; public static bool development { get; set; } }
+    public static class PlayerSettings
+    {
+        public static string bundleVersion { get; set; } public static string productName { get; set; } public static string companyName { get; set; }
+        public static class Android { public static int bundleVersionCode { get; set; } public static bool useCustomKeystore { get; set; } }
+    }
+    public static class BuildPipeline { public static Build.Reporting.BuildReport BuildPlayer(BuildPlayerOptions options) => null; }
+    public sealed class MenuItem : System.Attribute { public MenuItem(string itemName) { } public MenuItem(string itemName, bool isValidateFunction, int priority) { } }
+    public static class EditorUtility { public static void RevealInFinder(string path) { } public static bool DisplayDialog(string title, string message, string ok, string cancel = "") => true; }
+    public static class AssetDatabase { public static void SaveAssets() { } public static void Refresh() { } }
+    public static class EditorApplication { public static bool isPlaying { get; set; } public static bool isPaused { get; set; } public static void ExitPlaymode() { } public static void EnterPlaymode() { } }
+}
+namespace UnityEditor.Build.Reporting
+{
+    public enum BuildResult { Unknown, Succeeded, Failed, Cancelled }
+    public class BuildSummary { public BuildResult result => default; public ulong totalSize => 0; public System.TimeSpan totalTime => default; public int totalErrors => 0; public string outputPath => ""; }
+    public class BuildReport { public BuildSummary summary => null; }
+}
+namespace UnityEditor.Build
+{
+    public interface IPreprocessBuildWithReport { int callbackOrder { get; } void OnPreprocessBuild(UnityEditor.Build.Reporting.BuildReport report); }
+}
+
+namespace Unity.Netcode
+{
+    public enum SendTo { Server, Owner, NotOwner, Everyone, ClientsAndHost, NotServer, Me, NotMe, Authority, NotAuthority }
+    public enum NetworkVariableReadPermission { Everyone, Owner }
+    public enum NetworkVariableWritePermission { Server, Owner }
+    public struct RpcReceiveParams { public ulong SenderClientId; }
+    public struct RpcParams { public RpcReceiveParams Receive; }
+    [System.AttributeUsage(System.AttributeTargets.Method)] public class RpcAttribute : System.Attribute { public RpcAttribute(SendTo target) { } public bool RequireOwnership { get; set; } }
+    public class NetworkVariable<T>
+    {
+        public NetworkVariable(T value = default, NetworkVariableReadPermission readPerm = NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission writePerm = NetworkVariableWritePermission.Server) { }
+        public T Value { get; set; }
+        public delegate void OnValueChangedDelegate(T previousValue, T newValue);
+        public OnValueChangedDelegate OnValueChanged;
+    }
+    public class NetworkObject : UnityEngine.MonoBehaviour
+    {
+        public ulong NetworkObjectId => 0; public ulong OwnerClientId => 0; public bool IsSpawned => false; public bool IsOwner => false; public bool IsPlayerObject => false;
+        public void Spawn(bool destroyWithScene = false) { } public void SpawnWithOwnership(ulong clientId, bool destroyWithScene = false) { } public void Despawn(bool destroy = true) { } public void ChangeOwnership(ulong clientId) { }
+    }
+    public abstract class NetworkBehaviour : UnityEngine.MonoBehaviour
+    {
+        public bool IsOwner => false; public bool IsServer => false; public bool IsClient => false; public bool IsHost => false; public bool IsLocalPlayer => false; public bool IsSpawned => false;
+        public ulong OwnerClientId => 0; public NetworkObject NetworkObject => null; public NetworkManager NetworkManager => null;
+        public virtual void OnNetworkSpawn() { } public virtual void OnNetworkDespawn() { }
+    }
+    public class NetworkClient { public ulong ClientId => 0; public NetworkObject PlayerObject => null; }
+    public class NetworkManager : UnityEngine.MonoBehaviour
+    {
+        public static NetworkManager Singleton => null;
+        public bool StartHost() => false; public bool StartClient() => false; public bool StartServer() => false; public void Shutdown(bool discardMessageQueue = false) { }
+        public bool IsServer => false; public bool IsClient => false; public bool IsHost => false; public bool IsListening => false; public ulong LocalClientId => 0;
+        public System.Collections.Generic.IReadOnlyList<ulong> ConnectedClientsIds => null;
+        public System.Collections.Generic.IReadOnlyDictionary<ulong, NetworkClient> ConnectedClients => null;
+        public event System.Action<ulong> OnClientConnectedCallback; public event System.Action<ulong> OnClientDisconnectCallback;
+        public NetworkTime ServerTime => default;
+    }
+    public struct NetworkTime { public double Time => 0; public float TimeAsFloat => 0; }
+}
+namespace Unity.Netcode.Components
+{
+    public class NetworkTransform : Unity.Netcode.NetworkBehaviour { }
+    public class NetworkAnimator : Unity.Netcode.NetworkBehaviour { }
+}
+namespace Unity.Netcode.Transports.UTP
+{
+    public class UnityTransport : UnityEngine.MonoBehaviour { public void SetConnectionData(string ipv4Address, ushort port, string listenAddress = null) { } }
+}
+
+namespace Unity.Collections
+{
+    public struct FixedString32Bytes { public FixedString32Bytes(string s) { } public override string ToString() => ""; public static implicit operator FixedString32Bytes(string s) => default; }
 }

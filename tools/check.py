@@ -21,7 +21,7 @@ CSPROJ = '''<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework><OutputType>Library</OutputType><LangVersion>9.0</LangVersion>
     <Nullable>disable</Nullable><ImplicitUsings>disable</ImplicitUsings><TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <NoWarn>CS0649;CS0414;CS0169;CS8632</NoWarn><EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+    <NoWarn>CS0649;CS0414;CS0169;CS8632</NoWarn><DefineConstants>$(DefineConstants);UNITY_EDITOR</DefineConstants><EnableDefaultCompileItems>true</EnableDefaultCompileItems>
   </PropertyGroup>
 </Project>'''
 WORK = pathlib.Path(tempfile.gettempdir()) / 'pm-check'
