@@ -393,7 +393,9 @@ namespace UnityEngine
         public void SetIKPosition(AvatarIKGoal goal, Vector3 goalPosition) { } public void SetIKRotation(AvatarIKGoal goal, Quaternion goalRotation) { }
         public void SetLookAtWeight(float weight) { } public void SetLookAtPosition(Vector3 lookAtPosition) { }
     }
-    public sealed class AnimationEvent { public string stringParameter; public float floatParameter; public int intParameter; }
+    public class AnimationClip : Object { public float length => 0; }
+    public struct AnimatorClipInfo { public AnimationClip clip => null; public float weight => 0; }
+    public sealed class AnimationEvent { public string stringParameter; public float floatParameter; public int intParameter; public AnimatorClipInfo animatorClipInfo => default; }
 
     public class ScriptableObject : Object { public static T CreateInstance<T>() where T : ScriptableObject => throw null; }
 
@@ -514,6 +516,7 @@ namespace UnityEngine.InputSystem
         public TValue ReadValue<TValue>() where TValue : struct => default;
         public bool IsPressed() => false; public bool WasPressedThisFrame() => false; public bool WasReleasedThisFrame() => false; public bool WasPerformedThisFrame() => false;
         public bool triggered => false; public bool enabled => true; public InputActionPhase phase => default;
+        public InputControl activeControl => null;
         public void Enable() { } public void Disable() { }
         public event Action<CallbackContext> started; public event Action<CallbackContext> performed; public event Action<CallbackContext> canceled;
         public struct CallbackContext { public TValue ReadValue<TValue>() where TValue : struct => default; public bool performed => false; public bool canceled => false; public bool started => false; public InputAction action => null; }
@@ -528,11 +531,13 @@ namespace UnityEngine.InputSystem
     public class InputActionReference : UnityEngine.ScriptableObject { public InputAction action => null; }
     public static class InputSystem { public static InputActionAsset actions { get; set; } }
     public class PlayerInput : UnityEngine.Behaviour { public InputActionAsset actions { get; set; } public string currentControlScheme => ""; public void SwitchCurrentActionMap(string mapNameOrId) { } }
-    public class InputControl { }
-    public class ButtonControl : InputControl { public bool isPressed => false; public bool wasPressedThisFrame => false; }
-    public class Keyboard { public static Keyboard current => null; public ButtonControl escapeKey => null; public ButtonControl spaceKey => null; }
-    public class Mouse { public static Mouse current => null; public ButtonControl leftButton => null; }
-    public class Gamepad { public static Gamepad current => null; public ButtonControl startButton => null; }
+    public class InputControl { public InputDevice device => null; public string name => ""; }
+    public class InputDevice : InputControl { }
+    public class ButtonControl : InputControl { public bool isPressed => false; public bool wasPressedThisFrame => false; public bool wasReleasedThisFrame => false; }
+    public class Keyboard : InputDevice { public static Keyboard current => null; public ButtonControl escapeKey => null; public ButtonControl spaceKey => null; }
+    public class Pointer : InputDevice { }
+    public class Mouse : Pointer { public static Mouse current => null; public ButtonControl leftButton => null; public ButtonControl rightButton => null; }
+    public class Gamepad : InputDevice { public static Gamepad current => null; public ButtonControl startButton => null; }
 }
 
 namespace UnityEngine.Animations.Rigging

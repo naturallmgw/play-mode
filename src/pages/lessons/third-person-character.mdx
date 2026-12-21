@@ -1,0 +1,385 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "A third-person character, and the code that drives it"
+world: p
+module: p1
+meta: about 75 minutes · after lesson 1-1 · 3 scripts · 5-question quiz · 3 exercises
+lede: "You'll build the player most action games start from: a character that runs where you point the stick, turns smoothly to face its direction, jumps an exact height, falls with proper gravity, and is followed by a camera you orbit with the mouse or right stick. Every line of the controller is explained, so you can change how it feels."
+video: 4HpC--2iowE
+videoNote: "Brackeys builds the same camera-relative movement. It uses an older Unity, the old Input Manager and Cinemachine 2, so the menus look different, but the maths for turning toward the camera is exactly what you'll write here."
+more:
+  - u0a1F6BlczE
+next:
+  href: lessons/first-person-character/
+  label: "Next: a first-person character"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Movement that follows the camera
+
+<Fig name="p1-camera-relative" wide caption="<b>Left:</b> the camera is behind and to the left of the player. When you push the stick up, the player runs away from the camera (green), not along the world's Z axis. Pushing right runs to the camera's right (orange). <b>Right:</b> the seven things the controller does every frame." />
+
+A third-person controller comes down to three ideas:
+
+1. **Input is relative to the camera.** The stick says "up", the code turns that into a world direction by adding the camera's yaw (its rotation around the vertical axis). That's why players can steer without thinking, wherever the camera is.
+2. **The character turns smoothly toward where it's going.** Snapping to a new direction looks robotic. `Mathf.SmoothDampAngle` eases the turn over about a tenth of a second.
+3. **Vertical speed is your job.** A `CharacterController` collides and slides along walls, but it has no gravity. You keep a vertical velocity yourself: gravity pulls it down every frame, a jump sets it upward, and landing resets it.
+
+## <span class="sec-tag">Why this component</span>CharacterController or Rigidbody?
+
+Unity gives you two ways to move a character that collides with the world:
+
+| | **CharacterController** | **Rigidbody** with a capsule |
+|---|---|---|
+| How it moves | You call `Move(offset)`; it slides along walls and climbs small steps. | Physics forces and velocity move it. |
+| Gravity and jumping | You write them (a few lines). | Built in. |
+| Feel | Exact and responsive: it does what the code says. | Has momentum; can be pushed and knocked over. |
+| Stairs and slopes | `Step Offset` and `Slope Limit` handle them. | Needs extra work so it doesn't slide or bounce. |
+| Pushed by other objects | No, unless you write it. | Yes. |
+
+Most third- and first-person games want exact control, so this lesson and the next use a `CharacterController`. Lesson 2-5 builds the Rigidbody version for games where the player should be knocked around.
+
+## <span class="sec-tag">Step 1</span>Set up the player
+
+<Steps title="Build the player object">
+
+1. Open your project from lesson 1-1, or make a new **Universal 3D** project. Make sure there's a large ground (a Plane scaled `5, 1, 5`) and add a few cubes as obstacles and a ramp (a cube rotated `-20` on X).
+2. Delete the `Player` capsule from lesson 1-1 if you have it. Create an empty GameObject (**right-click → Create Empty**), name it `Player`, and set its Position to `0, 0, 0`. Its pivot will be at the feet, which makes heights easy to reason about.
+3. With `Player` selected, **Add Component → Character Controller**. Set **Height** `1.8`, **Radius** `0.3`, and **Center** `0, 0.9, 0`, so the capsule sits on the ground with its bottom at the pivot.
+4. Add a visual: **right-click `Player` → 3D Object → Capsule**. Name it `Body`, set Position `0, 0.9, 0` and Scale `0.6, 0.9, 0.6`, and **remove its Capsule Collider** (right-click the component header → Remove Component). The CharacterController is the collider; two colliders on one character fight each other.
+5. Give the body a nose so you can see which way it faces: **right-click `Body` → 3D Object → Cube**, Scale `0.3, 0.2, 0.4`, Position `0, 0.5, 0.45`, and remove its Box Collider too.
+6. Add an empty child of `Player` called `CameraTarget` at Position `0, 1.5, 0`, about shoulder height. The camera will orbit around this point instead of the feet.
+
+</Steps>
+
+<Callout kind="unity" title="Why the pivot goes at the feet">
+With the pivot at the feet, `transform.position.y` is the height of the ground the player stands on, a character model imported later lines up without offsets, and spawn points can sit exactly on the floor. You'll thank yourself in lesson 2-3 when the animated model goes in.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>The orbit camera with Cinemachine
+
+**Cinemachine** is Unity's camera package. Instead of writing camera code you add *Cinemachine cameras*: each one describes a shot (follow this, orbit at this distance), and the real camera's **Cinemachine Brain** blends between them. Unity 6 uses Cinemachine 3, whose menus differ from older tutorials.
+
+<Steps title="Add a FreeLook orbit camera">
+
+1. **Window → Package Manager**, choose **Unity Registry**, find **Cinemachine** and press **Install**.
+2. **GameObject → Cinemachine → Targeted Cameras → FreeLook Camera**. This creates a `CinemachineCamera` with three behaviours: **Orbital Follow** (keeps it on an orbit around the target), **Rotation Composer** (aims it at the target) and **Input Axis Controller** (turns it with the mouse or right stick). Unity also adds a **Cinemachine Brain** to `Main Camera`.
+3. On the new camera, set **Tracking Target** to `CameraTarget`.
+4. In **Orbital Follow**, set **Orbit Style** to **Sphere** and **Radius** to `4`. (Three Ring lets you set different distances when looking from above and below; try it later.)
+5. Press Play and move the mouse. The camera orbits the player. If it doesn't, select the camera, look at **Input Axis Controller**, and check that **Look Orbit X** and **Look Orbit Y** each have an input action; if they're empty, choose **Player/Look** from `InputSystem_Actions` for both.
+6. To stop the camera going through walls, **Add Component → Cinemachine Deoccluder** on the camera. It pulls the camera in front of anything blocking the view.
+
+</Steps>
+
+Nothing has moved the player yet. That's the script's job.
+
+## <span class="sec-tag">Step 3</span>The controller script
+
+Create `ThirdPersonController` in `_Game/Scripts`, paste this in, and add it to `Player`. Then drag `Main Camera` into its **Camera Transform** field. The script reads the **real** camera, not the Cinemachine one: the real camera is where the view actually is.
+
+<Script file="ThirdPersonController.cs" on="Player">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+[RequireComponent(typeof(CharacterController))]
+public class ThirdPersonController : MonoBehaviour
+{
+    [Header("Movement")]
+    [SerializeField] float walkSpeed = 4f;
+    [SerializeField] float sprintSpeed = 7f;
+    [Tooltip("How quickly speed changes, in metres per second, per second.")]
+    [SerializeField] float acceleration = 20f;
+    [Tooltip("Roughly how long a turn takes. Smaller is snappier.")]
+    [SerializeField] float turnSmoothTime = 0.1f;
+
+    [Header("Jumping and gravity")]
+    [SerializeField] float jumpHeight = 1.2f;
+    [SerializeField] float gravity = -20f;
+
+    [Header("References")]
+    [SerializeField] Transform cameraTransform;
+
+    CharacterController controller;
+    InputAction moveAction, jumpAction, sprintAction;
+
+    float speed;          // current ground speed
+    float verticalSpeed;  // up is positive
+    float turnVelocity;   // used by SmoothDampAngle between frames
+
+    // Read by other scripts, such as the animation script in lesson 2-3.
+    public float Speed => speed;
+    public bool IsGrounded => controller.isGrounded;
+    public float VerticalSpeed => verticalSpeed;
+
+    void Awake()
+    {
+        controller = GetComponent<CharacterController>();
+        if (cameraTransform == null) cameraTransform = Camera.main.transform;
+    }
+
+    void Start()
+    {
+        moveAction = InputSystem.actions.FindAction("Move");
+        jumpAction = InputSystem.actions.FindAction("Jump");
+        sprintAction = InputSystem.actions.FindAction("Sprint");
+    }
+
+    void Update()
+    {
+        Vector2 input = Vector2.ClampMagnitude(moveAction.ReadValue<Vector2>(), 1f);
+        bool hasInput = input.sqrMagnitude > 0.01f;
+
+        // 1. Ground speed eases toward the speed we want.
+        float wanted = hasInput ? (sprintAction.IsPressed() ? sprintSpeed : walkSpeed) * input.magnitude : 0f;
+        speed = Mathf.MoveTowards(speed, wanted, acceleration * Time.deltaTime);
+
+        // 2. Turn toward the stick direction, measured from the camera.
+        if (hasInput)
+        {
+            float targetAngle = Mathf.Atan2(input.x, input.y) * Mathf.Rad2Deg + cameraTransform.eulerAngles.y;
+            float angle = Mathf.SmoothDampAngle(transform.eulerAngles.y, targetAngle, ref turnVelocity, turnSmoothTime);
+            transform.rotation = Quaternion.Euler(0f, angle, 0f);
+        }
+
+        // 3. Gravity and jumping.
+        if (controller.isGrounded && verticalSpeed < 0f)
+        {
+            verticalSpeed = -2f; // a small push down keeps isGrounded reliable on slopes
+        }
+        if (controller.isGrounded && jumpAction.WasPressedThisFrame())
+        {
+            verticalSpeed = Mathf.Sqrt(2f * -gravity * jumpHeight);
+        }
+        verticalSpeed += gravity * Time.deltaTime;
+
+        // 4. One Move call per frame: forward at our speed, plus vertical speed.
+        Vector3 velocity = transform.forward * speed + Vector3.up * verticalSpeed;
+        controller.Move(velocity * Time.deltaTime);
+    }
+}
+```
+</Script>
+
+Press Play. Run around, climb the ramp, jump on a box. Change **Turn Smooth Time**, **Acceleration** and **Gravity** while playing until it feels right, note the values, stop, and type them in.
+
+## <span class="sec-tag">Line by line</span>What the controller does
+
+### Reading input
+
+`moveAction.ReadValue<Vector2>()` returns the stick or <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> as `(x, y)`. Diagonal keys give `(1, 1)`, which is about 1.41 long, so diagonal running would be 41% faster. `Vector2.ClampMagnitude(..., 1f)` caps the length at 1 while keeping a half-pushed stick at half length, so analogue walking still works.
+
+### Speed with acceleration
+
+Instead of jumping straight to full speed, `Mathf.MoveTowards(speed, wanted, acceleration * Time.deltaTime)` moves `speed` toward `wanted` by at most `acceleration × deltaTime` each frame. At 20 m/s², reaching 7 m/s takes 0.35 s. Lower values feel heavy; higher values feel snappy. It's also what makes the animations in lesson 2-3 blend smoothly, because they read this speed.
+
+### The angle
+
+`Mathf.Atan2(input.x, input.y)` gives the stick's angle in radians, measured clockwise from "up": 0 for up, 90° for right, 180° for down. Note the order, `x` then `y`: that's what makes 0° point forward, matching Unity's convention that a rotation of 0 faces +Z. Multiply by `Mathf.Rad2Deg` for degrees, then add `cameraTransform.eulerAngles.y`, the camera's yaw. Now "up" means "away from the camera", as in the figure.
+
+### Turning smoothly
+
+`Mathf.SmoothDampAngle(current, target, ref turnVelocity, turnSmoothTime)` moves an angle toward a target like a spring with no overshoot. It's the angle version of `SmoothDamp`, so it knows that 350° and 10° are only 20° apart and turns the short way. `turnVelocity` has to survive between frames, which is why it's a field passed by `ref`: the method reads it and writes the new value back.
+
+<Callout kind="core" title="Why Quaternion.Euler(0, angle, 0)">
+Rotations in Unity are stored as quaternions, which avoid the problems of angles (like gimbal lock) but are hard to read. You never need to build one by hand: `Quaternion.Euler(x, y, z)` makes one from angles in degrees. Rotating only around Y keeps the character upright whatever happens.
+</Callout>
+
+### Gravity and the jump
+
+`verticalSpeed` is metres per second, positive up. Each frame gravity changes it by `gravity × deltaTime`. Two details make it behave:
+
+- **Grounded means `-2`, not `0`.** `isGrounded` is only true if the last `Move` touched the ground below. With zero downward speed the capsule hovers a hair above the ground on some frames and `isGrounded` flickers, so jumps get ignored and walking down slopes makes the player bounce. A constant small push down keeps it touching.
+- **Jump speed comes from the height.** From the physics of falling, a body thrown upward at speed *v* rises to *v²/2g*. Solving for *v* gives `Mathf.Sqrt(2f * -gravity * jumpHeight)`. Now **Jump Height** in the Inspector means metres, and changing gravity keeps the same height (just a faster or floatier jump).
+
+<Callout kind="tip" title="Gravity is stronger than real life on purpose">
+Real gravity is 9.81 m/s². Most games use 15 to 30 for the player, because real jumps feel slow and floaty on screen. Many also make falling faster than rising: multiply gravity by 1.5 to 2 while `verticalSpeed` is below zero. Exercise 1 tries it.
+</Callout>
+
+### One Move per frame
+
+`controller.Move` moves the capsule, sliding along anything it hits, and is the only thing that updates `isGrounded` and the controller's collision flags. Call it once per frame with everything combined. Two calls per frame (one for walking, one for gravity) is a classic bug: `isGrounded` then reflects only the second.
+
+## <span class="sec-tag">Step 4</span>Lock the cursor
+
+In third and first person the mouse should turn the camera, not move a pointer around the screen. Lock the cursor while playing and release it with <kbd>Esc</kbd>.
+
+<Script file="CursorLock.cs" on="any object, such as Player">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class CursorLock : MonoBehaviour
+{
+    void Start()
+    {
+        Lock(true);
+    }
+
+    void Update()
+    {
+        if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame) Lock(false);
+        if (Mouse.current != null && Mouse.current.leftButton.wasPressedThisFrame && Cursor.lockState != CursorLockMode.Locked) Lock(true);
+    }
+
+    static void Lock(bool locked)
+    {
+        Cursor.lockState = locked ? CursorLockMode.Locked : CursorLockMode.None;
+        Cursor.visible = !locked;
+    }
+}
+```
+</Script>
+
+`Keyboard.current` and `Mouse.current` read devices directly. That's fine for a debug-style key like this. For game actions, keep using the actions asset, so players can use a gamepad and rebind keys.
+
+<Callout kind="unity" title="In the editor, Esc is special">
+In the editor, <kbd>Esc</kbd> always frees the cursor so you can reach the editor's buttons. Click the Game view to lock it again; the script above does that for you.
+</Callout>
+
+## <span class="sec-tag">Step 5</span>The Inspector settings that matter
+
+| Component | Setting | Good start | What it does |
+|---|---|---|---|
+| Character Controller | Slope Limit | 45 | Steepest slope, in degrees, the player can walk up. |
+| | Step Offset | 0.3 | Tallest step it climbs without jumping. Keep it below the controller's radius plus a bit. |
+| | Skin Width | 0.03 | A thin shell to avoid getting stuck. About 10% of the radius. |
+| | Min Move Distance | 0 | Leave at 0, or slow movement gets ignored. |
+| ThirdPersonController | Turn Smooth Time | 0.1 | 0.05 is snappy, 0.2 is heavy. |
+| | Jump Height | 1.2 | Metres. Make level gaps and ledges fit it. |
+| Orbital Follow | Radius | 4 | Distance from the target. Closer feels more intense. |
+| Rotation Composer | Damping | 0.5 | How lazily the aim catches up. 0 keeps the target dead centre. |
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| The player runs the wrong way after the camera turns. | **Camera Transform** points at the Cinemachine camera or is empty with no `MainCamera` tag. | Drag `Main Camera` in, or tag your camera `MainCamera`. |
+| Jumping only works sometimes. | `isGrounded` flickers. | Keep the `-2f` push; make sure there's only one `Move` call. |
+| The player sinks into or floats above the ground. | The CharacterController's **Center** doesn't match the pivot. | With the pivot at the feet, Center Y is half the Height. |
+| The player shakes when walking into a wall. | The body has its own collider. | Remove colliders from the visual children. |
+| The camera turns but jerks. | The camera updates before the player moves. | On `Main Camera`'s Cinemachine Brain set **Update Method** to **Late Update** (the default). |
+| Mouse turns the camera too fast or slow. | Input gain. | On the camera's **Input Axis Controller**, change **Gain** for Look Orbit X and Y. |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why does the controller add the camera\'s yaw to the stick angle?', o:['To make the camera follow the player','So "up" on the stick means away from the camera, wherever the camera is','Because Atan2 returns angles relative to the camera','To stop the character from turning'], a:1, w:'The stick angle alone is measured from world +Z. Adding the camera\'s Y rotation measures it from where the camera looks, which is what players expect.'},
+  {q:'While grounded, why is verticalSpeed set to -2 instead of 0?', o:['To make falling faster','A constant small push down keeps the capsule touching the ground so isGrounded stays true','Because 0 would cancel the jump','CharacterController ignores zero'], a:1, w:'isGrounded is only true if the last Move hit the ground below. A small downward speed keeps that contact on flat ground and slopes.'},
+  {q:'Jump Height is 1.2 and gravity is -20. What does the code set verticalSpeed to when jumping?', o:['1.2','24','Mathf.Sqrt(48), about 6.9','-20 times 1.2'], a:2, w:'v = sqrt(2 * g * h) = sqrt(2 * 20 * 1.2) = sqrt(48), about 6.93 m/s, which rises exactly 1.2 m.'},
+  {q:'Why is turnVelocity a field and not a local variable inside Update?', o:['Fields are faster','SmoothDampAngle needs to remember its current turning speed from one frame to the next','The Inspector needs to show it','Local variables cannot be passed with ref'], a:1, w:'SmoothDampAngle uses and updates the velocity each call. A local variable would reset to zero every frame and the smoothing would break.'},
+  {q:'A student moves the player with one Move call for walking and a second for gravity. What goes wrong?', o:['Nothing; it is the same','The player moves twice as fast','isGrounded only reflects the last Move, so grounding and jumping become unreliable','Unity throws an exception'], a:2, w:'Each Move resets the collision flags. Combine everything into one velocity and call Move once per frame.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Better jumps: coyote time and faster falling
+
+Platform games forgive the player: you can still jump for a moment after running off a ledge (coyote time), and you fall faster than you rise, which feels snappier. Add both.
+
+<details>
+<summary>Show a solution</summary>
+
+Remember when the player was last grounded, and allow a jump within a short window. Only the changed parts of `ThirdPersonController` are shown: add the two fields, and replace the gravity and jumping block in `Update`.
+
+```csharp
+[SerializeField] float coyoteTime = 0.12f;
+[SerializeField] float fallMultiplier = 1.8f;
+float lastGroundedTime = -1f;
+
+// 3. Gravity and jumping, with coyote time and a faster fall.
+if (controller.isGrounded)
+{
+    lastGroundedTime = Time.time;
+    if (verticalSpeed < 0f) verticalSpeed = -2f;
+}
+bool canJump = Time.time - lastGroundedTime <= coyoteTime;
+if (canJump && jumpAction.WasPressedThisFrame())
+{
+    verticalSpeed = Mathf.Sqrt(2f * -gravity * jumpHeight);
+    lastGroundedTime = -1f; // stops a second jump inside the window
+}
+float g = verticalSpeed < 0f ? gravity * fallMultiplier : gravity;
+verticalSpeed += g * Time.deltaTime;
+```
+</details>
+
+### 2. Push crates
+
+A `CharacterController` doesn't push Rigidbodies by itself. Add a Rigidbody to a cube, then write `OnControllerColliderHit` so the player shoves it when walking into it, but not when standing on it.
+
+<details>
+<summary>Show a solution</summary>
+
+Unity calls `OnControllerColliderHit` on the player's scripts for every collider `Move` touches.
+
+<Script file="PushRigidbodies.cs" on="Player">
+```csharp
+using UnityEngine;
+
+public class PushRigidbodies : MonoBehaviour
+{
+    [SerializeField] float pushPower = 2f;
+
+    void OnControllerColliderHit(ControllerColliderHit hit)
+    {
+        Rigidbody body = hit.collider.attachedRigidbody;
+        if (body == null || body.isKinematic) return;
+
+        // Ignore things below us, such as a crate we are standing on.
+        if (hit.moveDirection.y < -0.3f) return;
+
+        Vector3 pushDir = new Vector3(hit.moveDirection.x, 0f, hit.moveDirection.z);
+        body.linearVelocity = pushDir * pushPower;
+    }
+}
+```
+</Script>
+
+Unity 6 calls the Rigidbody's speed `linearVelocity`; older tutorials say `velocity`, which still works but is marked obsolete.
+</details>
+
+### 3. Aiming mode: face where the camera looks
+
+Shooters let you aim: while the **Aim** button is held, the character faces the camera's direction and walks sideways (strafes) instead of turning to run. Add an `aiming` mode that does this. The template's actions don't have **Aim**, so add an action called `Aim` to the **Player** map of `InputSystem_Actions`, bound to the right mouse button and the left trigger.
+
+<details>
+<summary>Show a solution</summary>
+
+When aiming, the facing comes from the camera and the movement direction comes from the stick, measured from the camera. So the two separate. Replace steps 2 and 4 in `Update`:
+
+```csharp
+// in Start: aimAction = InputSystem.actions.FindAction("Aim");
+InputAction aimAction;
+Vector3 moveDirection;
+
+// 2. Facing and direction.
+float camYaw = cameraTransform.eulerAngles.y;
+bool aiming = aimAction != null && aimAction.IsPressed();
+if (aiming)
+{
+    float face = Mathf.SmoothDampAngle(transform.eulerAngles.y, camYaw, ref turnVelocity, 0.05f);
+    transform.rotation = Quaternion.Euler(0f, face, 0f);
+}
+if (hasInput)
+{
+    float targetAngle = Mathf.Atan2(input.x, input.y) * Mathf.Rad2Deg + camYaw;
+    moveDirection = Quaternion.Euler(0f, targetAngle, 0f) * Vector3.forward;
+    if (!aiming)
+    {
+        float angle = Mathf.SmoothDampAngle(transform.eulerAngles.y, targetAngle, ref turnVelocity, turnSmoothTime);
+        transform.rotation = Quaternion.Euler(0f, angle, 0f);
+    }
+}
+
+// 4. Move along moveDirection instead of transform.forward.
+Vector3 velocity = moveDirection * speed + Vector3.up * verticalSpeed;
+controller.Move(velocity * Time.deltaTime);
+```
+
+Lower `walkSpeed` while aiming for a heavier feel. Lesson 3-1 builds on this mode to aim a gun.
+</details>

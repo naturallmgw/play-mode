@@ -1,0 +1,377 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "A first-person character, and the code that drives it"
+world: p
+module: p2
+meta: about 70 minutes · after lesson 2-1 · 2 scripts · 5-question quiz · 3 exercises
+lede: "In first person the camera is the player's eyes. You'll split looking into a body that turns left and right and a head that tilts up and down, handle mouse and gamepad at the right speeds, then add walking, sprinting, jumping, crouching under low ceilings and a gentle head bob."
+video: f473C43s8nE
+videoNote: "Dave's ten-minute version uses a Rigidbody instead of a CharacterController, which makes a good comparison with this lesson: watch how he handles drag and ground checks that the CharacterController does for you."
+more:
+  - _QajrabyTJc
+next:
+  href: lessons/player-animations/
+  label: "Next: movement animations"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Body turns, head tilts
+
+<Fig name="p2-first-person" wide caption="<b>Left:</b> mouse left and right turns the whole <code>Player</code> around Y (yaw). Mouse up and down tilts only <code>CameraHolder</code> around X (pitch). <b>Right:</b> pitch is clamped so you can't look past straight up or straight down." />
+
+The key ideas:
+
+1. **Yaw on the body, pitch on the head.** If you tilted the whole player to look down, "forward" would point into the ground and you'd walk into it. Keeping the body upright means `transform.forward` is always flat.
+2. **Mouse and stick are different kinds of input.** A mouse reports how far it moved since the last frame; a stick reports where it's held. One is already "per frame", the other needs `Time.deltaTime`.
+3. **Movement is relative to the body.** Unlike third person, there's no turning toward the input: <kbd>W</kbd> always walks where you look, and <kbd>A</kbd> and <kbd>D</kbd> strafe.
+
+## <span class="sec-tag">Step 1</span>Set up the player
+
+<Steps title="Build the first-person rig">
+
+1. Start from your playground with a ground, some cubes and a ramp. Add a low beam to crouch under: a cube at Position `0, 1.45, 6`, Scale `4, 0.3, 0.5`, so the gap under it is about 1.3 m.
+2. Create an empty `Player` at `0, 0, 0`. Add a **Character Controller** with Height `1.8`, Radius `0.35`, Center `0, 0.9, 0`.
+3. Add a child capsule `Body` at `0, 0.9, 0`, Scale `0.7, 0.9, 0.7`, and remove its collider. You won't see it in first person, but other cameras, mirrors and shadows will.
+4. Add an empty child of `Player` called `CameraHolder` at Position `0, 1.6, 0`, eye height.
+5. Drag `Main Camera` onto `CameraHolder` so it becomes its child, then set its Position and Rotation to `0, 0, 0`. If you added Cinemachine in lesson 2-1, delete the Cinemachine camera and remove the Cinemachine Brain from `Main Camera`; first person doesn't need them.
+6. On the camera set **Field of View** to `75` and **Clipping Planes → Near** to `0.05`, so walls don't vanish when you press your face against them.
+
+</Steps>
+
+<Callout kind="unity" title="Field of view is vertical in Unity">
+Unity's Field of View is the vertical angle. A vertical 75° is about 103° horizontal on a 16:9 screen, a common default for PC shooters. Console games often use less; players who get motion sick prefer more. Lesson 5-2 adds it to the settings menu.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>The controller
+
+Create `FirstPersonController`, paste it in, add it to `Player` and drag `CameraHolder` into **Camera Holder**. Add the `CursorLock` script from lesson 2-1 too.
+
+<Script file="FirstPersonController.cs" on="Player">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+[RequireComponent(typeof(CharacterController))]
+public class FirstPersonController : MonoBehaviour
+{
+    [Header("Looking")]
+    [SerializeField] Transform cameraHolder;
+    [Tooltip("Degrees per pixel of mouse movement.")]
+    [SerializeField] float mouseSensitivity = 0.1f;
+    [Tooltip("Degrees per second with the stick fully pushed.")]
+    [SerializeField] float stickSensitivity = 180f;
+    [SerializeField] float maxPitch = 85f;
+
+    [Header("Moving")]
+    [SerializeField] float walkSpeed = 4.5f;
+    [SerializeField] float sprintSpeed = 7f;
+    [SerializeField] float crouchSpeed = 2.2f;
+    [SerializeField] float acceleration = 30f;
+
+    [Header("Jumping and gravity")]
+    [SerializeField] float jumpHeight = 1.1f;
+    [SerializeField] float gravity = -20f;
+
+    [Header("Crouching")]
+    [SerializeField] float standHeight = 1.8f;
+    [SerializeField] float crouchHeight = 1.1f;
+    [SerializeField] float crouchTransitionSpeed = 8f;
+    [SerializeField] LayerMask ceilingLayers = ~0; // ~0 means every layer
+
+    [Header("Head bob")]
+    [SerializeField] float bobAmount = 0.05f;
+    [SerializeField] float bobFrequency = 1.8f; // steps per metre, roughly
+
+    CharacterController controller;
+    InputAction moveAction, lookAction, jumpAction, sprintAction, crouchAction;
+
+    float pitch;
+    Vector3 horizontalVelocity;
+    float verticalSpeed;
+    float currentHeight;
+    float eyeOffset;      // eye height below the top of the capsule
+    float bobDistance;    // metres walked, drives the bob
+    bool crouching;
+
+    public bool IsCrouching => crouching;
+    public float Speed => horizontalVelocity.magnitude;
+
+    void Awake()
+    {
+        controller = GetComponent<CharacterController>();
+        currentHeight = standHeight;
+        eyeOffset = standHeight - cameraHolder.localPosition.y;
+    }
+
+    void Start()
+    {
+        moveAction = InputSystem.actions.FindAction("Move");
+        lookAction = InputSystem.actions.FindAction("Look");
+        jumpAction = InputSystem.actions.FindAction("Jump");
+        sprintAction = InputSystem.actions.FindAction("Sprint");
+        crouchAction = InputSystem.actions.FindAction("Crouch");
+    }
+
+    void Update()
+    {
+        Look();
+        Crouch();
+        Move();
+        HeadBob();
+    }
+
+    void Look()
+    {
+        Vector2 look = lookAction.ReadValue<Vector2>();
+
+        // A mouse gives pixels moved this frame; a stick gives a direction held.
+        bool fromMouse = lookAction.activeControl != null && lookAction.activeControl.device is Mouse;
+        Vector2 degrees = fromMouse ? look * mouseSensitivity : look * stickSensitivity * Time.deltaTime;
+
+        transform.Rotate(0f, degrees.x, 0f);                          // yaw: the whole body
+        pitch = Mathf.Clamp(pitch - degrees.y, -maxPitch, maxPitch);  // mouse up means look up
+        cameraHolder.localRotation = Quaternion.Euler(pitch, 0f, 0f);  // pitch: the head only
+    }
+
+    void Crouch()
+    {
+        bool wantCrouch = crouchAction.IsPressed();
+        if (wantCrouch) crouching = true;
+        else if (crouching && HasRoomToStand()) crouching = false;
+
+        float target = crouching ? crouchHeight : standHeight;
+        currentHeight = Mathf.MoveTowards(currentHeight, target, crouchTransitionSpeed * Time.deltaTime);
+        controller.height = currentHeight;
+        controller.center = new Vector3(0f, currentHeight / 2f, 0f);
+
+        Vector3 eye = cameraHolder.localPosition;
+        eye.y = currentHeight - eyeOffset;
+        cameraHolder.localPosition = eye;
+    }
+
+    bool HasRoomToStand()
+    {
+        // Cast a sphere up from the top of the crouched capsule to standing height.
+        float radius = controller.radius * 0.9f;
+        Vector3 start = transform.position + Vector3.up * (currentHeight - radius);
+        float distance = standHeight - currentHeight + 0.05f;
+        return !Physics.SphereCast(start, radius, Vector3.up, out RaycastHit _, distance, ceilingLayers);
+    }
+
+    void Move()
+    {
+        Vector2 input = Vector2.ClampMagnitude(moveAction.ReadValue<Vector2>(), 1f);
+
+        float speed = crouching ? crouchSpeed : (sprintAction.IsPressed() && input.y > 0.1f ? sprintSpeed : walkSpeed);
+        Vector3 wanted = (transform.right * input.x + transform.forward * input.y) * speed;
+        horizontalVelocity = Vector3.MoveTowards(horizontalVelocity, wanted, acceleration * Time.deltaTime);
+
+        if (controller.isGrounded && verticalSpeed < 0f) verticalSpeed = -2f;
+        if (controller.isGrounded && !crouching && jumpAction.WasPressedThisFrame())
+        {
+            verticalSpeed = Mathf.Sqrt(2f * -gravity * jumpHeight);
+        }
+        verticalSpeed += gravity * Time.deltaTime;
+
+        controller.Move((horizontalVelocity + Vector3.up * verticalSpeed) * Time.deltaTime);
+    }
+
+    void HeadBob()
+    {
+        Transform cam = cameraHolder.GetChild(0);
+        float speed = horizontalVelocity.magnitude;
+        if (controller.isGrounded && speed > 0.1f)
+        {
+            bobDistance += speed * Time.deltaTime;
+            float offset = Mathf.Sin(bobDistance * bobFrequency * Mathf.PI) * bobAmount * Mathf.Clamp01(speed / walkSpeed);
+            cam.localPosition = new Vector3(0f, offset, 0f);
+        }
+        else
+        {
+            cam.localPosition = Vector3.MoveTowards(cam.localPosition, Vector3.zero, Time.deltaTime);
+        }
+    }
+}
+```
+</Script>
+
+Play it: look around, walk, sprint with <kbd>Shift</kbd>, jump with <kbd>Space</kbd>, and hold <kbd>C</kbd> to crouch under the beam. Let go of <kbd>C</kbd> while under it and you stay crouched until you're clear.
+
+## <span class="sec-tag">Line by line</span>How it works
+
+### Looking, and why mouse and stick differ
+
+`Look` is bound to the mouse's **delta** (pixels moved since the last frame) and the gamepad's right stick (a value from -1 to 1 for as long as it's held). Treat them the same and one of them is wrong:
+
+- Multiply mouse delta by `Time.deltaTime` and looking slows down when the frame rate rises, because each frame's delta is smaller and the frame time is smaller too. Mouse delta is already the movement for this frame, so it only needs a sensitivity in degrees per pixel.
+- A stick held halfway gives `0.5` every frame. Without `Time.deltaTime` the camera would spin faster on a faster computer. So stick input becomes degrees per second, times the frame time.
+
+`lookAction.activeControl.device is Mouse` asks which device produced the latest value. That `is` is C#'s type test: it's true when the device object is a `Mouse` (or a subclass of it).
+
+### Yaw and pitch
+
+`transform.Rotate(0f, degrees.x, 0f)` adds yaw to the body. Pitch is kept in a field instead of read back from the transform, because Unity reports angles as 0 to 360: looking slightly up reads as 355°, and clamping that would snap you to 85° down. Keeping our own `pitch` between -85 and 85 avoids the problem entirely.
+
+Note `pitch - degrees.y`: moving the mouse up gives a positive `y`, and in Unity a **negative** rotation around X tilts the view up. If you want inverted look, use `+` and make it a setting.
+
+### Moving relative to where you face
+
+`transform.right * input.x + transform.forward * input.y` builds a direction from the body's own axes. Because the body never pitches, `forward` stays flat even while you look at the sky, so you don't walk slower looking up. The whole velocity eases with `Vector3.MoveTowards`, which gives a short start and stop. Sprint only applies while moving forward: sprinting backwards feels wrong in most shooters.
+
+### Crouching under things
+
+Crouching changes three things together: the controller's `height`, its `center` (half the height, so the feet stay on the ground) and the eye height. `eyeOffset` remembers how far the eyes are below the top of the head, so the camera drops by the same amount as the capsule.
+
+Standing up is the dangerous part: grow the capsule under a beam and the controller is stuck inside it. `HasRoomToStand` casts a sphere slightly narrower than the capsule from the top of the crouched capsule up to standing height. If it hits anything on `ceilingLayers`, you stay down. A sphere cast is a "thick ray": it finds things a thin ray would slip past, like the edge of a beam over your shoulder.
+
+<Callout kind="core" title="Why out RaycastHit _ ">
+`Physics.SphereCast` returns `true` or `false` and also hands back details through an `out` parameter. Here only the yes or no matters, so the `_` discard tells C# you're ignoring the details. Key of C#'s module on methods covers `out` parameters.
+</Callout>
+
+### Head bob
+
+The bob follows **distance walked**, not time, so it matches your steps whatever your speed. `Mathf.Sin(distance × frequency × π)` goes up and down once every `1 / frequency` metres; at 1.8 that's a dip about every 0.55 m, close to a walking step. It moves the camera, not `CameraHolder`, so it never fights the crouch height. Some players get motion sick from bob, so always offer a way to turn it off: set **Bob Amount** to 0.
+
+## <span class="sec-tag">Doing it with Cinemachine instead</span>Another way to build the head
+
+The rig above is plain and easy to follow. You can also put a `CinemachineCamera` on `CameraHolder` with a **Pan Tilt** behaviour and an **Input Axis Controller**, and let Cinemachine read the look input. It's handy when you want to blend into cutscene cameras or add recoil with impulses later. The body still needs yaw from your script, so many games keep the code version and add Cinemachine only for effects.
+
+## <span class="sec-tag">Settings</span>The numbers that change the feel
+
+| Setting | Try | Effect |
+|---|---|---|
+| Mouse Sensitivity | 0.05 to 0.2 | Degrees per pixel. Let players change it; aim for "one full turn per arm swipe". |
+| Acceleration | 15 to 60 | Low feels floaty and slippery; high feels instant, like most arena shooters. |
+| Walk Speed / Sprint Speed | 4.5 / 7 | Real walking is about 1.4 m/s, but games run faster so spaces don't feel huge. |
+| Jump Height | 1 to 1.3 | Make sure your level's ledges and boxes fit it. |
+| Crouch Height | 1.1 | Must be lower than your shortest crawl space. |
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Looking up and down is backwards. | Sign of the pitch change. | Use `pitch - degrees.y` for normal look, `+` for inverted. |
+| The camera can roll or flip upside down. | Pitch applied to the body, or not clamped. | Put pitch on `CameraHolder` only, and clamp it. |
+| You walk into the ground when looking down. | Movement uses the camera's forward. | Use the body's `transform.forward`, which stays flat. |
+| Look speed changes with frame rate. | Mouse delta multiplied by `Time.deltaTime`. | Only scale stick input by delta time. |
+| You get stuck when standing under something. | No ceiling check, or the check hits the player's own collider. | Use `HasRoomToStand`; put the player on its own layer and leave it out of **Ceiling Layers**. |
+| Gamepad look is too slow or fast. | Stick sensitivity. | Change **Stick Sensitivity**; 120 to 250 degrees per second is typical. |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why does the script turn the whole Player for yaw but only CameraHolder for pitch?', o:['It is faster to rotate a child','So the body never tilts and its forward direction stays flat for walking','Because CharacterController cannot rotate around Y','Unity requires the camera to be a child'], a:1, w:'Pitch on the head and yaw on the body keep transform.forward level, so looking down never makes you walk into the floor.'},
+  {q:'Mouse look feels slower at 144 frames per second than at 60. What is the likely mistake?', o:['Sensitivity is too low','Mouse delta is being multiplied by Time.deltaTime','Pitch is not clamped','The camera FOV is too high'], a:1, w:'Mouse delta is already movement per frame. Multiplying by deltaTime shrinks it more at high frame rates.'},
+  {q:'Why does the script keep its own pitch field instead of reading cameraHolder.localEulerAngles.x?', o:['Reading transforms is slow','Unity reports angles from 0 to 360, so looking slightly up reads as about 355 and clamping breaks','localEulerAngles cannot be read','It needs pitch in radians'], a:1, w:'A value like 355 would be clamped to 85, snapping the view downward. A field kept between -85 and 85 avoids that.'},
+  {q:'What does HasRoomToStand use, and why?', o:['A Raycast, because it is the cheapest','A SphereCast upward, so a beam off to the side of the head is also found','OverlapSphere at the feet','The CharacterController collision flags'], a:1, w:'A sphere cast sweeps a thick ray, matching the width of the capsule, so it finds obstacles a thin ray would miss.'},
+  {q:'When crouching, why does the script also change controller.center?', o:['To make the player move slower','To keep the bottom of the capsule on the ground when the height shrinks','Because the CharacterController requires it every frame','To move the camera'], a:1, w:'With the pivot at the feet, center must be half the height. Otherwise the capsule shrinks around its middle and the player floats.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Sensitivity that survives a restart
+
+Save `mouseSensitivity` with `PlayerPrefs` so a settings menu (lesson 5-1) can change it and the game remembers it. Write `SetSensitivity(float)` and load the value in `Start`.
+
+<details>
+<summary>Show a solution</summary>
+
+`PlayerPrefs` stores small values per user on the device. Add these to `FirstPersonController`:
+
+```csharp
+const string SensitivityKey = "mouse_sensitivity";
+
+public void SetSensitivity(float degreesPerPixel)
+{
+    mouseSensitivity = degreesPerPixel;
+    PlayerPrefs.SetFloat(SensitivityKey, degreesPerPixel);
+}
+
+// at the end of Start:
+mouseSensitivity = PlayerPrefs.GetFloat(SensitivityKey, mouseSensitivity);
+```
+
+The second argument of `GetFloat` is the value to use when nothing is saved yet, so the Inspector value stays the default.
+</details>
+
+### 2. Lean left and right
+
+Add leaning: while <kbd>Q</kbd> or <kbd>E</kbd> is held, tilt the camera 12° around its forward axis and slide it 0.3 m sideways, easing in and out. Add two actions, `LeanLeft` and `LeanRight`, to the **Player** map.
+
+<details>
+<summary>Show a solution</summary>
+
+Lean is a roll on the camera, on top of the bob. Keep a value from -1 to 1 and ease it.
+
+<Script file="Lean.cs" on="Player">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class Lean : MonoBehaviour
+{
+    [SerializeField] Transform cameraHolder;
+    [SerializeField] float angle = 12f;
+    [SerializeField] float offset = 0.3f;
+    [SerializeField] float speed = 6f;
+
+    InputAction leftAction, rightAction;
+    float lean; // -1 left, 0 upright, 1 right
+
+    void Start()
+    {
+        leftAction = InputSystem.actions.FindAction("LeanLeft");
+        rightAction = InputSystem.actions.FindAction("LeanRight");
+    }
+
+    void LateUpdate()
+    {
+        float target = (rightAction.IsPressed() ? 1f : 0f) - (leftAction.IsPressed() ? 1f : 0f);
+        lean = Mathf.MoveTowards(lean, target, speed * Time.deltaTime);
+
+        Transform cam = cameraHolder.GetChild(0);
+        cam.localRotation = Quaternion.Euler(0f, 0f, -lean * angle);
+        Vector3 p = cam.localPosition;
+        p.x = lean * offset;
+        cam.localPosition = p;
+    }
+}
+```
+</Script>
+
+It runs in `LateUpdate`, after `FirstPersonController.Update` has set the bob, and only touches X so the bob's Y survives. A stricter version would check for walls before sliding the camera sideways, the same way `HasRoomToStand` checks the ceiling.
+</details>
+
+### 3. Footsteps
+
+Play a footstep sound every time the head bob reaches the bottom of its wave. Add an `AudioSource` to the player and an array of a few step clips, and pick a random one each step with a small random pitch change.
+
+<details>
+<summary>Show a solution</summary>
+
+The bottom of the wave is the moment the sine stops falling and starts rising. Remember last frame's value and whether it was falling. Add to `FirstPersonController`:
+
+```csharp
+[SerializeField] AudioSource feet;
+[SerializeField] AudioClip[] stepClips;
+float lastSine;
+bool wasFalling;
+
+// inside HeadBob, in the walking branch:
+float sine = Mathf.Sin(bobDistance * bobFrequency * Mathf.PI);
+bool falling = sine < lastSine;
+if (wasFalling && !falling && sine < 0f && stepClips.Length > 0)
+{
+    feet.pitch = Random.Range(0.9f, 1.1f);
+    feet.PlayOneShot(stepClips[Random.Range(0, stepClips.Length)]);
+}
+wasFalling = falling;
+lastSine = sine;
+```
+
+`Random.Range` with two ints excludes the maximum, so `Random.Range(0, stepClips.Length)` is always a valid index. With two floats it includes both ends.
+</details>

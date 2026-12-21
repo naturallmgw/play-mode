@@ -112,21 +112,21 @@
   if (scene) {
     var NS = 'http://www.w3.org/2000/svg';
     var grid = $('#edGrid'), player = $('#edPlayer'), enemy = $('#edEnemy'), bullets = $('#edBullets');
-    var HOR = 92, CX = 210, F = 300, CAMY = 2.2, CAMZ = -7;
-    function proj(x, z) { var dz = z - CAMZ; return [CX + F * x / dz, HOR + F * CAMY / dz, 9 / dz]; }
-    for (var i = -6; i <= 6; i++) {
-      var a = proj(i, -2), b = proj(i, 14), l = document.createElementNS(NS, 'line');
+    var HOR = 70, CX = 210, F = 430, CAMY = 2.4, CAMZ = -4.5;
+    function proj(x, z) { var dz = z - CAMZ; return [CX + F * x / dz, HOR + F * CAMY / dz, 11 / dz]; }
+    for (var i = -7; i <= 7; i++) {
+      var a = proj(i, -1.5), b = proj(i, 16), l = document.createElementNS(NS, 'line');
       l.setAttribute('x1', a[0]); l.setAttribute('y1', a[1]); l.setAttribute('x2', b[0]); l.setAttribute('y2', b[1]); grid.appendChild(l);
     }
-    for (var j = -2; j <= 14; j++) {
-      var c = proj(-6, j), d = proj(6, j), m = document.createElementNS(NS, 'line');
+    for (var j = -1; j <= 16; j++) {
+      var c = proj(-7, j), d = proj(7, j), m = document.createElementNS(NS, 'line');
       m.setAttribute('x1', c[0]); m.setAttribute('y1', c[1]); m.setAttribute('x2', d[0]); m.setAttribute('y2', d[1]); grid.appendChild(m);
     }
     var playBtn = $('#edPlay'), st = $('#edSt'), log = $('#edLog'), px = $('#px'), pz = $('#pz'), ammoEl = $('#ammo'), hpEl = $('#hp');
     var playing = false, t = 0, last = 0, shotT = 0, ammo = 30, hp = 100, shots = [], reload = 0;
-    var E = { x: 2.6, z: 7.5 };
+    var E = { x: 2.4, z: 7 };
     function place(g, x, z) { var p = proj(x, z); g.setAttribute('transform', 'translate(' + p[0].toFixed(1) + ' ' + p[1].toFixed(1) + ') scale(' + p[2].toFixed(3) + ')'); return p; }
-    function ppos(tt) { return { x: -1.2 + Math.cos(tt * 0.7) * 2.4, z: 3.5 + Math.sin(tt * 0.7) * 2.2 }; }
+    function ppos(tt) { return { x: -1.6 + Math.cos(tt * 0.7) * 1.8, z: 2.6 + Math.sin(tt * 0.7) * 1.6 }; }
     function draw() {
       var P = ppos(t); place(player, P.x, P.z); place(enemy, E.x, E.z);
       // draw the nearer object last

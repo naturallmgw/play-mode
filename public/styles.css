@@ -110,9 +110,10 @@ body.playing .ed-scene .gizmo{opacity:0}
 .comp .row{display:flex;align-items:center;gap:6px;justify-content:space-between;color:var(--mute);margin:2px 0;font-size:11.5px}
 .comp .row b{font:500 11px var(--f-m);color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:4px;padding:1px 5px;min-width:32px;text-align:right}
 .comp .row .mute{font:11px var(--f-m);color:var(--dim)}
-.comp .xyz{display:flex;align-items:center;gap:2px}.comp .xyz i{font:600 9px var(--f-m);font-style:normal}
+.comp .row.pos{flex-direction:column;align-items:flex-start;gap:3px}
+.comp .xyz{display:flex;align-items:center;gap:3px}.comp .xyz i{font:600 9px var(--f-m);font-style:normal}
 .comp .xyz i:nth-of-type(1){color:var(--x)}.comp .xyz i:nth-of-type(2){color:var(--y)}.comp .xyz i:nth-of-type(3){color:var(--z)}
-.comp .xyz b{min-width:0;padding:1px 3px}
+.comp .xyz b{min-width:0;padding:1px 4px;font-size:10.5px}
 .hp{height:8px;background:var(--panel3);border-radius:4px;overflow:hidden}.hp i{display:block;height:100%;width:100%;background:var(--ok);transition:width .25s,background .25s}
 .ed-con{display:flex;gap:8px;align-items:center;height:30px;padding:0 10px;border-top:1px solid var(--line);background:var(--panel2);font:500 11.5px var(--f-m);color:var(--mute);white-space:nowrap;overflow:hidden}
 .ed-con .ci{color:var(--acc)}

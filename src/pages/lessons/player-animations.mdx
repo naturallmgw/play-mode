@@ -1,0 +1,440 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Movement animations, and the code that drives them"
+world: p
+module: p3
+meta: about 80 minutes · after lesson 2-1 · 3 scripts · 5-question quiz · 3 exercises
+lede: "Your capsule becomes a character. You'll import a rigged model and animations from Mixamo, set them up as a Humanoid, build an Animator Controller with a blend tree for idle, walk and run and states for jumping and landing, then write the short script that feeds it speed and events from the controller in lesson 2-1. Footstep sounds come last, timed by the animations themselves."
+video: m8rGyoStfgQ
+videoNote: "iHeartGameDev explains blend trees slowly and visually, including thresholds and why the walk and run clips have to stay in step. It pairs well with Step 4 of this lesson."
+more:
+  - vApG8aYD5aI
+next:
+  href: lessons/attach-guns/
+  label: "Next: attaching guns to the character"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Facts in, animation out
+
+<Fig name="p3-animator" wide caption="<b>Top:</b> a blend tree mixes clips by a number. At 5.5 m/s it plays walk and run half each, kept in step. <b>Bottom:</b> states for the moments that aren't blends: taking off, falling and landing. Arrows are transitions, each with a condition." />
+
+Three ideas carry this lesson:
+
+1. **Separate movement from animation.** `ThirdPersonController` decides where the player goes. A second script only *reports* to the Animator: how fast, whether grounded, when a jump started. You can swap the model or the animations without touching movement code.
+2. **Blend, don't switch.** A blend tree plays several clips at once with weights. Speed going from 0 to 7 slides smoothly from idle through walk into run, instead of snapping between three animations.
+3. **In-place animations.** The controller moves the character, so the walk and run clips must not move it too. Mixamo calls this **In Place**; Unity calls the alternative, letting animation move the character, **root motion**. Lesson 2-8 uses root motion; this lesson keeps it off.
+
+## <span class="sec-tag">Step 1</span>Get a character and animations
+
+You need a humanoid model with a skeleton, plus clips. Two free sources:
+
+- **Mixamo** (mixamo.com, free with an Adobe account) has rigged characters and thousands of animations. This lesson uses it.
+- **Unity's Starter Assets: Third Person** (free on the Asset Store) includes a rigged robot with idle, walk, run, jump and land clips already set up. If Mixamo isn't available to you, use those clips and skip to Step 3.
+
+<Steps title="Download from Mixamo">
+
+1. On Mixamo, open **Characters** and pick one, such as **Y Bot**. Press **Download** with Format **FBX for Unity (.fbx)** and Pose **T-pose**. Save it as `Character.fbx`.
+2. Open **Animations** and find each of these. For each, tick **In Place** where it's offered, then **Download** with Format **FBX for Unity**, **Without Skin** (the clip only, not another copy of the model), 30 frames per second:
+   - **Idle** (any you like) → `Idle.fbx`
+   - **Walking** → `Walk.fbx`
+   - **Running** → `Run.fbx`
+   - **Jumping Up** or **Jump** → `JumpStart.fbx`
+   - **Falling Idle** → `Fall.fbx`
+   - **Falling To Landing** or **Hard Landing** → `Land.fbx`
+3. In Unity, make `_Game/Models/Character` and drag all seven files in.
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>Import them as Humanoid
+
+A **Humanoid** rig maps the skeleton's bones to Unity's standard human body (hips, spine, arms, legs). Any humanoid clip can then play on any humanoid character, even with different bone names and proportions. That's called **retargeting**, and it's why a Mixamo clip works on a Synty or Starter Assets character too.
+
+<Steps title="Set up the rig and the clips">
+
+1. Select `Character.fbx`. In the Inspector's **Rig** tab set **Animation Type** to **Humanoid** and **Avatar Definition** to **Create From This Model**. Press **Apply**. A green tick beside **Configure** means every bone was mapped.
+2. In the **Materials** tab, if the model is pink or grey, press **Extract Materials** and then make sure each extracted material uses a URP shader.
+3. Select all six animation files together. In **Rig** set **Animation Type** to **Humanoid**, **Avatar Definition** to **Copy From Other Avatar**, choose `CharacterAvatar`, and **Apply**.
+4. Select `Idle.fbx` and open the **Animation** tab. Tick **Loop Time**. Under **Root Transform Rotation** tick **Bake Into Pose**; under **Root Transform Position (Y)** tick **Bake Into Pose** and set **Based Upon** to **Feet**; under **Position (XZ)** tick **Bake Into Pose**. Apply.
+5. Do the same for `Walk` and `Run` (loop) and `Fall` (loop). For `JumpStart` and `Land`, bake the same three but leave **Loop Time** off.
+
+</Steps>
+
+<Callout kind="core" title="What Bake Into Pose means">
+Each clip has a "root": the point under the character that animation can move. Baking it into the pose keeps the root still and leaves the motion in the body. With all three baked, a clip can't drift the character sideways, raise it, or turn it, which is exactly what you want when a script does the moving. **Based Upon: Feet** keeps the feet on the ground even if the clip bobs the hips.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Put the model in the player
+
+<Steps title="Swap the capsule for the character">
+
+1. In your third-person scene from lesson 2-1, select `Player`'s child `Body` and delete it (and its nose).
+2. Drag `Character.fbx` onto `Player` in the Hierarchy so it becomes a child. Rename it `Model` and set its Position and Rotation to `0, 0, 0`. The feet should sit on the ground, because the player's pivot is at its feet.
+3. `Model` already has an **Animator**. Set its **Apply Root Motion** off. Leave **Avatar** as `CharacterAvatar`.
+4. If the model is much taller or shorter than 1.8 m, change the Character Controller's Height and Center to fit, not the model's scale.
+
+</Steps>
+
+## <span class="sec-tag">Step 4</span>The Animator Controller
+
+<Steps title="Build the controller">
+
+1. In `_Game/Models/Character`, **right-click → Create → Animation → Animator Controller**, name it `PlayerAnimator`, and drag it into `Model`'s Animator **Controller** field. Double-click it to open the **Animator** window.
+2. In the **Parameters** tab add: `Speed` (Float), `Grounded` (Bool, ticked by default), `Jump` (Trigger), `VerticalSpeed` (Float).
+3. Right-click the empty grid → **Create State → From New Blend Tree**. Name the state `Locomotion`. It becomes the default state (orange).
+4. Double-click it to go inside. Select the Blend Tree node, set **Parameter** to `Speed`, and under **Motion** press **+ → Add Motion Field** three times. Drag in the `Idle`, `Walk` and `Run` clips (expand each FBX in the Project window to find the clip inside).
+5. Untick **Automate Thresholds** and set them to `0`, `4` and `7`, the controller's walk and sprint speeds. Now the Speed parameter means metres per second.
+6. Go back to **Base Layer**. Right-click → **Create State → Empty** three times and name them `Jump`, `InAir` and `Land`. Set their **Motion** to `JumpStart`, `Fall` and `Land`.
+
+</Steps>
+
+Now the transitions. Right-click a state → **Make Transition**, then click the target. Select each arrow to set its options:
+
+| From → To | Has Exit Time | Duration | Conditions |
+|---|---|---|---|
+| Locomotion → Jump | off | 0.1 | `Jump` |
+| Locomotion → InAir | off | 0.2 | `Grounded` is false |
+| Jump → InAir | **on**, Exit Time 0.8 | 0.2 | none |
+| InAir → Land | off | 0.1 | `Grounded` is true |
+| Land → Locomotion | **on**, Exit Time 0.6 | 0.2 | none |
+| Jump → Land | off | 0.1 | `Grounded` is true (a short hop that lands before the take-off finishes) |
+
+<Callout kind="tip" title="Has Exit Time catches everyone">
+With **Has Exit Time** on, a transition waits for the clip to reach its exit time before it even looks at its conditions. That's right for "play the whole take-off, then fall", and wrong for anything that should react at once, like starting a jump. If an animation responds late, check this box first.
+</Callout>
+
+## <span class="sec-tag">Step 5</span>Let the controller announce jumps
+
+The animation script needs to know the moment a jump starts and the moment the player lands. Polling for those would mean comparing values between frames; it's cleaner if `ThirdPersonController` raises **events**. Here is the controller from lesson 2-1 with two events added; everything else is unchanged.
+
+<Script file="ThirdPersonController.cs" on="Player">
+```csharp
+using System;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+[RequireComponent(typeof(CharacterController))]
+public class ThirdPersonController : MonoBehaviour
+{
+    [Header("Movement")]
+    [SerializeField] float walkSpeed = 4f;
+    [SerializeField] float sprintSpeed = 7f;
+    [SerializeField] float acceleration = 20f;
+    [SerializeField] float turnSmoothTime = 0.1f;
+
+    [Header("Jumping and gravity")]
+    [SerializeField] float jumpHeight = 1.2f;
+    [SerializeField] float gravity = -20f;
+
+    [Header("References")]
+    [SerializeField] Transform cameraTransform;
+
+    // New: other scripts can subscribe to these.
+    public event Action Jumped;
+    public event Action Landed;
+
+    CharacterController controller;
+    InputAction moveAction, jumpAction, sprintAction;
+
+    float speed;
+    float verticalSpeed;
+    float turnVelocity;
+    bool wasGrounded = true;
+
+    public float Speed => speed;
+    public bool IsGrounded => controller.isGrounded;
+    public float VerticalSpeed => verticalSpeed;
+
+    void Awake()
+    {
+        controller = GetComponent<CharacterController>();
+        if (cameraTransform == null) cameraTransform = Camera.main.transform;
+    }
+
+    void Start()
+    {
+        moveAction = InputSystem.actions.FindAction("Move");
+        jumpAction = InputSystem.actions.FindAction("Jump");
+        sprintAction = InputSystem.actions.FindAction("Sprint");
+    }
+
+    void Update()
+    {
+        Vector2 input = Vector2.ClampMagnitude(moveAction.ReadValue<Vector2>(), 1f);
+        bool hasInput = input.sqrMagnitude > 0.01f;
+
+        float wanted = hasInput ? (sprintAction.IsPressed() ? sprintSpeed : walkSpeed) * input.magnitude : 0f;
+        speed = Mathf.MoveTowards(speed, wanted, acceleration * Time.deltaTime);
+
+        if (hasInput)
+        {
+            float targetAngle = Mathf.Atan2(input.x, input.y) * Mathf.Rad2Deg + cameraTransform.eulerAngles.y;
+            float angle = Mathf.SmoothDampAngle(transform.eulerAngles.y, targetAngle, ref turnVelocity, turnSmoothTime);
+            transform.rotation = Quaternion.Euler(0f, angle, 0f);
+        }
+
+        bool grounded = controller.isGrounded;
+        if (grounded && !wasGrounded) Landed?.Invoke();   // new
+        wasGrounded = grounded;
+
+        if (grounded && verticalSpeed < 0f) verticalSpeed = -2f;
+        if (grounded && jumpAction.WasPressedThisFrame())
+        {
+            verticalSpeed = Mathf.Sqrt(2f * -gravity * jumpHeight);
+            Jumped?.Invoke();                               // new
+        }
+        verticalSpeed += gravity * Time.deltaTime;
+
+        Vector3 velocity = transform.forward * speed + Vector3.up * verticalSpeed;
+        controller.Move(velocity * Time.deltaTime);
+    }
+}
+```
+</Script>
+
+`public event Action Jumped;` declares a list of methods to call. `Jumped?.Invoke()` calls them all; the `?.` skips the call when nobody has subscribed, which would otherwise throw a `NullReferenceException`. Key of C#'s module on events covers them in full.
+
+## <span class="sec-tag">Step 6</span>The animation script
+
+Add this to `Player` and drag `Model` into its **Animator** field (or leave it empty: it finds the Animator in the children).
+
+<Script file="PlayerAnimator.cs" on="Player">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(ThirdPersonController))]
+public class PlayerAnimator : MonoBehaviour
+{
+    [SerializeField] Animator animator;
+    [Tooltip("Seconds to smooth Speed over, so the blend never jerks.")]
+    [SerializeField] float speedDamping = 0.1f;
+
+    // Hashing the names once is faster than passing strings every frame,
+    // and a typo shows up as a warning in one place instead of everywhere.
+    static readonly int SpeedId = Animator.StringToHash("Speed");
+    static readonly int GroundedId = Animator.StringToHash("Grounded");
+    static readonly int JumpId = Animator.StringToHash("Jump");
+    static readonly int VerticalSpeedId = Animator.StringToHash("VerticalSpeed");
+
+    ThirdPersonController mover;
+
+    void Awake()
+    {
+        mover = GetComponent<ThirdPersonController>();
+        if (animator == null) animator = GetComponentInChildren<Animator>();
+    }
+
+    void OnEnable()
+    {
+        mover.Jumped += OnJumped;
+        mover.Landed += OnLanded;
+    }
+
+    void OnDisable()
+    {
+        mover.Jumped -= OnJumped;
+        mover.Landed -= OnLanded;
+    }
+
+    void Update()
+    {
+        // The damped version eases the parameter toward the value over speedDamping seconds.
+        animator.SetFloat(SpeedId, mover.Speed, speedDamping, Time.deltaTime);
+        animator.SetBool(GroundedId, mover.IsGrounded);
+        animator.SetFloat(VerticalSpeedId, mover.VerticalSpeed);
+    }
+
+    void OnJumped()
+    {
+        animator.SetTrigger(JumpId);
+    }
+
+    void OnLanded()
+    {
+        // A trigger set during a fall must not fire a second jump after landing.
+        animator.ResetTrigger(JumpId);
+    }
+}
+```
+</Script>
+
+Press Play with the Animator window open and `Model` selected. You'll see the parameters change and the blue bar move through the states as you run, jump and land.
+
+### Why each line is there
+
+- **`OnEnable` and `OnDisable`** subscribe and unsubscribe. Always pair them: a destroyed object still subscribed to an event that outlives it is a classic source of `MissingReferenceException` and memory leaks.
+- **`SetFloat(id, value, dampTime, deltaTime)`** moves the parameter toward the value instead of setting it, so small jitters in speed don't shake the blend.
+- **`Grounded` as a Bool and `Jump` as a Trigger.** A Bool is a state that stays until changed; a Trigger is a one-shot that resets itself once a transition uses it. "On the ground" is a state; "a jump just started" is an event.
+- **`VerticalSpeed`** isn't used by a transition yet. Exercise 2 uses it to choose between a soft and a hard landing.
+
+## <span class="sec-tag">Step 7</span>Footsteps from the animation
+
+Footsteps should land when the feet do, at any speed. Animation clips can call methods at chosen frames through **Animation Events**.
+
+<Steps title="Add footstep events to the clips">
+
+1. Select `Walk.fbx`, open the **Animation** tab and expand **Events**.
+2. Scrub the preview at the bottom to a frame where the left foot touches the ground. Press **Add Event** and set **Function** to `Footstep`. Do the same for the right foot.
+3. Press **Apply**. Repeat for `Run.fbx`.
+4. Add an **Audio Source** to `Model` with **Play On Awake** off and **Spatial Blend** at 1 (3D).
+5. Add the script below to `Model`. It must be on the same object as the Animator, because that's where Unity sends animation events.
+
+</Steps>
+
+<Script file="FootstepEvents.cs" on="Model">
+```csharp
+using UnityEngine;
+
+public class FootstepEvents : MonoBehaviour
+{
+    [SerializeField] AudioSource source;
+    [SerializeField] AudioClip[] clips;
+    [SerializeField, Range(0f, 1f)] float volume = 0.6f;
+
+    // Called by the "Footstep" events in the walk and run clips.
+    public void Footstep(AnimationEvent e)
+    {
+        // In a blend tree every clip fires its events, even at 5% weight.
+        // Only listen to the clip that is mostly playing, or steps double up.
+        if (e.animatorClipInfo.weight < 0.5f) return;
+        if (clips.Length == 0) return;
+
+        source.pitch = Random.Range(0.92f, 1.08f);
+        source.PlayOneShot(clips[Random.Range(0, clips.Length)], volume);
+    }
+}
+```
+</Script>
+
+<Callout kind="warn" title="'AnimationEvent has no receiver' errors">
+If the Console says an event "has no receiver", the clip calls `Footstep` but no script on the Animator's GameObject has that method. Either add `FootstepEvents` to `Model`, or remove the event from the clip. Other clips you download may have their own events; the error names the function, so you know which.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| The character stands in a T-pose. | No controller on the Animator, or the avatar doesn't match. | Assign `PlayerAnimator`; check the clips use **Copy From Other Avatar**. |
+| The character slides forward away from the capsule while walking. | The clips aren't in place, or Apply Root Motion is on. | Download with **In Place**; turn off Apply Root Motion; bake root XZ into pose. |
+| Feet slide over the ground. | The clip's natural speed doesn't match the movement speed. | Change the blend thresholds to the speed each clip was made for, or scale the state's **Speed**. |
+| The character sinks or floats while animating. | Root Y not baked or based on the wrong point. | Bake Root Transform Position (Y) based on **Feet**. |
+| Jump animation plays late. | **Has Exit Time** is on for Locomotion → Jump. | Turn it off. |
+| Two footsteps play at once. | Both clips of the blend fire events. | Check `e.animatorClipInfo.weight`, as in `FootstepEvents`. |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why are the clips downloaded "In Place"?', o:['They are smaller files','The controller script moves the character, so clips that also move it would make it drift away from its collider','Unity cannot import root motion','In Place clips loop better'], a:1, w:'With a CharacterController doing the moving, the animation must only move the body in place. Otherwise the model and the capsule separate.'},
+  {q:'The blend thresholds are 0, 4 and 7, and Speed is 5.5. What plays?', o:['Run only','Walk only','Walk and Run, about half each','Idle, Walk and Run, a third each'], a:2, w:'5.5 is halfway between the Walk threshold (4) and the Run threshold (7), so each gets a weight of 0.5.'},
+  {q:'Why is Jump a Trigger but Grounded a Bool?', o:['Triggers are faster','Jumping is a one-off event; being grounded is a state that lasts','Bools cannot be used in transitions','Triggers can only be set from animation events'], a:1, w:'A Trigger is consumed by one transition and resets itself; a Bool stays true or false until the code changes it.'},
+  {q:'Why does PlayerAnimator unsubscribe from Jumped in OnDisable?', o:['Unity requires it for every event','So a disabled or destroyed PlayerAnimator is not called by the controller, avoiding errors and leaks','To reset the Jump trigger','Events can only have one subscriber'], a:1, w:'The controller holds a reference to every subscriber. Unsubscribing in OnDisable keeps it from calling an object that is gone.'},
+  {q:'With a blend tree, why does FootstepEvents check the clip weight?', o:['To set the volume','Every clip in the blend fires its events, so without the check footsteps play twice','Unity only sends events with weight 1','To find out which foot touched down'], a:1, w:'At 5.5 m/s both walk and run play and both fire their events. Listening only to the clip above 50% gives one step per footfall.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Strafing for aiming mode
+
+In lesson 2-1's exercise 3 the character faces the camera while aiming and walks sideways. Add strafe animations: download **Left Strafe Walking**, **Right Strafe Walking** and **Walking Backwards** (In Place), make a second blend tree state `Strafe` of type **2D Freeform Directional** with parameters `MoveX` and `MoveZ`, and feed it the velocity in the character's own space.
+
+<details>
+<summary>Show a solution</summary>
+
+In the 2D blend tree, place Idle at `(0, 0)`, Walk at `(0, 4)`, Walking Backwards at `(0, -4)`, Left Strafe at `(-4, 0)` and Right Strafe at `(4, 0)`. Add an `Aiming` Bool with transitions Locomotion ↔ Strafe. In `PlayerAnimator`, turn the world velocity into local axes:
+
+```csharp
+static readonly int MoveXId = Animator.StringToHash("MoveX");
+static readonly int MoveZId = Animator.StringToHash("MoveZ");
+static readonly int AimingId = Animator.StringToHash("Aiming");
+
+// in Update, given the controller exposes Velocity (world space) and IsAiming:
+Vector3 local = transform.InverseTransformDirection(mover.Velocity);
+animator.SetFloat(MoveXId, local.x, 0.1f, Time.deltaTime);
+animator.SetFloat(MoveZId, local.z, 0.1f, Time.deltaTime);
+animator.SetBool(AimingId, mover.IsAiming);
+```
+
+`InverseTransformDirection` answers "which way is this, from the character's point of view?": +Z is forward, +X is the character's right, whatever way it faces in the world. You'll need to add `public Vector3 Velocity` and `public bool IsAiming` properties to the controller from the aiming exercise.
+</details>
+
+### 2. Soft and hard landings
+
+Play a short landing after small drops and a heavy one after big falls. Use `VerticalSpeed` at the moment of landing.
+
+<details>
+<summary>Show a solution</summary>
+
+The controller resets `verticalSpeed` to -2 the frame after landing, so read it in the frame you land, before it's reset. Pass the impact speed with the event:
+
+```csharp
+// ThirdPersonController
+public event Action<float> Landed;   // carries the fall speed
+float lastAirSpeed;
+
+// in Update, before the grounded checks:
+if (!controller.isGrounded) lastAirSpeed = verticalSpeed;
+if (grounded && !wasGrounded) Landed?.Invoke(-lastAirSpeed);
+```
+
+```csharp
+// PlayerAnimator
+static readonly int HardLandingId = Animator.StringToHash("HardLanding");
+void OnLanded(float impactSpeed)
+{
+    animator.ResetTrigger(JumpId);
+    animator.SetBool(HardLandingId, impactSpeed > 12f);
+}
+```
+
+In the Animator, add a `HardLanding` Bool and a second landing state, with InAir → Land on `HardLanding` false and InAir → HardLand on `HardLanding` true. A fall of about 3.6 m with gravity 20 hits the ground at 12 m/s.
+</details>
+
+### 3. Look at the camera's target
+
+Make the character's head turn toward where the camera is looking while it stands idle, using Unity's built-in humanoid look-at. Tick **IK Pass** on the Base Layer (cog icon in the Layers tab).
+
+<details>
+<summary>Show a solution</summary>
+
+With IK Pass on, Unity calls `OnAnimatorIK` on scripts on the Animator's GameObject.
+
+<Script file="HeadLook.cs" on="Model">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(Animator))]
+public class HeadLook : MonoBehaviour
+{
+    [SerializeField] Transform cameraTransform;
+    [SerializeField, Range(0f, 1f)] float weight = 0.7f;
+    [SerializeField] float lookDistance = 10f;
+
+    Animator animator;
+
+    void Awake()
+    {
+        animator = GetComponent<Animator>();
+        if (cameraTransform == null) cameraTransform = Camera.main.transform;
+    }
+
+    void OnAnimatorIK(int layerIndex)
+    {
+        Vector3 target = cameraTransform.position + cameraTransform.forward * lookDistance;
+
+        // Fade out when the target is behind the character, or the neck twists.
+        Vector3 toTarget = (target - transform.position).normalized;
+        float facing = Mathf.Clamp01(Vector3.Dot(transform.forward, toTarget));
+
+        animator.SetLookAtWeight(weight * facing);
+        animator.SetLookAtPosition(target);
+    }
+}
+```
+</Script>
+
+`Vector3.Dot` of two directions is 1 when they match, 0 at right angles and negative behind, so it makes a natural fade. Lesson 2-8 does the same and more with the Animation Rigging package.
+</details>
