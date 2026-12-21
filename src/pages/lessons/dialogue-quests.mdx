@@ -1,0 +1,525 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Dialogue and quests"
+world: g
+module: g10
+meta: about 2 hours · after lessons 2-6 and 3-2 · 6 scripts · 5-question quiz · 3 exercises
+lede: "You'll make a shepherd who talks to you with branching choices, gives you a quest to clear the wolves, tracks your progress in a quest log, says something different when you come back half-way through, and thanks and rewards you once it's done, remembering for the rest of the game what you chose. Lines, choices and quests are data assets a writer can edit; a small amount of code runs them."
+video: SMbYELakCBc
+videoNote: "A branching dialogue and choice system built from scratch with quest paths that depend on choices, the same ground this lesson covers."
+buildsOn:
+  - interaction
+  - gun-shooting
+next:
+  href: lessons/level-design/
+  label: "Next: World 6, building levels"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Lines, choices, flags and counters
+
+<Fig name="g10-dialogue" wide caption="A conversation is a graph: each node is a line, and choices lead to other nodes. Some nodes set <b>flags</b> (facts the game remembers) or start a quest. A quest is a list of objectives with counters, and finishing it sets a flag. The NPC uses flags to decide where the next conversation begins." />
+
+Story systems get complicated fast, so keep three pieces separate:
+
+- **Dialogue**: what's said. A graph of nodes with ids, text, choices and links to the next node.
+- **Flags**: what the game remembers. A set of short strings like `accepted_wolves` or `insulted_shepherd`. Dialogue sets them; dialogue, NPCs and quests check them.
+- **Quests**: what you're doing. Objectives that count events ("kill 5 wolves") and set a flag when they're all done.
+
+## <span class="sec-tag">Step 1</span>Data
+
+<Script file="DialogueGraph.cs" on="nothing: an asset type">
+```csharp
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+[CreateAssetMenu(fileName = "NewDialogue", menuName = "Play Mode/Dialogue")]
+public class DialogueGraph : ScriptableObject
+{
+    [Serializable]
+    public class Choice
+    {
+        public string text = "Okay.";
+        [Tooltip("Node to go to. Empty ends the conversation.")]
+        public string next;
+        [Tooltip("Only shown if this flag is set (empty: always shown).")]
+        public string requiresFlag;
+        [Tooltip("Set this flag when chosen.")]
+        public string setsFlag;
+    }
+
+    [Serializable]
+    public class Node
+    {
+        public string id = "start";
+        public string speaker = "Shepherd";
+        [TextArea(2, 5)] public string text;
+        [Tooltip("With no choices, a Continue button goes here. Empty ends the conversation.")]
+        public string next;
+        public List<Choice> choices = new List<Choice>();
+        [Tooltip("Set when this line is shown.")]
+        public string setsFlag;
+        [Tooltip("Started when this line is shown.")]
+        public QuestDefinition startsQuest;
+    }
+
+    public List<Node> nodes = new List<Node>();
+
+    public Node Find(string id)
+    {
+        foreach (Node n in nodes) if (n.id == id) return n;
+        Debug.LogWarning($"{name}: no node called '{id}'", this);
+        return null;
+    }
+}
+```
+</Script>
+
+<Script file="QuestDefinition.cs" on="nothing: an asset type">
+```csharp
+using System;
+using UnityEngine;
+
+public enum ObjectiveKind { Kill, Collect, TalkTo, Reach }
+
+[CreateAssetMenu(fileName = "NewQuest", menuName = "Play Mode/Quest")]
+public class QuestDefinition : ScriptableObject
+{
+    [Serializable]
+    public class Objective
+    {
+        public ObjectiveKind kind;
+        [Tooltip("What counts, for example 'wolf' or 'herb'.")]
+        public string target;
+        [Min(1)] public int count = 1;
+        public string description = "Kill wolves";
+    }
+
+    public string id = "wolves";
+    public string title = "Wolf trouble";
+    [TextArea] public string description;
+    public Objective[] objectives;
+    [Tooltip("Set when the quest is complete, so dialogue can react.")]
+    public string completeFlag = "wolves_done";
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 2</span>Flags and the quest log
+
+<Script file="StoryState.cs" on="the player">
+```csharp
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+public class StoryState : MonoBehaviour
+{
+    public static StoryState Instance { get; private set; }
+
+    readonly HashSet<string> flags = new HashSet<string>();
+    readonly List<ActiveQuest> quests = new List<ActiveQuest>();
+
+    public event Action Changed;
+    public IReadOnlyList<ActiveQuest> Quests => quests;
+
+    public class ActiveQuest
+    {
+        public QuestDefinition definition;
+        public int[] progress;
+        public bool complete;
+    }
+
+    void Awake() => Instance = this;
+
+    // ---------- flags ----------
+
+    public bool Has(string flag) => string.IsNullOrEmpty(flag) || flags.Contains(flag);
+
+    public void Set(string flag)
+    {
+        if (string.IsNullOrEmpty(flag) || !flags.Add(flag)) return;
+        Changed?.Invoke();
+    }
+
+    // ---------- quests ----------
+
+    public void StartQuest(QuestDefinition quest)
+    {
+        if (quest == null || quests.Exists(q => q.definition == quest)) return;   // only once
+        quests.Add(new ActiveQuest { definition = quest, progress = new int[quest.objectives.Length] });
+        Set("started_" + quest.id);
+        Changed?.Invoke();
+    }
+
+    // Anything in the world calls this: "a wolf died", "picked up a herb".
+    public static void Report(ObjectiveKind kind, string target)
+    {
+        if (Instance == null) return;
+        bool changed = false;
+        foreach (ActiveQuest q in Instance.quests)
+        {
+            if (q.complete) continue;
+            QuestDefinition.Objective[] objectives = q.definition.objectives;
+            for (int i = 0; i < objectives.Length; i++)
+            {
+                if (objectives[i].kind != kind || objectives[i].target != target) continue;
+                if (q.progress[i] >= objectives[i].count) continue;
+                q.progress[i]++;
+                changed = true;
+            }
+            if (IsDone(q))
+            {
+                q.complete = true;
+                Instance.Set(q.definition.completeFlag);
+            }
+        }
+        if (changed) Instance.Changed?.Invoke();
+    }
+
+    static bool IsDone(ActiveQuest q)
+    {
+        for (int i = 0; i < q.progress.Length; i++)
+        {
+            if (q.progress[i] < q.definition.objectives[i].count) return false;
+        }
+        return true;
+    }
+}
+```
+</Script>
+
+<Script file="QuestReporter.cs" on="anything that counts for a quest: wolves, herbs, a landmark">
+```csharp
+using UnityEngine;
+
+public class QuestReporter : MonoBehaviour
+{
+    [SerializeField] ObjectiveKind kind = ObjectiveKind.Kill;
+    [SerializeField] string target = "wolf";
+
+    Health health;
+
+    void Awake() => health = GetComponent<Health>();
+
+    void OnEnable()  { if (kind == ObjectiveKind.Kill && health != null) health.Died += OnDied; }
+    void OnDisable() { if (health != null) health.Died -= OnDied; }
+
+    void OnDied(Health h) => StoryState.Report(kind, target);
+
+    // Collect and Reach: a trigger collider on this object.
+    void OnTriggerEnter(Collider other)
+    {
+        if (kind == ObjectiveKind.Kill || kind == ObjectiveKind.TalkTo || !other.CompareTag("Player")) return;
+        StoryState.Report(kind, target);
+        if (kind == ObjectiveKind.Collect) Destroy(gameObject);
+        else enabled = false;                       // a place only counts once
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 3</span>Running a conversation
+
+<Script file="DialogueRunner.cs" on="the dialogue box in the HUD Canvas">
+```csharp
+using System.Collections;
+using System.Collections.Generic;
+using TMPro;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
+using UnityEngine.UI;
+
+public class DialogueRunner : MonoBehaviour
+{
+    public static DialogueRunner Instance { get; private set; }
+    public static bool IsTalking { get; private set; }
+
+    [SerializeField] GameObject box;
+    [SerializeField] TMP_Text speakerLabel;
+    [SerializeField] TMP_Text lineLabel;
+    [SerializeField] Button choicePrefab;
+    [SerializeField] Transform choiceParent;      // a Vertical Layout Group
+    [SerializeField] float charactersPerSecond = 45f;
+
+    DialogueGraph graph;
+    readonly List<Button> choiceButtons = new List<Button>();
+    Coroutine typing;
+    InputActionMap playerMap;
+
+    void Awake()
+    {
+        Instance = this;
+        box.SetActive(false);
+    }
+
+    void Start() => playerMap = InputSystem.actions.FindActionMap("Player", true);
+
+    public void Begin(DialogueGraph dialogue, string startNode)
+    {
+        graph = dialogue;
+        IsTalking = true;
+        box.SetActive(true);
+        playerMap.Disable();
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+        Show(startNode);
+    }
+
+    void Show(string id)
+    {
+        DialogueGraph.Node node = string.IsNullOrEmpty(id) ? null : graph.Find(id);
+        if (node == null) { End(); return; }
+
+        StoryState story = StoryState.Instance;
+        story.Set(node.setsFlag);
+        if (node.startsQuest != null) story.StartQuest(node.startsQuest);
+
+        speakerLabel.text = node.speaker;
+        if (typing != null) StopCoroutine(typing);
+        typing = StartCoroutine(TypeOut(node.text));
+
+        // Build the buttons: the choices whose conditions are met, or a single Continue.
+        foreach (Button b in choiceButtons) Destroy(b.gameObject);
+        choiceButtons.Clear();
+
+        foreach (DialogueGraph.Choice choice in node.choices)
+        {
+            if (!story.Has(choice.requiresFlag)) continue;
+            DialogueGraph.Choice c = choice;                 // a copy for the lambda
+            AddButton(c.text, () => { story.Set(c.setsFlag); Show(c.next); });
+        }
+        if (choiceButtons.Count == 0) AddButton(string.IsNullOrEmpty(node.next) ? "Goodbye" : "Continue", () => Show(node.next));
+
+        EventSystem.current.SetSelectedGameObject(choiceButtons[0].gameObject);
+    }
+
+    void AddButton(string text, UnityEngine.Events.UnityAction onClick)
+    {
+        Button b = Instantiate(choicePrefab, choiceParent);
+        b.GetComponentInChildren<TMP_Text>().text = text;
+        b.onClick.AddListener(onClick);
+        choiceButtons.Add(b);
+    }
+
+    IEnumerator TypeOut(string text)
+    {
+        lineLabel.text = text;
+        lineLabel.maxVisibleCharacters = 0;
+        for (float shown = 0f; shown < text.Length; shown += charactersPerSecond * Time.unscaledDeltaTime)
+        {
+            lineLabel.maxVisibleCharacters = (int)shown;
+            yield return null;
+        }
+        lineLabel.maxVisibleCharacters = text.Length;
+    }
+
+    void End()
+    {
+        box.SetActive(false);
+        IsTalking = false;
+        playerMap.Enable();
+        Cursor.lockState = CursorLockMode.Locked;
+        Cursor.visible = false;
+    }
+}
+```
+</Script>
+
+<Script file="Npc.cs" on="the shepherd, with a collider the Interactor can hit">
+```csharp
+using System;
+using UnityEngine;
+
+public class Npc : MonoBehaviour, IInteractable
+{
+    [Serializable]
+    public struct Opening
+    {
+        [Tooltip("Use this start node if this flag is set (empty: always).")]
+        public string ifFlag;
+        public string startNode;
+    }
+
+    [SerializeField] string npcName = "Shepherd";
+    [SerializeField] string talkTarget = "shepherd";     // for TalkTo objectives
+    [SerializeField] DialogueGraph dialogue;
+    [Tooltip("Checked top to bottom: the first whose flag is set wins. Put the most specific first.")]
+    [SerializeField] Opening[] openings =
+    {
+        new Opening { ifFlag = "rewarded_wolves", startNode = "after" },
+        new Opening { ifFlag = "wolves_done", startNode = "thanks" },
+        new Opening { ifFlag = "started_wolves", startNode = "remind" },
+        new Opening { ifFlag = "", startNode = "greet" },
+    };
+
+    public string Prompt => $"Talk to {npcName}";
+
+    public bool CanInteract(Interactor who) => !DialogueRunner.IsTalking;
+
+    public void Interact(Interactor who)
+    {
+        StoryState.Report(ObjectiveKind.TalkTo, talkTarget);
+        foreach (Opening o in openings)
+        {
+            if (StoryState.Instance.Has(o.ifFlag))
+            {
+                DialogueRunner.Instance.Begin(dialogue, o.startNode);
+                return;
+            }
+        }
+    }
+}
+```
+</Script>
+
+<Steps title="Write the shepherd">
+
+1. **Quest.** **Create → Play Mode → Quest** `Wolves`: id `wolves`, title `Wolf trouble`, one objective **Kill**, target `wolf`, count 5, description `Kill wolves`, complete flag `wolves_done`.
+2. **Dialogue.** **Create → Play Mode → Dialogue** `Shepherd`, with these nodes:
+   - `greet`: "Wolves took three of my sheep last night." Choices: **"I'll deal with them."** → `accept`; **"Not my problem."** → `refuse`, sets `was_rude`.
+   - `accept`: "Five of them, up by the old mill. Be careful." No choices, **Starts Quest** `Wolves`.
+   - `refuse`: "Then leave me be." No choices.
+   - `remind`: "Still wolves out there. I can hear them." Choice **"On my way."** (no next).
+   - `thanks`: "They're gone? Thank you! Take my late wife's ring." Sets `rewarded_wolves`. Choice **"Thank you."**; and a second choice **"Sorry I was rude before."** that **Requires Flag** `was_rude`, leading to `apology`.
+   - `apology`: "No harm done. You came through in the end."
+   - `after`: "The flock's never been calmer."
+3. **NPC.** A capsule with a collider on the layer lesson 2-6's `Interactor` looks at, and `Npc` with the `Shepherd` dialogue. The default openings already match these node ids.
+4. **UI.** A panel at the bottom of the HUD Canvas with a speaker text, a line text and a `Choices` object with a **Vertical Layout Group**. A button prefab with a TMP label. Add `DialogueRunner`.
+5. **Wolves.** Any enemy from World 4 with `QuestReporter` (Kill, `wolf`). **StoryState** goes on the player.
+
+</Steps>
+
+Walk up, press E. Choose to be rude, then talk again: the shepherd still greets you (the quest hasn't started). Accept the quest, talk again: "Still wolves out there." Kill five wolves and return: thanks, the ring, and because you were rude once, an extra apology option appears. Talk again: "The flock's never been calmer."
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Nodes by id
+
+Each node has a string id and choices point at ids. That makes the graph easy to write in the Inspector and easy to reorder: lists can move around and links still work. A missing id logs a warning and ends the conversation instead of crashing.
+
+### Flags are the memory
+
+`StoryState` keeps a `HashSet<string>`. `Has("")` is true, so an empty condition means "always". Dialogue sets flags (`was_rude`), quests set them when done (`wolves_done`), and conditions check them. Because they're just strings, saving them is a list in lesson 5-6's save file.
+
+### Openings choose where to start
+
+The shepherd's `openings` are checked top to bottom, first match wins, so the most specific state goes first: already rewarded, then quest done, then quest started, then the default. Adding a new state later means one more line in the Inspector.
+
+### Quests count reports
+
+`StoryState.Report(kind, target)` is static, so a wolf can report its death without knowing anything about quests. The log looks at each active quest's objectives, counts the ones that match, and marks the quest complete (setting its flag) when every counter has reached its target. Reports for quests that aren't active simply don't match anything.
+
+### The typewriter
+
+`TMP_Text.maxVisibleCharacters` shows only the first N characters of the text while keeping the full text laid out, so lines don't jump around as they appear. Using unscaled time keeps it working if the game is paused for dialogue.
+
+<Callout kind="unity" title="Bigger stories">
+For a game with thousands of lines, writers usually work in a dedicated tool: **Ink** (by inkle) and **Yarn Spinner** both have free Unity integrations and let writers script branches, flags and conditions in plain text files. The runner in this lesson is the same idea, built small enough to understand.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| The conversation ends straight away | The start node's id doesn't exist (look for the warning) | Match the ids exactly |
+| The shepherd always says "remind" even after the wolves | The `thanks` opening is below `remind` | Order openings most specific first |
+| Killing wolves doesn't count | The quest wasn't started, or the target string differs | Check `started_wolves` is set; match `wolf` exactly |
+| All choice buttons do the last choice | The lambda captured the loop variable | Copy it first, as `DialogueGraph.Choice c = choice;` does |
+| The camera turns during dialogue | The Player map wasn't disabled | `Begin` disables it |
+| Keyboard can't select choices | Nothing selected | Select the first button after building them |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What are flags for?', o:['Decoration','Short facts the game remembers that dialogue, NPCs and quests can set and check','Physics layers','Saving the scene'], a:1, w:'Flags are the story\'s memory.'},
+  {q:'How does a wolf\'s death count toward the quest?', o:['The wolf finds the quest','It reports (Kill, "wolf") to a static method, and active quests that match count it','The NPC checks every frame','The UI counts'], a:1, w:'Reports decouple the world from quests.'},
+  {q:'Why are the NPC\'s openings ordered most specific first?', o:['Alphabetical order','The first match wins, so a general opening placed first would hide the specific ones','Unity sorts them','It is faster'], a:1, w:'Order expresses priority.'},
+  {q:'Why copy the loop variable before using it in the button\'s lambda?', o:['Style','Otherwise the lambdas may share one variable and all act on the last choice','Lambdas cannot read loops','To save memory'], a:1, w:'Capturing a copy gives each button its own choice.'},
+  {q:'What does maxVisibleCharacters do for the typewriter?', o:['Changes the font','Shows only the first N characters while the full line stays laid out','Shortens the text permanently','Speeds up rendering'], a:1, w:'The layout is fixed, so text does not jump as it appears.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Skip and fast-forward
+
+Clicking or pressing Space while a line is typing should show the whole line at once instead of choosing.
+
+<details>
+<summary>Show a solution</summary>
+
+Remember whether typing is in progress and check it before choices react:
+
+```csharp
+bool typingNow;
+
+// in TypeOut: set typingNow = true at the start and false at the end.
+
+void Update()
+{
+    if (!IsTalking || !typingNow) return;
+    var kb = Keyboard.current; var mouse = Mouse.current;
+    if ((kb != null && kb.spaceKey.wasPressedThisFrame) || (mouse != null && mouse.leftButton.wasPressedThisFrame))
+    {
+        StopCoroutine(typing);
+        lineLabel.maxVisibleCharacters = lineLabel.text.Length;
+        typingNow = false;
+    }
+}
+```
+
+Disable the choice buttons' `interactable` while typing and enable them when it ends, so the click that finishes the line can't also pick a choice.
+</details>
+
+### 2. A quest log window
+
+Show active and finished quests with their progress, toggled with J.
+
+<details>
+<summary>Show a solution</summary>
+
+Listen to `StoryState.Changed` and rebuild a text:
+
+```csharp
+void Refresh()
+{
+    var sb = new System.Text.StringBuilder();
+    foreach (var q in StoryState.Instance.Quests)
+    {
+        sb.AppendLine(q.complete ? $"<s>{q.definition.title}</s>" : $"<b>{q.definition.title}</b>");
+        for (int i = 0; i < q.progress.Length; i++)
+        {
+            var o = q.definition.objectives[i];
+            sb.AppendLine($"   {o.description}: {q.progress[i]} / {o.count}");
+        }
+    }
+    logText.text = sb.ToString();
+}
+```
+
+TextMeshPro understands tags like `<b>` and `<s>` (strikethrough), so finished quests are crossed out.
+</details>
+
+### 3. Choices that need an item
+
+Add a choice "Give her the herbs" that only appears if the player carries three herbs (lesson 5-7's inventory) and removes them when chosen.
+
+<details>
+<summary>Show a solution</summary>
+
+Add `public ItemDefinition requiresItem; public int requiresCount;` to `Choice`, and check it alongside the flag:
+
+```csharp
+var bag = FindFirstObjectByType<PlayerInventory>().Items;
+bool hasItems = choice.requiresItem == null || bag.CountOf(choice.requiresItem) >= choice.requiresCount;
+if (!story.Has(choice.requiresFlag) || !hasItems) continue;
+```
+
+When it's chosen, remove the items by walking the slots and calling `RemoveAt` until `requiresCount` are gone. The same pattern gives choices that cost money or need a skill.
+</details>

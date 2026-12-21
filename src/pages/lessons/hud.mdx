@@ -1,0 +1,478 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "HUD: health bar, crosshair, damage indicators and minimap"
+world: g
+module: g3
+meta: about 2 hours · after lesson 3-5 · 6 scripts · 5-question quiz · 3 exercises
+lede: "You'll build the on-screen layer of a shooter: a health bar that shows each hit as a chunk draining away and pulses red when you're nearly dead, a crosshair that opens up as your aim gets worse, arrows that point to whoever just shot you, health bars floating over enemies, and a minimap drawn by a second camera. Every piece listens to events from the game, so nothing in the game knows the HUD exists."
+video: Rs0gN-Teo-Y
+videoNote: "A minimap made with a top-down camera rendering into a texture, the same approach as MinimapCamera below."
+buildsOn:
+  - ammo-switching
+next:
+  href: lessons/scene-loading/
+  label: "Next: scene loading and loading screens"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>A layer that only listens
+
+<Fig name="g3-hud" wide caption="Each HUD element watches one thing in the game: the player's Health, the current Gun, the damage events, a second camera. The game never calls the HUD, so you can redesign or remove any piece without touching gameplay code." />
+
+Two kinds of canvas make up a HUD:
+
+- **Screen space** (the usual Canvas): drawn flat on top of the screen, the same size whatever happens in the world. Health, ammo, crosshair, minimap, damage arrows.
+- **World space**: a Canvas placed in the 3D scene like any object, so it gets smaller with distance and can be hidden by walls. Health bars over enemies, name tags, interaction prompts.
+
+Set the screen Canvas's **Canvas Scaler** to **Scale With Screen Size**, reference 1920 × 1080, match 0.5. Then every size and position below is in "1080p pixels" and the HUD looks the same on any screen.
+
+The ammo counter is already done: it's `AmmoHud` from lesson 3-5.
+
+## <span class="sec-tag">Step 1</span>The player's health bar
+
+<Script file="PlayerHealthBar.cs" on="the health bar in the HUD Canvas">
+```csharp
+using TMPro;
+using UnityEngine;
+using UnityEngine.UI;
+
+public class PlayerHealthBar : MonoBehaviour
+{
+    [SerializeField] Health health;
+    [Tooltip("Image Type Filled, Horizontal. The real value.")]
+    [SerializeField] Image fill;
+    [Tooltip("A pale bar behind the fill: shows the chunk just lost, then drains.")]
+    [SerializeField] Image chip;
+    [SerializeField] TMP_Text label;
+    [Tooltip("Colour by health fraction: red at 0, yellow in the middle, green at 1.")]
+    [SerializeField] Gradient colours = new Gradient();
+    [SerializeField] float chipDelay = 0.4f;
+    [SerializeField] float chipSpeed = 0.8f;
+
+    [Header("Low health")]
+    [SerializeField, Range(0f, 1f)] float lowThreshold = 0.3f;
+    [Tooltip("A full-screen red-edged image whose alpha pulses when health is low.")]
+    [SerializeField] CanvasGroup lowHealthVignette;
+
+    float lastHitTime = -999f;
+    float shown = -1f;
+
+    void OnEnable()  { health.Damaged += OnDamaged; }
+    void OnDisable() { health.Damaged -= OnDamaged; }
+
+    void OnDamaged(DamageInfo info) => lastHitTime = Time.time;
+
+    void Update()
+    {
+        float fraction = health.Current / health.Max;
+
+        // Only touch the UI when the value changes: rebuilding text every frame isn't free.
+        if (!Mathf.Approximately(fraction, shown))
+        {
+            shown = fraction;
+            fill.fillAmount = fraction;
+            fill.color = colours.Evaluate(fraction);
+            label.text = Mathf.CeilToInt(health.Current).ToString();
+        }
+
+        // Healing jumps the chip up at once; damage lets it linger, then drain.
+        if (chip.fillAmount < fraction) chip.fillAmount = fraction;
+        else if (Time.time - lastHitTime > chipDelay)
+            chip.fillAmount = Mathf.MoveTowards(chip.fillAmount, fraction, chipSpeed * Time.deltaTime);
+
+        if (lowHealthVignette != null)
+        {
+            float danger = health.IsDead ? 0f : Mathf.Clamp01(1f - fraction / lowThreshold);
+            float pulse = 0.6f + 0.4f * Mathf.Sin(Time.time * 6f);
+            lowHealthVignette.alpha = danger * pulse;
+        }
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 2</span>A crosshair that tells the truth
+
+<Script file="DynamicCrosshair.cs" on="a Crosshair object in the centre of the HUD">
+```csharp
+using UnityEngine;
+
+public class DynamicCrosshair : MonoBehaviour
+{
+    [SerializeField] WeaponHolder weapons;
+    [SerializeField] Camera viewCamera;
+    [SerializeField] Canvas canvas;
+    [Tooltip("Four thin Images, children of this object, anchored to its centre.")]
+    [SerializeField] RectTransform top, bottom, left, right;
+    [SerializeField] CanvasGroup group;
+    [SerializeField] float minimumGap = 6f;
+    [SerializeField] float smoothing = 20f;
+
+    Gun gun;
+    float gap;
+
+    void OnEnable()
+    {
+        weapons.WeaponChanged += OnWeaponChanged;
+        if (weapons.Current != null) OnWeaponChanged(weapons.Current);
+    }
+
+    void OnDisable() => weapons.WeaponChanged -= OnWeaponChanged;
+
+    void OnWeaponChanged(Weapon weapon) => gun = weapon.GetComponent<Gun>();
+
+    void LateUpdate()
+    {
+        // Hidden while aiming down sights (the sights are the crosshair) or with no gun.
+        bool show = gun != null && !weapons.IsAiming;
+        group.alpha = Mathf.MoveTowards(group.alpha, show ? 1f : 0f, 8f * Time.unscaledDeltaTime);
+        if (gun == null) return;
+
+        // Convert the spread angle into canvas units: what fraction of half the screen height
+        // the cone covers, times half the screen height in canvas units.
+        float halfHeight = Screen.height * 0.5f / canvas.scaleFactor;
+        float coneFraction = Mathf.Tan(gun.CurrentSpread * Mathf.Deg2Rad) / Mathf.Tan(viewCamera.fieldOfView * 0.5f * Mathf.Deg2Rad);
+        float wanted = minimumGap + coneFraction * halfHeight;
+        gap = Mathf.Lerp(gap, wanted, 1f - Mathf.Exp(-smoothing * Time.deltaTime));
+
+        top.anchoredPosition = new Vector2(0f, gap);
+        bottom.anchoredPosition = new Vector2(0f, -gap);
+        left.anchoredPosition = new Vector2(-gap, 0f);
+        right.anchoredPosition = new Vector2(gap, 0f);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 3</span>Where did that come from?
+
+<Script file="DamageIndicator.cs" on="an empty object in the centre of the HUD">
+```csharp
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.UI;
+
+public class DamageIndicator : MonoBehaviour
+{
+    [SerializeField] Health health;
+    [SerializeField] Transform player;
+    [SerializeField] Transform cameraTransform;
+    [Tooltip("An arrow or arc Image pointing up, pivot at its centre.")]
+    [SerializeField] Image arrowPrefab;
+    [SerializeField] float radius = 140f;
+    [SerializeField] float showSeconds = 1.5f;
+
+    class Marker
+    {
+        public Image image;
+        public GameObject source;
+        public Vector3 from;
+        public float until;
+    }
+
+    readonly List<Marker> active = new List<Marker>();
+    readonly Stack<Marker> spare = new Stack<Marker>();
+
+    void OnEnable()  { health.Damaged += OnDamaged; }
+    void OnDisable() { health.Damaged -= OnDamaged; }
+
+    void OnDamaged(DamageInfo info)
+    {
+        Vector3 from = info.Source != null ? info.Source.transform.position : player.position - info.Direction * 5f;
+
+        // The same attacker again: refresh its arrow instead of adding another.
+        foreach (Marker m in active)
+        {
+            if (info.Source != null && m.source == info.Source)
+            {
+                m.from = from;
+                m.until = Time.time + showSeconds;
+                return;
+            }
+        }
+
+        Marker marker = spare.Count > 0 ? spare.Pop() : new Marker { image = Instantiate(arrowPrefab, transform) };
+        marker.source = info.Source;
+        marker.from = from;
+        marker.until = Time.time + showSeconds;
+        marker.image.gameObject.SetActive(true);
+        active.Add(marker);
+    }
+
+    void Update()
+    {
+        Vector3 forward = cameraTransform.forward;
+        forward.y = 0f;
+
+        for (int i = active.Count - 1; i >= 0; i--)
+        {
+            Marker m = active[i];
+            float left = m.until - Time.time;
+            if (left <= 0f)
+            {
+                m.image.gameObject.SetActive(false);
+                spare.Push(m);
+                active.RemoveAt(i);
+                continue;
+            }
+
+            // The angle from where we look to where it came from, around the vertical axis.
+            Vector3 toSource = m.from - player.position;
+            toSource.y = 0f;
+            float angle = Vector3.SignedAngle(forward, toSource, Vector3.up);   // + means to the right
+
+            // UI rotation is counter-clockwise, so "to the right" is a negative Z angle.
+            Quaternion spin = Quaternion.Euler(0f, 0f, -angle);
+            RectTransform rt = m.image.rectTransform;
+            rt.localRotation = spin;
+            rt.anchoredPosition = spin * Vector3.up * radius;
+
+            Color c = m.image.color;
+            c.a = Mathf.Clamp01(left / 0.5f);       // fade out over the last half second
+            m.image.color = c;
+        }
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 4</span>Bars over enemies
+
+<Script file="EnemyHealthBar.cs" on="a small world-space Canvas above each enemy">
+```csharp
+using UnityEngine;
+using UnityEngine.UI;
+
+public class EnemyHealthBar : MonoBehaviour
+{
+    [SerializeField] Health health;
+    [SerializeField] Image fill;
+    [SerializeField] CanvasGroup group;
+    [Tooltip("Only show the bar for a while after the enemy is hit.")]
+    [SerializeField] float showSeconds = 3f;
+
+    Transform cam;
+    float hideAt;
+
+    void Start()
+    {
+        cam = Camera.main.transform;
+        group.alpha = 0f;
+    }
+
+    void OnEnable()  { health.Damaged += OnDamaged; }
+    void OnDisable() { health.Damaged -= OnDamaged; }
+
+    void OnDamaged(DamageInfo info) => hideAt = Time.time + showSeconds;
+
+    void LateUpdate()
+    {
+        transform.rotation = cam.rotation;      // face the screen, like a sticker
+        fill.fillAmount = health.Current / health.Max;
+
+        bool show = Time.time < hideAt && !health.IsDead;
+        group.alpha = Mathf.MoveTowards(group.alpha, show ? 1f : 0f, 4f * Time.deltaTime);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 5</span>The minimap
+
+<Script file="MinimapCamera.cs" on="a second Camera, looking straight down">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+[RequireComponent(typeof(Camera))]
+public class MinimapCamera : MonoBehaviour
+{
+    public static MinimapCamera Instance { get; private set; }
+
+    [SerializeField] Transform player;
+    [SerializeField] float height = 60f;
+    [Tooltip("On: the map turns so up is where the player faces. Off: north is always up.")]
+    [SerializeField] bool rotateWithPlayer = true;
+    [SerializeField] float[] zoomLevels = { 20f, 35f, 60f };
+
+    public float Radius => cam.orthographicSize;
+    public float Yaw { get; private set; }
+
+    Camera cam;
+    int zoom;
+
+    void Awake()
+    {
+        Instance = this;
+        cam = GetComponent<Camera>();
+        cam.orthographic = true;
+        cam.orthographicSize = zoomLevels[0];
+    }
+
+    void LateUpdate()
+    {
+        Keyboard keyboard = Keyboard.current;
+        if (keyboard != null && keyboard.mKey.wasPressedThisFrame) zoom = (zoom + 1) % zoomLevels.Length;
+        cam.orthographicSize = Mathf.Lerp(cam.orthographicSize, zoomLevels[zoom], 1f - Mathf.Exp(-8f * Time.unscaledDeltaTime));
+
+        Yaw = rotateWithPlayer ? player.eulerAngles.y : 0f;
+        transform.SetPositionAndRotation(player.position + Vector3.up * height, Quaternion.Euler(90f, Yaw, 0f));
+    }
+}
+```
+</Script>
+
+<Script file="MinimapIcon.cs" on="anything that should show on the minimap">
+```csharp
+using UnityEngine;
+
+public class MinimapIcon : MonoBehaviour
+{
+    [Tooltip("A flat sprite or quad on the Minimap layer, child of this object.")]
+    [SerializeField] Transform icon;
+    [Tooltip("Keep this icon on the map's edge when it's off the map (for objectives).")]
+    [SerializeField] bool stickToEdge;
+    [SerializeField] float iconHeight = 20f;
+
+    void LateUpdate()
+    {
+        MinimapCamera map = MinimapCamera.Instance;
+        if (map == null) return;
+
+        Vector3 position = transform.position;
+        if (stickToEdge)
+        {
+            Vector3 centre = map.transform.position;
+            Vector3 offset = position - centre;
+            offset.y = 0f;
+            float limit = map.Radius * 0.9f;
+            if (offset.magnitude > limit) position = new Vector3(centre.x, position.y, centre.z) + offset.normalized * limit;
+        }
+
+        // Float above the roofs, lie flat, and turn with the map so icons stay upright on screen.
+        icon.SetPositionAndRotation(position + Vector3.up * iconHeight, Quaternion.Euler(90f, map.Yaw, 0f));
+    }
+}
+```
+</Script>
+
+<Steps title="Build the minimap">
+
+1. Add a layer `Minimap`. Make **Assets → Create → Rendering → Render Texture** named `MinimapRT`, 512 × 512.
+2. Add a new **Camera** `MinimapCamera`: **Output Texture** `MinimapRT`, **Culling Mask** the level's layers plus `Minimap` (not effects or the player model), **Background** a flat colour. Remove its Audio Listener. Add `MinimapCamera` with **Player** set.
+3. On the **Main Camera**, untick `Minimap` in its **Culling Mask**, so icons are invisible in the normal view.
+4. In the HUD Canvas, top right: an **Image** with a circle sprite and a **Mask** component, and inside it a **Raw Image** showing `MinimapRT`. A small arrow Image on top in the centre marks the player.
+5. On each enemy, add a child **Quad** on the `Minimap` layer with a red unlit material and no collider, about 2 m wide, and `MinimapIcon` on the enemy pointing at it. Do the same with a yellow icon and **Stick To Edge** for an objective.
+
+</Steps>
+
+Press M to zoom out and in. Turn: the map turns with you and the icons stay upright. Walk away from the objective: its icon slides to the rim of the map and stays there, pointing the way.
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Events or polling
+
+The health bar subscribes to `Damaged` to know *when* a hit happened (for the chip's delay), but reads the value itself each frame, which also catches healing that raises no event. It only rewrites the text and colour when the value has changed: setting `TMP_Text.text` rebuilds the text's mesh, which is cheap once and wasteful sixty times a second.
+
+### The chip
+
+Two filled Images stacked: the bright `fill` jumps to the new value at once; the pale `chip` behind it waits `chipDelay`, then slides down. The gap between them is the damage you just took, visible for a moment. Fighting games call it "white damage".
+
+### Angles to canvas units
+
+The spread is an angle; the crosshair needs a distance on screen. Half the screen height corresponds to half the camera's vertical field of view, and `tan` turns angles into distances on a flat screen, so `tan(spread) / tan(fov/2)` is the fraction of half the screen the cone covers. Dividing `Screen.height` by the Canvas's `scaleFactor` converts real pixels to the scaler's 1080p units.
+
+### SignedAngle for the damage arrow
+
+`Vector3.SignedAngle(forward, toSource, up)` gives the angle from where you're looking to where the shot came from, between −180 and 180, positive to the right. Rotating the arrow by the negative of that (UI rotations go counter-clockwise) and placing it `radius` along its own up direction puts it on a ring around the crosshair, pointing outward at the attacker.
+
+### Orthographic top-down camera
+
+An orthographic camera has no perspective: `orthographicSize` is half the height of what it sees, in metres. Pointing it straight down (90° pitch) and rendering into a Render Texture turns it into a live map image the HUD shows like any picture. Layers decide what it draws: icons only exist on a layer the minimap camera sees and the main camera doesn't.
+
+<Callout kind="core" title="Less is more">
+A HUD competes with the game for the player's eyes. Show things when they matter: enemy bars after a hit, the damage arrow for a second and a half, the crosshair only when not aiming. Keep the corners for information you check (ammo, health) and the centre for what you react to.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| The fill doesn't change | The Image's **Image Type** isn't Filled | Set **Filled**, **Horizontal** |
+| HUD elements are tiny or huge on other screens | Canvas Scaler on Constant Pixel Size | Use **Scale With Screen Size** |
+| The crosshair gap is too big on high-resolution screens | Using `Screen.height` without the scale factor | Divide by `canvas.scaleFactor` |
+| Damage arrows point the wrong way | Rotation sign flipped | UI rotation is counter-clockwise: use `-angle` |
+| Enemy bars look mirrored | `LookAt(camera)` turns them backwards | Copy the camera's rotation instead |
+| The minimap shows the player's own gun | Its layer is in the minimap camera's culling mask | Remove that layer |
+| Icons show in the normal view | The Main Camera still renders the `Minimap` layer | Untick it in the Main Camera's culling mask |
+| The minimap camera's audio warns about two listeners | It has an Audio Listener | Remove it |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'When should a health bar be in a world-space canvas?', o:['For the player\'s own health','For bars over enemies, which should shrink with distance and sit in the world','Always','Never'], a:1, w:'World space puts UI in the 3D scene, attached to the thing it describes.'},
+  {q:'What does the pale "chip" behind the health bar show?', o:['Shield','The chunk of health just lost, for a moment before it drains','Healing','Armour'], a:1, w:'The gap between the chip and the fill is the latest damage.'},
+  {q:'Why divide Screen.height by the canvas scaleFactor?', o:['To round it','To convert real pixels into the Canvas Scaler\'s reference units','To flip it','Unity requires it'], a:1, w:'With Scale With Screen Size, UI positions are in reference units, not real pixels.'},
+  {q:'How does the minimap avoid drawing icons in the main view?', o:['Icons are tiny','Icons are on a Minimap layer the main camera does not render','Icons are UI','Icons are disabled in Play Mode'], a:1, w:'Culling masks decide which layers each camera draws.'},
+  {q:'What does Vector3.SignedAngle give the damage indicator?', o:['The distance to the attacker','The angle from the view direction to the attacker, with a sign for left or right','The attacker\'s speed','The damage amount'], a:1, w:'A signed angle around the up axis says how far and which way to turn.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Floating interaction prompt
+
+Show "E  Open door" on screen *over* the door when the player looks at it, using lesson 2-6's `Interactor`.
+
+<details>
+<summary>Show a solution</summary>
+
+Convert the target's world position to the screen each frame:
+
+```csharp
+Vector3 screen = viewCamera.WorldToScreenPoint(targetTransform.position + Vector3.up * 0.5f);
+bool inFront = screen.z > 0f;
+prompt.gameObject.SetActive(inFront);
+if (inFront) prompt.rectTransform.position = screen;
+```
+
+On a Screen Space – Overlay canvas, setting a RectTransform's `position` to screen coordinates places it there directly. Give `Interactor` a `public Transform CurrentTarget` property so the prompt knows what to follow.
+</details>
+
+### 2. Kill feed
+
+Show the last four kills in the top-right corner ("Rifle → Grunt"), each fading after five seconds.
+
+<details>
+<summary>Show a solution</summary>
+
+Raise a static event when anything dies, from `Health`:
+
+```csharp
+public static event Action<Health, DamageInfo> AnyDied;
+// in TakeDamage, where it dies:
+AnyDied?.Invoke(this, info);
+```
+
+The feed subscribes, adds a line made from `info.Source` and the dead object's name, and keeps at most four lines in a `Queue<TMP_Text>`, removing the oldest when a fifth arrives. Each line stores its time and fades its alpha in `Update` once it's five seconds old.
+</details>
+
+### 3. Objective distance
+
+Under the objective's minimap icon, show how many metres away it is.
+
+<details>
+<summary>Show a solution</summary>
+
+In the HUD, a small text that follows the objective's icon on the minimap is fiddly; a fixed label under the map is clearer:
+
+```csharp
+float metres = Vector3.Distance(player.position, objective.position);
+distanceLabel.text = metres < 10f ? "Objective here" : $"Objective {Mathf.RoundToInt(metres)} m";
+```
+
+Round to whole metres and update only when the rounded number changes, as the health bar does.
+</details>

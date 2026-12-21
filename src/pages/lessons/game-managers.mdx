@@ -1,0 +1,448 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Game managers and events"
+world: g
+module: g8
+meta: about 90 minutes · after lesson 3-2 · 8 scripts · 5-question quiz · 3 exercises
+lede: "As a game grows, the score needs to know about enemies, the HUD about the score, the game-over screen about the timer and the player, and soon every script holds references to five others. You'll see why the usual fix, a GameManager singleton, helps and then hurts, and build the alternative: event channels made of ScriptableObject assets. By the end, a score, a timer and a game-over screen work together without any of them knowing the others exist."
+video: 29H30OEZ1d4
+videoNote: "Fluffy GameDev explains event channels with ScriptableObjects and why they decouple code, the pattern this lesson builds."
+buildsOn:
+  - gun-shooting
+next:
+  href: lessons/ui-toolkit/
+  label: "Next: UI Toolkit"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Who knows whom
+
+<Fig name="g8-events" wide caption="<b>Left:</b> scripts that reference each other directly form a web where any change breaks something. <b>Right:</b> each script only knows a channel asset: some raise it, some listen to it, none know who's on the other side." />
+
+There are three common ways for systems to find each other:
+
+1. **Inspector references**: drag the ScoreKeeper into the Enemy. Clear, but every enemy prefab now needs a ScoreKeeper from the scene, which a prefab can't hold.
+2. **A singleton**: `GameManager.Instance.AddScore(10)`. Easy to reach from anywhere, which is exactly the problem: soon everything depends on the GameManager, it depends on everything, and you can't test or reuse anything without it.
+3. **Events**: the enemy announces "I died" and whoever cares reacts. The enemy doesn't know about the score; the score doesn't know about enemies, only about the announcement.
+
+C# events (which you've used since lesson 3-2: `health.Died += …`) still need a reference to the object raising them. **Event channels** move the event into an asset in the Project, so both sides just reference the asset.
+
+## <span class="sec-tag">Step 1</span>A singleton, and why it's not enough
+
+Here's the GameManager most projects start with. It's useful for genuinely global *state* like "is the game over?". It shouldn't become the way every system talks.
+
+<Script file="GameManager.cs" on="a GameManager object in the scene">
+```csharp
+using UnityEngine;
+
+public class GameManager : MonoBehaviour
+{
+    public static GameManager Instance { get; private set; }
+
+    public enum State { Playing, GameOver }
+    public State Current { get; private set; } = State.Playing;
+
+    [SerializeField] GameEvent playerDied;
+    [SerializeField] GameEvent timeUp;
+    [SerializeField] GameEvent gameOver;
+
+    void Awake()
+    {
+        // The classic singleton: one per scene, found through a static property.
+        if (Instance != null && Instance != this) { Destroy(gameObject); return; }
+        Instance = this;
+    }
+
+    void OnEnable()
+    {
+        playerDied.Register(EndGame);
+        timeUp.Register(EndGame);
+    }
+
+    void OnDisable()
+    {
+        playerDied.Unregister(EndGame);
+        timeUp.Unregister(EndGame);
+        if (Instance == this) Instance = null;
+    }
+
+    void EndGame()
+    {
+        if (Current == State.GameOver) return;
+        Current = State.GameOver;
+        Time.timeScale = 0f;
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+        gameOver.Raise();          // the manager doesn't know who shows the game-over screen
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 2</span>Event channels
+
+<Script file="GameEvent.cs" on="nothing: asset types for channels">
+```csharp
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+// A channel with no data: "it happened".
+[CreateAssetMenu(fileName = "NewEvent", menuName = "Play Mode/Events/Game Event")]
+public class GameEvent : ScriptableObject
+{
+    readonly List<Action> listeners = new List<Action>();
+
+    public void Raise()
+    {
+        // Backwards, so a listener that unregisters itself while being called doesn't break the loop.
+        for (int i = listeners.Count - 1; i >= 0; i--) listeners[i]();
+    }
+
+    public void Register(Action listener)   { if (!listeners.Contains(listener)) listeners.Add(listener); }
+    public void Unregister(Action listener) { listeners.Remove(listener); }
+}
+
+// A channel that carries a value.
+public abstract class GameEvent<T> : ScriptableObject
+{
+    readonly List<Action<T>> listeners = new List<Action<T>>();
+
+    [Tooltip("The last value raised, for listeners that start late (a HUD loading in).")]
+    [NonSerialized] public T LastValue;
+
+    public void Raise(T value)
+    {
+        LastValue = value;
+        for (int i = listeners.Count - 1; i >= 0; i--) listeners[i](value);
+    }
+
+    public void Register(Action<T> listener)   { if (!listeners.Contains(listener)) listeners.Add(listener); }
+    public void Unregister(Action<T> listener) { listeners.Remove(listener); }
+}
+
+[CreateAssetMenu(fileName = "NewIntEvent", menuName = "Play Mode/Events/Int Event")]
+public class IntEvent : GameEvent<int> { }
+
+[CreateAssetMenu(fileName = "NewFloatEvent", menuName = "Play Mode/Events/Float Event")]
+public class FloatEvent : GameEvent<float> { }
+```
+</Script>
+
+<Script file="GameEventListener.cs" on="any object that should react, wired in the Inspector">
+```csharp
+using UnityEngine;
+using UnityEngine.Events;
+
+// For designers: pick a channel, then choose what happens in the Inspector, no code.
+public class GameEventListener : MonoBehaviour
+{
+    [SerializeField] GameEvent channel;
+    [SerializeField] UnityEvent response;
+
+    void OnEnable()  => channel.Register(Respond);
+    void OnDisable() => channel.Unregister(Respond);
+
+    void Respond() => response.Invoke();
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 3</span>Systems that only know channels
+
+<Script file="RaiseOnDeath.cs" on="enemies, and on the player">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(Health))]
+public class RaiseOnDeath : MonoBehaviour
+{
+    [SerializeField] GameEvent onDeath;     // EnemyKilled for enemies, PlayerDied for the player
+
+    Health health;
+
+    void Awake()     => health = GetComponent<Health>();
+    void OnEnable()  => health.Died += OnDied;
+    void OnDisable() => health.Died -= OnDied;
+
+    void OnDied(Health h) => onDeath.Raise();
+}
+```
+</Script>
+
+<Script file="ScoreKeeper.cs" on="a ScoreKeeper object in the scene">
+```csharp
+using UnityEngine;
+
+public class ScoreKeeper : MonoBehaviour
+{
+    [SerializeField] GameEvent enemyKilled;
+    [SerializeField] IntEvent scoreChanged;
+    [SerializeField] int pointsPerKill = 100;
+
+    int score;
+
+    void OnEnable()  => enemyKilled.Register(OnEnemyKilled);
+    void OnDisable() => enemyKilled.Unregister(OnEnemyKilled);
+
+    void Start() => scoreChanged.Raise(score);     // tell the HUD the starting score
+
+    void OnEnemyKilled()
+    {
+        score += pointsPerKill;
+        scoreChanged.Raise(score);
+    }
+}
+```
+</Script>
+
+<Script file="RoundTimer.cs" on="a RoundTimer object in the scene">
+```csharp
+using UnityEngine;
+
+public class RoundTimer : MonoBehaviour
+{
+    [SerializeField] float seconds = 120f;
+    [SerializeField] FloatEvent timeChanged;
+    [SerializeField] GameEvent timeUp;
+
+    float left;
+    int lastWhole = -1;
+    bool finished;
+
+    void Start() => left = seconds;
+
+    void Update()
+    {
+        if (finished) return;
+        left = Mathf.Max(0f, left - Time.deltaTime);
+
+        // Raise once per whole second, not every frame.
+        int whole = Mathf.CeilToInt(left);
+        if (whole != lastWhole)
+        {
+            lastWhole = whole;
+            timeChanged.Raise(left);
+        }
+
+        if (left <= 0f)
+        {
+            finished = true;
+            timeUp.Raise();
+        }
+    }
+}
+```
+</Script>
+
+<Script file="ScoreText.cs" on="HUD texts for the score and the time">
+```csharp
+using TMPro;
+using UnityEngine;
+
+public class ScoreText : MonoBehaviour
+{
+    [SerializeField] TMP_Text scoreLabel;
+    [SerializeField] TMP_Text timeLabel;
+    [SerializeField] IntEvent scoreChanged;
+    [SerializeField] FloatEvent timeChanged;
+
+    void OnEnable()
+    {
+        scoreChanged.Register(ShowScore);
+        timeChanged.Register(ShowTime);
+        ShowScore(scoreChanged.LastValue);   // in case the score was raised before we started listening
+    }
+
+    void OnDisable()
+    {
+        scoreChanged.Unregister(ShowScore);
+        timeChanged.Unregister(ShowTime);
+    }
+
+    void ShowScore(int score) => scoreLabel.text = $"Score {score}";
+
+    void ShowTime(float seconds)
+    {
+        int s = Mathf.CeilToInt(seconds);
+        timeLabel.text = $"{s / 60}:{s % 60:00}";
+    }
+}
+```
+</Script>
+
+<Script file="GameOverScreen.cs" on="the game-over panel's parent">
+```csharp
+using TMPro;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using UnityEngine.UI;
+
+public class GameOverScreen : MonoBehaviour
+{
+    [SerializeField] GameObject panel;
+    [SerializeField] TMP_Text finalScore;
+    [SerializeField] Button restartButton;
+    [SerializeField] GameEvent gameOver;
+    [SerializeField] IntEvent scoreChanged;
+
+    void Awake()
+    {
+        panel.SetActive(false);
+        restartButton.onClick.AddListener(Restart);
+    }
+
+    void OnEnable()  => gameOver.Register(Show);
+    void OnDisable() => gameOver.Unregister(Show);
+
+    void Show()
+    {
+        finalScore.text = $"Final score: {scoreChanged.LastValue}";
+        panel.SetActive(true);
+    }
+
+    void Restart()
+    {
+        Time.timeScale = 1f;
+        SceneManager.LoadScene(SceneManager.GetActiveScene().name);
+    }
+}
+```
+</Script>
+
+<Steps title="Wire it together">
+
+1. Make `Assets/Data/Events`. Create channels: **Game Event** `EnemyKilled`, `PlayerDied`, `TimeUp`, `GameOver`; **Int Event** `ScoreChanged`; **Float Event** `TimeChanged`.
+2. On each enemy prefab, add `RaiseOnDeath` with `EnemyKilled`. On the player, `RaiseOnDeath` with `PlayerDied`.
+3. Add scene objects `GameManager` (`PlayerDied`, `TimeUp`, `GameOver`), `ScoreKeeper` (`EnemyKilled`, `ScoreChanged`) and `RoundTimer` (`TimeChanged`, `TimeUp`).
+4. In the HUD, two texts with `ScoreText`, and a hidden `GameOverPanel` with a final-score text and a **Restart** button, controlled by `GameOverScreen`.
+5. Try a designer hookup: add `GameEventListener` to an object with an AudioSource, channel `EnemyKilled`, and in **Response** pick `AudioSource.Play`. A sound on every kill, with no code.
+
+</Steps>
+
+Play: kill enemies, the score climbs; the clock counts down; when it hits zero or you die, the game-over panel shows the final score. Now delete the `ScoreKeeper` object and play again: nothing breaks. The score just stays at zero, because nobody is listening to `EnemyKilled` to add points.
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Why a ScriptableObject makes a good channel
+
+A ScriptableObject asset exists once in the project, outside any scene. Every prefab and every scene can reference the same `EnemyKilled` asset, so an enemy prefab spawned at runtime by lesson 4-5's waves still finds the channel, which a direct reference to a scene's ScoreKeeper could never do.
+
+### Register in OnEnable, unregister in OnDisable
+
+Channel assets outlive scenes and, in the editor, outlive Play Mode. A listener that registers and never unregisters stays in the list after its object is destroyed, and the next `Raise` calls a method on a dead object. Pairing `OnEnable` with `OnDisable` keeps the list exactly as long as the objects that are alive.
+
+### Raising backwards
+
+A listener might unregister itself in response (a one-shot reaction), which removes it from the list mid-loop. Going from the end to the start means removing the current item doesn't shift the ones still to be called.
+
+### LastValue for late listeners
+
+A HUD that's created after the score was last raised would show nothing until the next kill. Channels that carry data remember the last value, so a late listener can show it at once. `[NonSerialized]` keeps that value out of the asset file, so it doesn't survive into the next play session.
+
+### When a singleton is fine
+
+`GameManager.Instance` is reasonable for one true owner of global state, like whether the game is over. The rule of thumb: other systems may *read* it, but it shouldn't be how systems *tell each other* things. Here even the manager talks only through channels: it listens to `PlayerDied` and `TimeUp` and raises `GameOver`.
+
+<Callout kind="core" title="Testing gets easy">
+Because each system depends only on channels, you can test one in an empty scene: drop in a `ScoreKeeper`, raise `EnemyKilled` from a button or the Inspector, and watch `ScoreChanged`. Exercise 1 adds a **Raise** button to the Inspector for exactly this.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| `MissingReferenceException` when an event is raised | A destroyed object never unregistered | Unregister in `OnDisable` |
+| A listener is called twice | It registered in both `Awake` and `OnEnable` | Register in one place; `Register` ignores duplicates |
+| The HUD shows 0 until the first kill | It started listening after the score was raised | Read `LastValue` on enable |
+| Score from the last play session appears | A value was stored in a serialized field of the asset | Keep runtime values `[NonSerialized]` or in components |
+| The game-over screen doesn't show | Wrong channel assigned somewhere | Check both sides reference the same asset |
+| Two GameManagers after reloading | Each scene has one and an old one survived | The singleton destroys the newcomer; don't use `DontDestroyOnLoad` for scene managers |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What problem do event channels solve?', o:['Slow code','Systems needing direct references to each other, so changing one breaks others','Memory leaks','Physics bugs'], a:1, w:'Each side only knows the channel asset, not who is on the other end.'},
+  {q:'Why can an enemy prefab reference the EnemyKilled channel but not the scene\'s ScoreKeeper?', o:['Prefabs cannot reference anything','The channel is an asset in the project; prefabs cannot reference objects in a scene','ScoreKeeper is private','It can reference both'], a:1, w:'Assets can be referenced from anywhere; scene objects only from the same scene.'},
+  {q:'Why must listeners unregister in OnDisable?', o:['To save CPU','The channel asset outlives the listener; otherwise it calls methods on destroyed objects','Unity requires a pair','To reset the score'], a:1, w:'Assets persist; stale listeners cause errors.'},
+  {q:'What is LastValue on a channel for?', o:['Undo','Letting a listener that starts late show the most recent value at once','Saving to disk','Debug logs only'], a:1, w:'Late listeners would otherwise wait for the next raise.'},
+  {q:'When is a singleton GameManager reasonable?', o:['For every system','As the single owner of global state others may read, not as the way systems talk','Never','Only in 2D'], a:1, w:'Reading global state is fine; routing all communication through it is the trap.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A Raise button in the Inspector
+
+Add a button to every Game Event asset that raises it, for testing in Play Mode.
+
+<details>
+<summary>Show a solution</summary>
+
+Make an `Editor` folder (editor-only code) with:
+
+```csharp
+using UnityEditor;
+using UnityEngine;
+
+[CustomEditor(typeof(GameEvent))]
+public class GameEventEditor : Editor
+{
+    public override void OnInspectorGUI()
+    {
+        base.OnInspectorGUI();
+        GUI.enabled = Application.isPlaying;
+        if (GUILayout.Button("Raise")) ((GameEvent)target).Raise();
+    }
+}
+```
+
+Select `EnemyKilled` during Play Mode and press **Raise**: the score goes up without any enemy existing. Scripts in a folder called `Editor` are left out of builds.
+</details>
+
+### 2. Combo multiplier
+
+Kills within two seconds of each other multiply points (×2, ×3…). Add it without changing `RaiseOnDeath` or the enemies.
+
+<details>
+<summary>Show a solution</summary>
+
+Only `ScoreKeeper` changes:
+
+```csharp
+float lastKill = -999f;
+int combo;
+
+void OnEnemyKilled()
+{
+    combo = Time.time - lastKill <= 2f ? combo + 1 : 1;
+    lastKill = Time.time;
+    score += pointsPerKill * combo;
+    scoreChanged.Raise(score);
+}
+```
+
+Raise a new `IntEvent ComboChanged` with `combo` too, and a HUD text can show "×3" by listening to it. Nothing else in the game needs to know.
+</details>
+
+### 3. High score
+
+Remember the best score across sessions and show "New high score!" on the game-over screen.
+
+<details>
+<summary>Show a solution</summary>
+
+In `GameOverScreen.Show`:
+
+```csharp
+int final = scoreChanged.LastValue;
+int best = PlayerPrefs.GetInt("high_score", 0);
+if (final > best) { PlayerPrefs.SetInt("high_score", final); PlayerPrefs.Save(); }
+finalScore.text = final > best ? $"New high score: {final}!" : $"Score: {final}   Best: {best}";
+```
+
+PlayerPrefs is fine for one number. For a table of ten scores with names, use lesson 5-6's JSON save files.
+</details>

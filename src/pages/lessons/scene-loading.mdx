@@ -1,0 +1,406 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Scene loading and loading screens"
+world: g
+module: g4
+meta: about 90 minutes · after lesson 5-1 · 4 scripts · 5-question quiz · 3 exercises
+lede: "Lesson 5-1's menu loaded one scene with a progress bar. A real game moves between many: a hub, levels, a boss arena, back to the menu. You'll build one loader that every scene can call, which survives scene changes, fades the screen, shows a loading screen with tips and an honest progress bar, and puts the player at the right door in the new level. Then you'll stream areas in and out around the player with additive scenes, so a big world never shows a loading screen at all."
+video: OmobsXZSRKo
+videoNote: "Tarodev builds a scene manager that loads asynchronously behind a progress bar. The SceneLoader here works the same way, and adds fades, tips, arrival points and streaming."
+buildsOn:
+  - main-menu
+next:
+  href: lessons/audio/
+  label: "Next: audio, music and the mixer"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Two ways to change what's loaded
+
+<Fig name="g4-loading" wide caption="<b>Top:</b> a full load fades out, loads in the background up to 0.9 (ready), waits there until the loading screen is happy, activates the new scene and fades in. <b>Bottom:</b> additive scenes keep a core scene with the player and stream areas in and out around it." />
+
+A **scene** is a saved set of objects. `SceneManager.LoadScene` in **Single** mode replaces everything with the new scene: every object is destroyed, except ones marked `DontDestroyOnLoad`. That's right for moving from the menu to a level, or from level to level.
+
+**Additive** mode adds a scene's objects to what's already loaded. A big game uses this to stay seamless: a *core* scene holds the player, camera, HUD and managers, and areas of the world are separate scenes loaded as you approach and unloaded behind you.
+
+Both should be **asynchronous** (`LoadSceneAsync`): the loading happens over several frames, so the game can keep drawing a loading screen, music can keep playing and the window doesn't freeze.
+
+## <span class="sec-tag">Step 1</span>A loader that's always there
+
+<Script file="SceneLoader.cs" on="a SceneLoader prefab in Assets/Resources">
+```csharp
+using System.Collections;
+using TMPro;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using UnityEngine.UI;
+
+public class SceneLoader : MonoBehaviour
+{
+    public static SceneLoader Instance { get; private set; }
+    public static bool IsLoading { get; private set; }
+
+    // Which arrival point the player should appear at in the next scene.
+    public static string ArrivalId { get; private set; } = "";
+
+    [SerializeField] CanvasGroup fader;            // a full-screen black Image
+    [SerializeField] GameObject loadingScreen;
+    [SerializeField] Image progressFill;           // Image Type: Filled
+    [SerializeField] TMP_Text tipLabel;
+    [SerializeField, TextArea] string[] tips =
+    {
+        "Crouching makes your footsteps much quieter.",
+        "Short bursts keep your aim tight.",
+        "A parry staggers the attacker.",
+    };
+    [SerializeField] float fadeSeconds = 0.35f;
+    [Tooltip("Keep the loading screen up at least this long, so tips can be read.")]
+    [SerializeField] float minimumLoadingSeconds = 1.5f;
+
+    // Runs once when the game starts, before the first scene: make sure a loader exists.
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+    static void CreateLoader()
+    {
+        SceneLoader prefab = Resources.Load<SceneLoader>("SceneLoader");
+        if (prefab == null) { Debug.LogWarning("No SceneLoader prefab in a Resources folder."); return; }
+        Instance = Instantiate(prefab);
+        DontDestroyOnLoad(Instance.gameObject);
+        IsLoading = false;
+        ArrivalId = "";
+    }
+
+    void Awake()
+    {
+        fader.alpha = 0f;
+        fader.blocksRaycasts = false;
+        loadingScreen.SetActive(false);
+    }
+
+    public static void Load(string sceneName, string arrivalId = "")
+    {
+        if (Instance == null) { SceneManager.LoadScene(sceneName); return; }
+        if (IsLoading) return;                     // ignore a second request mid-load
+        ArrivalId = arrivalId;
+        Instance.StartCoroutine(Instance.LoadRoutine(sceneName));
+    }
+
+    IEnumerator LoadRoutine(string sceneName)
+    {
+        IsLoading = true;
+        fader.blocksRaycasts = true;               // no clicks on the old scene while it goes
+
+        yield return Fade(1f);
+        Time.timeScale = 1f;                       // in case we left from a pause menu
+        loadingScreen.SetActive(true);
+        progressFill.fillAmount = 0f;
+        tipLabel.text = tips.Length > 0 ? tips[Random.Range(0, tips.Length)] : "";
+        yield return Fade(0f);                     // reveal the loading screen
+
+        AsyncOperation load = SceneManager.LoadSceneAsync(sceneName);
+        load.allowSceneActivation = false;         // load, but don't switch yet
+        float shownSince = Time.unscaledTime;
+        float shown = 0f;
+
+        // progress reaches 0.9 when the scene is loaded and waiting to be switched to.
+        while (load.progress < 0.9f || shown < 0.999f || Time.unscaledTime - shownSince < minimumLoadingSeconds)
+        {
+            float real = Mathf.Clamp01(load.progress / 0.9f);
+            shown = Mathf.MoveTowards(shown, real, Time.unscaledDeltaTime * 1.5f);  // smooth, never jumps back
+            progressFill.fillAmount = shown;
+            yield return null;
+        }
+
+        yield return Fade(1f);
+        load.allowSceneActivation = true;
+        while (!load.isDone) yield return null;    // the switch itself takes a frame or two
+
+        loadingScreen.SetActive(false);
+        yield return null;                         // let the new scene's Start methods run
+        yield return Fade(0f);
+
+        fader.blocksRaycasts = false;
+        IsLoading = false;
+    }
+
+    IEnumerator Fade(float to)
+    {
+        float from = fader.alpha;
+        for (float t = 0f; t < 1f; t += Time.unscaledDeltaTime / fadeSeconds)
+        {
+            fader.alpha = Mathf.Lerp(from, to, t);
+            yield return null;
+        }
+        fader.alpha = to;
+    }
+}
+```
+</Script>
+
+<Steps title="Make the loader prefab">
+
+1. Make a folder `Assets/Resources` (the name matters). In any scene, add an empty `SceneLoader` with a child **Canvas** (Sort Order 100 so it draws over everything else, and a Canvas Scaler as in lesson 5-3).
+2. Under the Canvas: a `LoadingScreen` panel (a background image, a "Loading" title, a bar made of a background Image plus a Filled `ProgressFill` Image, and a tip text), and on top of everything a full-screen black **Image** named `Fader` with a **Canvas Group**.
+3. Add `SceneLoader` to the root, drag everything in, drag the object into `Assets/Resources` to make it a prefab named exactly `SceneLoader`, and delete it from the scene.
+4. In the main menu from lesson 5-1, change the Play button to call `SceneLoader.Load("Game")` instead of its own loading code.
+
+</Steps>
+
+Every scene can now say `SceneLoader.Load("Level2")` in one line, with the same fades and screen everywhere.
+
+## <span class="sec-tag">Step 2</span>Doors between levels
+
+<Script file="LevelExit.cs" on="a trigger volume at the edge of a level">
+```csharp
+using UnityEngine;
+
+public class LevelExit : MonoBehaviour
+{
+    [SerializeField] string sceneName = "Level2";
+    [Tooltip("The ArrivalPoint id to appear at, in the next scene.")]
+    [SerializeField] string arrivalId = "FromLevel1";
+
+    void OnTriggerEnter(Collider other)
+    {
+        if (other.CompareTag("Player")) SceneLoader.Load(sceneName, arrivalId);
+    }
+}
+```
+</Script>
+
+<Script file="ArrivalPoint.cs" on="each place the player can arrive in a scene">
+```csharp
+using UnityEngine;
+
+public class ArrivalPoint : MonoBehaviour
+{
+    [SerializeField] string id = "FromLevel1";
+    [Tooltip("Use this one when the scene is loaded without an arrival id (from the menu).")]
+    [SerializeField] bool isDefault;
+
+    void Start()
+    {
+        bool wanted = SceneLoader.ArrivalId == id || (isDefault && string.IsNullOrEmpty(SceneLoader.ArrivalId));
+        if (!wanted) return;
+
+        GameObject player = GameObject.FindWithTag("Player");
+        if (player == null) return;
+
+        // A CharacterController ignores teleports unless it's off for the move.
+        CharacterController controller = player.GetComponent<CharacterController>();
+        if (controller != null) controller.enabled = false;
+        player.transform.SetPositionAndRotation(transform.position, transform.rotation);
+        if (controller != null) controller.enabled = true;
+    }
+
+    void OnDrawGizmos()
+    {
+        Gizmos.color = Color.green;
+        Gizmos.DrawWireSphere(transform.position + Vector3.up, 0.4f);
+        Gizmos.DrawRay(transform.position + Vector3.up, transform.forward);
+    }
+}
+```
+</Script>
+
+Make two scenes, `Level1` and `Level2`, each with a player. Put a `LevelExit` at the end of Level1 pointing to Level2 with arrival `FromLevel1`, and in Level2 an `ArrivalPoint` with id `FromLevel1` near its entrance, plus one at the far end with `FromLevel2` for coming back. Add both scenes to **File → Build Profiles → Scene List**. Walk through: fade, tips, bar, fade in, and you're standing at the right door.
+
+## <span class="sec-tag">Step 3</span>Streaming areas
+
+<Script file="AreaStreamer.cs" on="a large trigger box around each area's approach">
+```csharp
+using System.Collections;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+public class AreaStreamer : MonoBehaviour
+{
+    [Tooltip("The additive scene holding this area.")]
+    [SerializeField] string areaScene = "Area_Forest";
+    [Tooltip("Wait this long after the player leaves before unloading, so walking back and forth at the edge doesn't thrash.")]
+    [SerializeField] float unloadDelay = 5f;
+
+    bool playerInside;
+    bool busy;
+    float leftAt;
+
+    void OnTriggerEnter(Collider other)
+    {
+        if (!other.CompareTag("Player")) return;
+        playerInside = true;
+        if (!SceneManager.GetSceneByName(areaScene).isLoaded && !busy) StartCoroutine(LoadArea());
+    }
+
+    void OnTriggerExit(Collider other)
+    {
+        if (!other.CompareTag("Player")) return;
+        playerInside = false;
+        leftAt = Time.time;
+    }
+
+    void Update()
+    {
+        if (!playerInside && !busy && Time.time - leftAt > unloadDelay && SceneManager.GetSceneByName(areaScene).isLoaded)
+        {
+            StartCoroutine(UnloadArea());
+        }
+    }
+
+    IEnumerator LoadArea()
+    {
+        busy = true;
+        yield return SceneManager.LoadSceneAsync(areaScene, LoadSceneMode.Additive);
+        busy = false;
+    }
+
+    IEnumerator UnloadArea()
+    {
+        busy = true;
+        yield return SceneManager.UnloadSceneAsync(areaScene);
+        busy = false;
+    }
+}
+```
+</Script>
+
+<Steps title="Split a world into areas">
+
+1. Make a `Core` scene with the player, camera, lighting and HUD, and a big flat ground. Make `Area_Town` and `Area_Forest` scenes containing only those areas' buildings and props, laid out where they belong in the world.
+2. In `Core`, add a large trigger box around the approach to each area with `AreaStreamer`. Make the box bigger than the area, so loading starts well before the player can see it.
+3. Add all three scenes to the Scene List. To edit, drag `Area_Town` into the Hierarchy with `Core` open: Unity shows both, which is how you'll work on a streamed world.
+
+</Steps>
+
+Play `Core` and walk toward the forest. Watch the Hierarchy: `Area_Forest` appears as you enter its zone, and the town disappears a few seconds after you leave its.
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Creating the loader automatically
+
+`RuntimeInitializeOnLoadMethod(BeforeSceneLoad)` makes `CreateLoader` run once at startup, before any scene, whichever scene you press Play in. `Resources.Load` finds the prefab by its path inside any `Resources` folder. `DontDestroyOnLoad` moves it to a special scene that's never unloaded. This "bootstrap" pattern means you never forget to put the loader in a scene, and there's never more than one.
+
+### The 0.9 rule
+
+An `AsyncOperation` for a scene reports `progress` from 0 to 0.9 while loading. With `allowSceneActivation` false it stops at 0.9 and waits: the scene is loaded but not switched in. Setting it true lets it finish, run the scene's `Awake` and `Start`, and reach 1 (`isDone`). Dividing by 0.9 gives a bar that fills completely.
+
+### An honest bar that looks good
+
+The real progress jumps in chunks and can finish in a fraction of a second. The shown value moves toward the real one at a fixed speed, never backwards, and the screen stays at least `minimumLoadingSeconds`. The loop only ends when the scene is ready *and* the bar has visibly filled *and* the tip has had time to be read.
+
+### Unscaled time everywhere
+
+Fades and progress use `Time.unscaledDeltaTime` and `unscaledTime`, because the player might quit from a pause menu with `timeScale` at 0, and a fade multiplied by zero never finishes. The loader also sets `timeScale` back to 1 while the screen is black.
+
+### Teleporting a CharacterController
+
+A `CharacterController` keeps its own idea of where it is, and overwrites a direct position change on its next `Move`. Switching it off, moving the transform, then switching it on again is the standard way to teleport a character.
+
+### Hysteresis for streaming
+
+Loading on enter and unloading the instant the player leaves would reload an area every time someone walks back and forth across the edge. The delay before unloading (and the trigger being larger than the area) means a scene loads once and stays while the player is anywhere near.
+
+<Callout kind="unity" title="Addressables">
+For larger games, Unity's **Addressables** package loads scenes and assets by address instead of from the Scene List or Resources, can download content after release, and gives finer control of memory. The ideas are the same as here: load asynchronously, wait for it, release what you no longer need.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| "Scene couldn't be loaded because it has not been added to the build settings" | It isn't in the Scene List | **File → Build Profiles → Scene List**, add it |
+| The loader warns no prefab was found | It isn't in a folder named `Resources`, or isn't named `SceneLoader` | Check the folder and the name |
+| The bar sits at 90% | Dividing by 1 instead of 0.9 | `progress / 0.9f` |
+| The fade never finishes after quitting from pause | `timeScale` is 0 and the fade uses scaled time | Use unscaled time; reset `timeScale` |
+| The player appears at the scene's default spot | `ArrivalPoint` id doesn't match the exit's | Make the ids identical, including case |
+| The player snaps back after arriving | The CharacterController overwrote the move | Disable it during the teleport |
+| Two EventSystems warning | The loader prefab has its own EventSystem | Remove it; scenes bring their own |
+| Lighting looks wrong in an additive area | Each scene has lighting settings; the active scene's are used | Keep lighting in `Core` and make it the active scene |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why load scenes with LoadSceneAsync?', o:['It loads faster','It loads over several frames, so the game can keep drawing a loading screen and playing music','It uses less disk space','It is required for additive scenes only'], a:1, w:'Synchronous loading freezes everything until it finishes.'},
+  {q:'What does progress = 0.9 mean when allowSceneActivation is false?', o:['90% loaded','The scene is fully loaded and waiting to be switched in','An error','The scene is being unloaded'], a:1, w:'Loading stops at 0.9; activation takes it to done.'},
+  {q:'What does DontDestroyOnLoad do to the loader?', o:['Makes it invisible','Keeps it alive across Single scene loads','Loads it additively','Saves it to disk'], a:1, w:'It moves the object to a scene that is never unloaded.'},
+  {q:'Why disable the CharacterController before teleporting the player?', o:['To save CPU','Otherwise it overwrites the new position with its own on the next move','Unity requires it for rotation','To stop animations'], a:1, w:'Disabling it lets the transform change stick.'},
+  {q:'Why wait a few seconds before unloading an area the player has left?', o:['Unloading is slow','So walking back and forth at the edge does not load and unload it repeatedly','To save memory','Additive scenes require it'], a:1, w:'A delay (hysteresis) stops thrashing at the boundary.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Carry the player's health between levels
+
+Make the player keep their health and ammo when they go through a `LevelExit`.
+
+<details>
+<summary>Show a solution</summary>
+
+Store what should carry over in a static class just before loading, and apply it after arriving:
+
+```csharp
+public static class CarryOver
+{
+    public static bool HasData;
+    public static float Health;
+}
+
+// in LevelExit, before SceneLoader.Load:
+var h = other.GetComponentInParent<Health>();
+CarryOver.HasData = true;
+CarryOver.Health = h.Current;
+
+// in ArrivalPoint.Start, after moving the player:
+if (CarryOver.HasData) { var h = player.GetComponent<Health>(); h.ResetHealth(); h.TakeDamage(new DamageInfo(h.Max - CarryOver.Health, Vector3.zero, Vector3.zero, null)); CarryOver.HasData = false; }
+```
+
+That last line is a clumsy way to set health; a `SetCurrent` method on `Health` is cleaner. Lesson 5-6's save system makes this a special case of saving and loading.
+</details>
+
+### 2. A loading screen picture per level
+
+Show a different background image for each destination.
+
+<details>
+<summary>Show a solution</summary>
+
+Give `SceneLoader` a list of pairs:
+
+```csharp
+[System.Serializable] public struct LevelArt { public string scene; public Sprite picture; }
+[SerializeField] LevelArt[] art;
+[SerializeField] Image background;
+
+// in LoadRoutine, when showing the loading screen:
+foreach (LevelArt a in art) if (a.scene == sceneName) background.sprite = a.picture;
+```
+
+A ScriptableObject per level (name, picture, tips) is the tidier version once you have more than a few levels.
+</details>
+
+### 3. Preload the next area
+
+Start loading `Area_Forest` as soon as the town is loaded, but keep it switched off until the player reaches the forest's trigger.
+
+<details>
+<summary>Show a solution</summary>
+
+Load it additively right away. When it finishes, find its root objects and switch them off; the trigger switches them on.
+
+```csharp
+IEnumerator Preload()
+{
+    yield return SceneManager.LoadSceneAsync(areaScene, LoadSceneMode.Additive);
+    foreach (GameObject root in SceneManager.GetSceneByName(areaScene).GetRootGameObjects()) root.SetActive(false);
+}
+
+void ShowArea()
+{
+    foreach (GameObject root in SceneManager.GetSceneByName(areaScene).GetRootGameObjects()) root.SetActive(true);
+}
+```
+
+The loading cost is paid early, while nothing much is happening, and arriving is instant. The memory cost is that both areas are loaded at once.
+</details>

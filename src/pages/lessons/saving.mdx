@@ -1,0 +1,532 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Saving and loading"
+world: g
+module: g6
+meta: about 2 hours · after lessons 3-2 and 5-4 · 7 scripts · 5-question quiz · 3 exercises
+lede: "You'll build a save system that remembers which level you were in, where you stood, your health and every pickup you've already collected. It writes readable JSON files to the right folder on every platform, never leaves a half-written file if the game crashes mid-save, keeps three slots, upgrades old save files when the game changes, and saves itself at checkpoints. Quicksave and quickload come free."
+video: aUi9aijvpgs
+videoNote: "Shaped by Rain Studios builds a save system that gathers data from every object that wants saving and writes it to a JSON file. This lesson uses the same idea with stable ids, safe writes and versions."
+buildsOn:
+  - gun-shooting
+  - scene-loading
+next:
+  href: lessons/inventory/
+  label: "Next: ScriptableObjects and an inventory"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Save facts, not objects
+
+<Fig name="g6-saving" wide caption="<b>Left:</b> a save file is plain data: which scene, where the player was, their health, the ids of what they collected. <b>Right:</b> saving gathers that data from the scene, turns it into JSON and writes it safely; loading reads it, upgrades it if it's from an older version, loads the scene and puts the data back." />
+
+The tempting idea is to "save the scene". You can't, and you don't want to: most of a level never changes, and what does change is a short list of facts. Decide what those facts are:
+
+- **Where**: the scene, and the player's position and facing.
+- **Status**: health, ammo, money, what's unlocked.
+- **The world's changes**: which pickups are gone, which doors are open, which enemies are dead. Each changeable object needs a **stable id** so the save can name it.
+
+Everything else is rebuilt from the scene as it was designed. This keeps saves small, readable and safe to load into a slightly changed level.
+
+## <span class="sec-tag">Step 1</span>The data
+
+<Script file="SaveData.cs" on="nothing: plain data classes">
+```csharp
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+[Serializable]
+public class SaveFile
+{
+    public const int CurrentVersion = 2;
+
+    public int version = CurrentVersion;
+    public string scene;
+    public string savedAt;
+    public PlayerState player = new PlayerState();
+    public List<string> collected = new List<string>();
+    public float playSeconds;
+}
+
+[Serializable]
+public class PlayerState
+{
+    public Vector3 position;
+    public float yaw;
+    public float health;
+    public int ammoInReserve;      // added in version 2
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 2</span>Reading and writing files
+
+<Script file="SaveSystem.cs" on="nothing: a static class">
+```csharp
+using System;
+using System.IO;
+using UnityEngine;
+
+public static class SaveSystem
+{
+    public const int SlotCount = 3;
+
+    static string PathFor(int slot) => Path.Combine(Application.persistentDataPath, $"save_{slot}.json");
+
+    public static bool Exists(int slot) => File.Exists(PathFor(slot));
+
+    public static void Write(int slot, SaveFile data)
+    {
+        data.version = SaveFile.CurrentVersion;
+        data.savedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
+        string json = JsonUtility.ToJson(data, true);     // true = indented, easy to read
+
+        string path = PathFor(slot);
+        string temp = path + ".tmp";
+        try
+        {
+            // Write everything to a temporary file first, then swap it in.
+            File.WriteAllText(temp, json);
+            if (File.Exists(path)) File.Delete(path);
+            File.Move(temp, path);
+        }
+        catch (Exception e)
+        {
+            Debug.LogError($"Couldn't save slot {slot}: {e.Message}");
+        }
+    }
+
+    public static SaveFile Read(int slot)
+    {
+        string path = PathFor(slot);
+        if (!File.Exists(path)) return null;
+        try
+        {
+            SaveFile data = JsonUtility.FromJson<SaveFile>(File.ReadAllText(path));
+            if (data == null) return null;
+            Upgrade(data);
+            return data;
+        }
+        catch (Exception e)
+        {
+            Debug.LogError($"Save slot {slot} is damaged: {e.Message}");
+            return null;
+        }
+    }
+
+    public static void Delete(int slot)
+    {
+        if (Exists(slot)) File.Delete(PathFor(slot));
+    }
+
+    // Old save files keep working when the game's data changes.
+    static void Upgrade(SaveFile data)
+    {
+        if (data.version < 2)
+        {
+            data.player.ammoInReserve = 60;      // version 1 didn't store ammo: give a fair amount
+            data.version = 2;
+        }
+        // if (data.version < 3) { ... } when version 3 comes along
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 3</span>Stable ids and things that remember
+
+<Script file="UniqueId.cs" on="anything whose state is saved: pickups, doors, chests">
+```csharp
+using System;
+using UnityEngine;
+
+[DisallowMultipleComponent]
+public class UniqueId : MonoBehaviour
+{
+    [SerializeField] string id;
+    public string Id => id;
+
+    // Reset runs when the component is first added in the editor.
+    void Reset() => id = Guid.NewGuid().ToString();
+
+    [ContextMenu("Generate New Id")]
+    void Regenerate() => id = Guid.NewGuid().ToString();
+
+    void OnValidate()
+    {
+        if (string.IsNullOrEmpty(id)) id = Guid.NewGuid().ToString();
+    }
+}
+```
+</Script>
+
+<Script file="SaveablePickup.cs" on="each pickup, next to UniqueId">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(UniqueId))]
+public class SaveablePickup : MonoBehaviour
+{
+    UniqueId uid;
+
+    void Awake()
+    {
+        uid = GetComponent<UniqueId>();
+    }
+
+    void Start()
+    {
+        // Already collected in this save: it shouldn't be here.
+        if (SaveGame.IsCollected(uid.Id)) Destroy(gameObject);
+    }
+
+    // Call this from the pickup's own code when the player takes it.
+    public void MarkCollected()
+    {
+        SaveGame.MarkCollected(uid.Id);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 4</span>Gathering and applying
+
+`Health` needs one more method so a loaded save can set the player's health directly. Here is lesson 3-2's `Health` with `SetCurrent` added:
+
+<details>
+<summary>Show the updated Health.cs</summary>
+
+<Script file="Health.cs" on="anything that can be hurt">
+```csharp
+using System;
+using UnityEngine;
+using UnityEngine.Events;
+
+public class Health : MonoBehaviour, IDamageable
+{
+    [SerializeField] float maxHealth = 100f;
+    [SerializeField] bool destroyOnDeath;
+    [Tooltip("For designers: wire up effects in the Inspector without code.")]
+    [SerializeField] UnityEvent onDied;
+
+    public float Current { get; private set; }
+    public float Max => maxHealth;
+    public bool IsDead => Current <= 0f;
+
+    public event Action<DamageInfo> Damaged;
+    public event Action<Health> Died;
+
+    void Awake()
+    {
+        Current = maxHealth;
+    }
+
+    public void TakeDamage(DamageInfo info)
+    {
+        if (IsDead || info.Amount <= 0f) return;
+
+        Current = Mathf.Max(0f, Current - info.Amount);
+        Damaged?.Invoke(info);
+
+        if (Current <= 0f)
+        {
+            Died?.Invoke(this);
+            onDied.Invoke();
+            if (destroyOnDeath) Destroy(gameObject);
+        }
+    }
+
+    public void Heal(float amount)
+    {
+        if (IsDead) return;
+        Current = Mathf.Min(maxHealth, Current + amount);
+    }
+
+    public void ResetHealth()
+    {
+        Current = maxHealth;
+    }
+
+    // For loading a save: set the value directly, without counting it as damage.
+    public void SetCurrent(float value)
+    {
+        Current = Mathf.Clamp(value, 0f, maxHealth);
+    }
+}
+```
+</Script>
+
+</details>
+
+<Script file="SaveGame.cs" on="a SaveGame object in every playable scene">
+```csharp
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.SceneManagement;
+
+public class SaveGame : MonoBehaviour
+{
+    [SerializeField] Transform player;
+    [SerializeField] Health playerHealth;
+
+    // The save in progress: survives scene loads because it's static.
+    static SaveFile current = new SaveFile();
+    static readonly HashSet<string> collected = new HashSet<string>();
+    static bool applyOnArrival;
+
+    public static int Slot { get; set; }
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    static void ResetStatics()
+    {
+        current = new SaveFile();
+        collected.Clear();
+        applyOnArrival = false;
+        Slot = 0;
+    }
+
+    // ---------- called by the menu ----------
+
+    public static void NewGame(string firstScene)
+    {
+        current = new SaveFile();
+        collected.Clear();
+        applyOnArrival = false;
+        SceneLoader.Load(firstScene);
+    }
+
+    public static bool Continue(int slot)
+    {
+        SaveFile data = SaveSystem.Read(slot);
+        if (data == null) return false;
+        Slot = slot;
+        current = data;
+        collected.Clear();
+        collected.UnionWith(data.collected);
+        applyOnArrival = true;                    // put the player back once the scene is loaded
+        SceneLoader.Load(data.scene);
+        return true;
+    }
+
+    // ---------- used by things in the world ----------
+
+    public static bool IsCollected(string id) => collected.Contains(id);
+    public static void MarkCollected(string id) => collected.Add(id);
+
+    // ---------- in the scene ----------
+
+    void Start()
+    {
+        if (applyOnArrival)
+        {
+            applyOnArrival = false;
+            Apply(current);
+        }
+    }
+
+    void Update()
+    {
+        current.playSeconds += Time.unscaledDeltaTime;
+
+        Keyboard keyboard = Keyboard.current;
+        if (keyboard == null || SceneLoader.IsLoading) return;
+        if (keyboard.f5Key.wasPressedThisFrame) Save();
+        if (keyboard.f9Key.wasPressedThisFrame) Continue(Slot);
+    }
+
+    public void Save()
+    {
+        current.scene = SceneManager.GetActiveScene().name;
+        current.player.position = player.position;
+        current.player.yaw = player.eulerAngles.y;
+        current.player.health = playerHealth.Current;
+        current.collected = new List<string>(collected);
+        SaveSystem.Write(Slot, current);
+        Debug.Log($"Saved to slot {Slot}");
+    }
+
+    void Apply(SaveFile data)
+    {
+        // A CharacterController must be off while it's moved by hand.
+        CharacterController controller = player.GetComponent<CharacterController>();
+        if (controller != null) controller.enabled = false;
+        player.SetPositionAndRotation(data.player.position, Quaternion.Euler(0f, data.player.yaw, 0f));
+        if (controller != null) controller.enabled = true;
+
+        playerHealth.SetCurrent(data.player.health);
+    }
+}
+```
+</Script>
+
+<Script file="SavePoint.cs" on="a trigger at each checkpoint">
+```csharp
+using UnityEngine;
+
+public class SavePoint : MonoBehaviour
+{
+    [SerializeField] SaveGame saveGame;
+    [SerializeField] GameObject savedMessage;     // "Game saved" text that shows briefly
+    [SerializeField] float messageSeconds = 2f;
+    [Tooltip("Don't save again if the player steps back in within this time.")]
+    [SerializeField] float cooldown = 10f;
+
+    float lastSave = -999f;
+
+    void OnTriggerEnter(Collider other)
+    {
+        if (!other.CompareTag("Player") || Time.time - lastSave < cooldown) return;
+        lastSave = Time.time;
+        saveGame.Save();
+        if (savedMessage != null)
+        {
+            savedMessage.SetActive(true);
+            CancelInvoke(nameof(HideMessage));
+            Invoke(nameof(HideMessage), messageSeconds);
+        }
+    }
+
+    void HideMessage() => savedMessage.SetActive(false);
+}
+```
+</Script>
+
+<Steps title="Wire it up">
+
+1. Replace `Health.cs` with the version above.
+2. In each playable scene, add an empty `SaveGame` with `SaveGame`, dragging in the player and its `Health`.
+3. On each pickup (an ammo box from lesson 3-5, a coin), add `UniqueId` and `SaveablePickup`, and in the pickup's collect code call `GetComponent<SaveablePickup>()?.MarkCollected();` just before it destroys itself. If you duplicate pickups with Ctrl+D, right-click `UniqueId` → **Generate New Id** on the copies (see the problems table).
+4. Put a few `SavePoint` triggers around the level.
+5. In the main menu, make **Continue** call `SaveGame.Continue(0)` (show it only when `SaveSystem.Exists(0)`) and **New Game** call `SaveGame.NewGame("Level1")`.
+
+</Steps>
+
+Play: pick up two boxes, take some damage, walk through a save point. Quit to the menu, press Continue: you're back at that spot with that health, and the two boxes are gone. Press F5 anywhere to quicksave and F9 to load it.
+
+To see the file, print `Application.persistentDataPath` in the Console (on Windows it's under `AppData/LocalLow/<company>/<product>`) and open `save_0.json` in a text editor.
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### JsonUtility and [Serializable]
+
+`JsonUtility.ToJson` turns an object into JSON text using the same rules as the Inspector: public fields and `[SerializeField]` private fields of serializable types, including `Vector3`, lists and nested `[Serializable]` classes. Properties and dictionaries are not saved. That's why the save classes are plain fields and the collected set is copied into a `List` before saving.
+
+### persistentDataPath
+
+`Application.persistentDataPath` is a folder the game is allowed to write to on every platform (AppData on Windows, Library on macOS, the app's private storage on phones). Writing next to the game's own files fails on most platforms and in most installs.
+
+### Writing safely
+
+If the game crashes or the power goes in the middle of `WriteAllText`, the file is left half-written and the player loses everything. Writing to `save_0.json.tmp` first, then deleting the old file and moving the temporary one into place, means the old save survives until the new one is completely on disk.
+
+### Versions and upgrading
+
+Every file records the version of the format it was written in. When the game changes what it saves (here, version 2 added reserve ammo), `Upgrade` brings older files up to date step by step: `if (version < 2)`, then `if (version < 3)`, and so on. Without this, a patch can quietly break every player's save.
+
+### Static state across scene loads
+
+Static fields belong to the class, not to any object, so they survive scene loads. `SaveGame` keeps the save in progress and the collected set there. `applyOnArrival` carries "a save was just loaded" across the load, and the new scene's `SaveGame.Start` applies it. The reset method clears them each time Play Mode starts.
+
+### Stable ids
+
+A GUID is a random 128-bit id that's practically never repeated. Generated once in the editor and saved with the scene, it names this pickup forever, even if you rename or move it. Names and positions aren't safe ids: designers change both.
+
+<Callout kind="warn" title="Never trust a save file">
+Players edit save files, cloud syncs half-download them, and old versions linger. Read inside `try`/`catch`, check for `null`, clamp values when applying (`SetCurrent` clamps health), and fall back to a new game rather than crashing. For a competitive game, keep anything that matters on a server instead.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| The JSON is `{}` | The data is in properties or private fields without `[SerializeField]` | Use public fields in save classes |
+| A dictionary disappears from the save | `JsonUtility` doesn't save dictionaries | Save a list of key/value pairs |
+| Two duplicated pickups both vanish when one is taken | Ctrl+D copied the id | Generate a new id on the copy |
+| The player loads at the scene's start | `Apply` ran before the scene's own spawn code, or the CharacterController moved them back | Disable the controller during the move; check execution order |
+| Health is full after loading | `Health.Awake` ran after `Apply`, or `SetCurrent` isn't called | Apply in `Start`, which runs after every `Awake` |
+| Saves from an older build crash the game | The format changed without a version upgrade | Add a step to `Upgrade` |
+| Can't find the save file | Looking in the project folder | Print `Application.persistentDataPath` |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why save a list of facts instead of the whole scene?', o:['JSON cannot hold scenes','Most of the level never changes; facts are small, readable and survive changes to the level','Scenes are too fast','Unity forbids it'], a:1, w:'Save what changed and rebuild the rest from the designed scene.'},
+  {q:'Why write to a .tmp file and then move it into place?', o:['It is faster','A crash mid-write leaves the old save intact instead of a broken file','JSON needs it','To hide the file'], a:1, w:'The old file is only replaced once the new one is complete.'},
+  {q:'What does Application.persistentDataPath give you?', o:['The project folder','A folder the game may write to on every platform','The Resources folder','A temporary folder that is wiped'], a:1, w:'It is the safe, per-user location for save data.'},
+  {q:'Why does each pickup need a GUID rather than its name?', o:['GUIDs are shorter','Names and positions change; a GUID made once stays the same and is unique','JsonUtility only saves GUIDs','To sort them'], a:1, w:'A stable, unique id is the only reliable way to name an object across edits.'},
+  {q:'What is the version number in the save file for?', o:['Showing the player','Upgrading older save files when the format changes','Encryption','Choosing a slot'], a:1, w:'Upgrade steps bring old saves up to the current format.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A slot picker
+
+Make a Load screen showing three slots with each one's level name, date and play time, or "Empty".
+
+<details>
+<summary>Show a solution</summary>
+
+For each slot, read it and fill a button's text:
+
+```csharp
+for (int slot = 0; slot < SaveSystem.SlotCount; slot++)
+{
+    SaveFile data = SaveSystem.Read(slot);
+    TMP_Text label = slotButtons[slot].GetComponentInChildren<TMP_Text>();
+    if (data == null) { label.text = $"Slot {slot + 1}: Empty"; continue; }
+    var time = System.TimeSpan.FromSeconds(data.playSeconds);
+    label.text = $"Slot {slot + 1}: {data.scene}\n{data.savedAt}   {(int)time.TotalHours}h {time.Minutes:00}m";
+    int s = slot;   // capture a copy for the lambda
+    slotButtons[slot].onClick.AddListener(() => SaveGame.Continue(s));
+}
+```
+
+The `int s = slot;` copy matters: without it every button's lambda would see the loop's final value.
+</details>
+
+### 2. Doors that stay open
+
+Save which doors are open, using the `Door` from lesson 2-6.
+
+<details>
+<summary>Show a solution</summary>
+
+Add `public List<string> openDoors = new List<string>();` to `SaveFile` (and bump the version to 3 with an upgrade step that leaves the list empty). Give doors a `UniqueId` and a small component:
+
+```csharp
+public class SaveableDoor : MonoBehaviour
+{
+    void Start()
+    {
+        if (SaveGame.IsOpen(GetComponent<UniqueId>().Id)) GetComponent<Door>().Open();
+    }
+}
+```
+
+`SaveGame` keeps a second `HashSet<string>` for open doors with `IsOpen` and `MarkOpen`, copied into and out of the file the same way as `collected`. Most saveable state follows exactly this pattern.
+</details>
+
+### 3. Save the enemies
+
+Make killed enemies stay dead after loading.
+
+<details>
+<summary>Show a solution</summary>
+
+Give each placed enemy a `UniqueId`, and on death add its id to a `defeated` list in the same way as pickups:
+
+```csharp
+void OnEnable()  { GetComponent<Health>().Died += OnDied; }
+void OnDisable() { GetComponent<Health>().Died -= OnDied; }
+void OnDied(Health h) => SaveGame.MarkDefeated(GetComponent<UniqueId>().Id);
+void Start()     { if (SaveGame.IsDefeated(GetComponent<UniqueId>().Id)) gameObject.SetActive(false); }
+```
+
+Enemies spawned at runtime (waves from lesson 4-5) don't have ids from the editor, so save the wave number instead, not each enemy.
+</details>

@@ -1,0 +1,481 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Pause menu and settings"
+world: g
+module: g2
+meta: about 90 minutes · after lesson 5-1 · 3 scripts · 5-question quiz · 3 exercises
+lede: "Press Escape and the world should stop: no bullets, no footsteps, no camera turning, while the menu itself still animates, clicks and plays its sounds. You'll learn exactly what Time.timeScale stops and what it doesn't, build a pause menu that handles all of it, and give it a settings screen with resolution, window mode, frame-rate limits and key rebinding that are saved between sessions."
+video: gbmX8y0Pj-w
+videoNote: "Jeven goes through four common problems with Time.timeScale and how to fix them. The pause menu here deals with each of them: input, audio, animation and coroutines."
+buildsOn:
+  - main-menu
+next:
+  href: lessons/hud/
+  label: "Next: the HUD"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>What a pause really stops
+
+<Fig name="g2-pause" wide caption="Setting <b>Time.timeScale</b> to 0 makes game time stand still: <b>deltaTime</b> is 0, physics stops and timed waits freeze. But Update keeps running, input keeps arriving and audio keeps playing. A pause menu has to deal with those too." />
+
+`Time.timeScale` is a multiplier on game time: 1 is normal, 0.5 is slow motion, 0 is stopped. It's the right tool for pausing because most game code already multiplies by `Time.deltaTime`, and that becomes zero. But three things slip through:
+
+1. **Input.** Mouse look usually uses the raw mouse delta, not `deltaTime`, so the camera still turns behind the menu. Firing reads a button press, not time. The fix is to switch the player's input off.
+2. **Audio.** Sounds keep playing. `AudioListener.pause = true` pauses every source at once, except ones marked to ignore it (the menu's own clicks).
+3. **Things that should keep moving.** Menu animations and fades need **unscaled** time: `Time.unscaledDeltaTime`, `WaitForSecondsRealtime`, or an Animator set to **Unscaled Time**.
+
+## <span class="sec-tag">Step 1</span>The pause menu
+
+<Script file="PauseMenu.cs" on="a PauseMenu object on the game's Canvas">
+```csharp
+using System;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
+using UnityEngine.SceneManagement;
+using UnityEngine.UI;
+
+public class PauseMenu : MonoBehaviour
+{
+    [SerializeField] GameObject pausePanel;
+    [SerializeField] GameObject settingsPanel;
+    [SerializeField] Selectable pauseFirst;
+    [SerializeField] Selectable settingsFirst;
+    [SerializeField] Button resumeButton, settingsButton, backButton, quitButton;
+    [SerializeField] string menuScene = "MainMenu";
+    [Tooltip("Menu clicks: tick Ignore Listener Pause on this source so it still plays.")]
+    [SerializeField] AudioSource uiAudio;
+
+    public static bool IsPaused { get; private set; }
+    public static event Action<bool> PauseChanged;
+
+    InputAction pauseAction;
+    InputActionMap playerMap;
+    float timeScaleBefore = 1f;
+
+    void Awake()
+    {
+        resumeButton.onClick.AddListener(Resume);
+        settingsButton.onClick.AddListener(OpenSettings);
+        backButton.onClick.AddListener(CloseSettings);
+        quitButton.onClick.AddListener(QuitToMenu);
+        if (uiAudio != null) uiAudio.ignoreListenerPause = true;
+    }
+
+    void Start()
+    {
+        pauseAction = InputSystem.actions.FindAction("UI/Pause", true);   // add it, see below
+        playerMap = InputSystem.actions.FindActionMap("Player", true);
+        pausePanel.SetActive(false);
+        settingsPanel.SetActive(false);
+        IsPaused = false;
+    }
+
+    void Update()
+    {
+        if (!pauseAction.WasPressedThisFrame()) return;
+
+        if (!IsPaused) Pause();
+        else if (settingsPanel.activeSelf) CloseSettings();   // Escape backs out one level
+        else Resume();
+    }
+
+    public void Pause()
+    {
+        if (IsPaused) return;
+        IsPaused = true;
+
+        timeScaleBefore = Time.timeScale;   // the game might have been in slow motion
+        Time.timeScale = 0f;
+        AudioListener.pause = true;
+        playerMap.Disable();                // no looking, moving or shooting behind the menu
+
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+        ShowPanel(pausePanel, pauseFirst);
+        PauseChanged?.Invoke(true);
+    }
+
+    public void Resume()
+    {
+        if (!IsPaused) return;
+        IsPaused = false;
+
+        pausePanel.SetActive(false);
+        settingsPanel.SetActive(false);
+        Time.timeScale = timeScaleBefore;
+        AudioListener.pause = false;
+        playerMap.Enable();
+
+        Cursor.lockState = CursorLockMode.Locked;
+        Cursor.visible = false;
+        EventSystem.current.SetSelectedGameObject(null);
+        PauseChanged?.Invoke(false);
+    }
+
+    void OpenSettings() => ShowPanel(settingsPanel, settingsFirst);
+    void CloseSettings() => ShowPanel(pausePanel, pauseFirst);
+
+    void QuitToMenu()
+    {
+        // Leave the world as we found it: time running, audio on, input on.
+        Time.timeScale = 1f;
+        AudioListener.pause = false;
+        playerMap.Enable();
+        IsPaused = false;
+        SceneManager.LoadScene(menuScene);
+    }
+
+    void ShowPanel(GameObject panel, Selectable first)
+    {
+        pausePanel.SetActive(panel == pausePanel);
+        settingsPanel.SetActive(panel == settingsPanel);
+        EventSystem.current.SetSelectedGameObject(first.gameObject);   // keyboard and gamepad start here
+    }
+
+    void OnApplicationFocus(bool hasFocus)
+    {
+        // Alt-tabbing away pauses, which players expect on PC.
+        if (!hasFocus && !IsPaused && Application.isPlaying) Pause();
+    }
+
+    void OnDestroy()
+    {
+        // If this scene unloads while paused, don't leave the next one frozen.
+        if (IsPaused) { Time.timeScale = 1f; AudioListener.pause = false; IsPaused = false; }
+    }
+}
+```
+</Script>
+
+<Steps title="Build the pause menu">
+
+1. In `InputSystem_Actions`, select the **UI** map and add a **Button** action `Pause`, bound to **Escape [Keyboard]** and **Start [Gamepad]**. It lives in the UI map, not Player, so it keeps working when the Player map is switched off.
+2. In the game scene's Canvas, add a full-screen dark **Image** (alpha about 0.6) named `PausePanel`, with a title and three buttons: **Resume**, **Settings**, **Quit to menu**. Add a `SettingsPanel` beside it: copy the settings panel from your main menu scene (lesson 5-1) and add a **Back** button.
+3. Add `PauseMenu` to an object on the Canvas and drag in the panels, buttons and first-selected buttons. Add an AudioSource for menu clicks.
+4. Play and press Escape. The world freezes, the camera stops, the music pauses, the menu works with mouse, keyboard and gamepad. Escape again resumes.
+
+</Steps>
+
+<Callout kind="unity" title="Menus that animate while paused">
+Give any Animator on the menu **Update Mode: Unscaled Time**. In code, use `Time.unscaledDeltaTime` and `WaitForSecondsRealtime` for anything that runs while paused, such as a fade. Particle systems have **Use Unscaled Time** in their main module too.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Graphics settings
+
+<Script file="GraphicsSettings.cs" on="the settings panel">
+```csharp
+using System.Collections.Generic;
+using TMPro;
+using UnityEngine;
+using UnityEngine.UI;
+
+public class GraphicsSettings : MonoBehaviour
+{
+    const string WidthKey = "res_width", HeightKey = "res_height", ModeKey = "window_mode";
+    const string VSyncKey = "vsync", FpsKey = "fps_cap";
+
+    [SerializeField] TMP_Dropdown resolutionDropdown;
+    [SerializeField] TMP_Dropdown windowModeDropdown;
+    [SerializeField] Toggle vSyncToggle;
+    [SerializeField] TMP_Dropdown fpsDropdown;
+
+    readonly List<Vector2Int> sizes = new List<Vector2Int>();
+    static readonly FullScreenMode[] modes = { FullScreenMode.FullScreenWindow, FullScreenMode.ExclusiveFullScreen, FullScreenMode.Windowed };
+    static readonly string[] modeNames = { "Borderless", "Full screen", "Windowed" };
+    static readonly int[] fpsCaps = { 30, 60, 120, 144, -1 };   // -1 means no limit
+    static readonly string[] fpsNames = { "30", "60", "120", "144", "Unlimited" };
+
+    void Start()
+    {
+        // The monitor lists each size once per refresh rate; keep each size once, largest first.
+        foreach (Resolution r in Screen.resolutions)
+        {
+            var size = new Vector2Int(r.width, r.height);
+            if (!sizes.Contains(size)) sizes.Add(size);
+        }
+        sizes.Sort((a, b) => (b.x * b.y).CompareTo(a.x * a.y));
+
+        var labels = new List<string>();
+        foreach (Vector2Int s in sizes) labels.Add($"{s.x} × {s.y}");
+        resolutionDropdown.ClearOptions();
+        resolutionDropdown.AddOptions(labels);
+        windowModeDropdown.ClearOptions();
+        windowModeDropdown.AddOptions(new List<string>(modeNames));
+        fpsDropdown.ClearOptions();
+        fpsDropdown.AddOptions(new List<string>(fpsNames));
+
+        // Saved values, or what the game is running at now.
+        int width = PlayerPrefs.GetInt(WidthKey, Screen.width);
+        int height = PlayerPrefs.GetInt(HeightKey, Screen.height);
+        int sizeIndex = Mathf.Max(0, sizes.IndexOf(new Vector2Int(width, height)));
+        int modeIndex = PlayerPrefs.GetInt(ModeKey, 0);
+        bool vSync = PlayerPrefs.GetInt(VSyncKey, 1) == 1;
+        int fpsIndex = PlayerPrefs.GetInt(FpsKey, fpsCaps.Length - 1);
+
+        resolutionDropdown.SetValueWithoutNotify(sizeIndex);
+        windowModeDropdown.SetValueWithoutNotify(modeIndex);
+        vSyncToggle.SetIsOnWithoutNotify(vSync);
+        fpsDropdown.SetValueWithoutNotify(fpsIndex);
+        ApplyScreen();
+        ApplyFrameRate();
+
+        resolutionDropdown.onValueChanged.AddListener(_ => { ApplyScreen(); Save(); });
+        windowModeDropdown.onValueChanged.AddListener(_ => { ApplyScreen(); Save(); });
+        vSyncToggle.onValueChanged.AddListener(_ => { ApplyFrameRate(); Save(); });
+        fpsDropdown.onValueChanged.AddListener(_ => { ApplyFrameRate(); Save(); });
+    }
+
+    void ApplyScreen()
+    {
+        if (sizes.Count == 0) return;
+        Vector2Int size = sizes[resolutionDropdown.value];
+        Screen.SetResolution(size.x, size.y, modes[windowModeDropdown.value]);
+    }
+
+    void ApplyFrameRate()
+    {
+        // With VSync on, the monitor sets the pace and the cap is ignored.
+        QualitySettings.vSyncCount = vSyncToggle.isOn ? 1 : 0;
+        Application.targetFrameRate = fpsCaps[fpsDropdown.value];
+        fpsDropdown.interactable = !vSyncToggle.isOn;
+    }
+
+    void Save()
+    {
+        Vector2Int size = sizes[resolutionDropdown.value];
+        PlayerPrefs.SetInt(WidthKey, size.x);
+        PlayerPrefs.SetInt(HeightKey, size.y);
+        PlayerPrefs.SetInt(ModeKey, windowModeDropdown.value);
+        PlayerPrefs.SetInt(VSyncKey, vSyncToggle.isOn ? 1 : 0);
+        PlayerPrefs.SetInt(FpsKey, fpsDropdown.value);
+        PlayerPrefs.Save();
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 3</span>Key rebinding
+
+Lesson 1-7 rebound one key with F1. A settings screen needs a row per action, each with its current key and a button to change it.
+
+<Script file="RebindRow.cs" on="each row of the Controls list">
+```csharp
+using TMPro;
+using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.UI;
+
+public class RebindRow : MonoBehaviour
+{
+    public const string SaveKey = "input_overrides";
+
+    [Tooltip("Map/Action, for example Player/Jump")]
+    [SerializeField] string actionPath = "Player/Jump";
+    [Tooltip("Which binding of the action, in the order the asset lists them.")]
+    [SerializeField] int bindingIndex;
+    [SerializeField] TMP_Text actionLabel;
+    [SerializeField] TMP_Text bindingLabel;
+    [SerializeField] Button rebindButton;
+    [SerializeField] Button resetButton;
+
+    InputAction action;
+    InputActionRebindingExtensions.RebindingOperation operation;
+
+    void Awake()
+    {
+        action = InputSystem.actions.FindAction(actionPath, true);
+        rebindButton.onClick.AddListener(StartRebind);
+        resetButton.onClick.AddListener(ResetBinding);
+    }
+
+    void OnEnable() => Refresh();
+
+    void Refresh()
+    {
+        actionLabel.text = action.name;
+        bindingLabel.text = action.GetBindingDisplayString(bindingIndex);
+    }
+
+    void StartRebind()
+    {
+        if (operation != null) return;
+        bool wasEnabled = action.enabled;
+        action.Disable();                          // can't rebind an action while it's listening
+        bindingLabel.text = "Press a key…";
+
+        operation = action.PerformInteractiveRebinding(bindingIndex)
+            .WithControlsExcluding("<Mouse>/position")
+            .WithControlsExcluding("<Mouse>/delta")
+            .WithCancelingThrough("<Keyboard>/escape")
+            .OnMatchWaitForAnother(0.1f)
+            .OnComplete(op => Finish(wasEnabled, true))
+            .OnCancel(op => Finish(wasEnabled, false))
+            .Start();
+    }
+
+    void Finish(bool reEnable, bool changed)
+    {
+        operation.Dispose();
+        operation = null;
+        if (reEnable) action.Enable();
+        if (changed) Save();
+        Refresh();
+    }
+
+    void ResetBinding()
+    {
+        action.RemoveBindingOverride(bindingIndex);
+        Save();
+        Refresh();
+    }
+
+    static void Save()
+    {
+        PlayerPrefs.SetString(SaveKey, InputSystem.actions.SaveBindingOverridesAsJson());
+        PlayerPrefs.Save();
+    }
+
+    // Load saved rebinds before any scene's scripts read input.
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+    static void LoadSaved()
+    {
+        string json = PlayerPrefs.GetString(SaveKey, "");
+        if (!string.IsNullOrEmpty(json)) InputSystem.actions.LoadBindingOverridesFromJson(json);
+    }
+
+    void OnDestroy() => operation?.Dispose();
+}
+```
+</Script>
+
+<Steps title="Fill the settings panel">
+
+1. In `SettingsPanel`, add a **Graphics** section: two dropdowns (**Resolution**, **Window mode**), a **VSync** toggle and a **Frame rate** dropdown, and add `GraphicsSettings` with them dragged in.
+2. Add a **Controls** section with a **Vertical Layout Group**. Make one row: an action name text, a button whose text shows the key, and a small **Reset** button. Add `RebindRow` and fill it in for `Player/Jump`, binding 0. Make it a prefab.
+3. Add rows for `Player/Sprint`, `Player/Crouch`, `Player/Interact` and `Player/Attack`. For **Move**, the WASD keys are parts of a composite: in the asset, **Move**'s bindings are listed as the composite (index 0), then Up (1), Down (2), Left (3), Right (4), so four rows with indices 1–4 rebind each direction.
+
+</Steps>
+
+Press Escape, open Settings, click the Jump key's button and press J. Close the game, open it again: Jump is still J.
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Remembering the old timeScale
+
+The pause stores `Time.timeScale` before setting it to 0, and restores that value. If the game was in slow motion (a bullet-time effect, or the hit stop from lesson 3-7) when the player paused, it goes back to slow motion, not to full speed.
+
+### Disabling an action map
+
+`InputActionMap.Disable()` switches off every action in it at once: no `WasPressedThisFrame`, no `ReadValue`. The look, move and fire scripts need no "if paused" checks; their input simply goes quiet. The Pause action lives in the **UI** map, which stays on, so Escape still works.
+
+### Static IsPaused and PauseChanged
+
+Other scripts sometimes need to know: a hit stop shouldn't change `timeScale` while paused, and a HUD might hide. `PauseMenu.IsPaused` answers without anyone holding a reference to the menu, and `PauseChanged` tells listeners when it flips.
+
+### Resolutions and modes
+
+`Screen.resolutions` lists what the monitor supports, often each size several times at different refresh rates. Keeping each width and height once and sorting by area gives a clean list. `Screen.SetResolution` takes a `FullScreenMode`: **FullScreenWindow** (borderless) is the friendliest default today; **ExclusiveFullScreen** can be slightly faster but alt-tabs slowly.
+
+### VSync and frame caps
+
+With VSync on, the GPU waits for the monitor's refresh, which removes tearing and limits the frame rate to the monitor's (60, 120, 144…). `Application.targetFrameRate` is ignored then, so the cap dropdown is greyed out. Turning VSync off and capping at, say, 60 saves battery on laptops.
+
+### Loading rebinds before anything else
+
+`RuntimeInitializeOnLoadMethod(BeforeSceneLoad)` runs a static method once when the game starts, before the first scene's `Awake`. Loading the saved overrides there means every script sees the player's keys from the first frame, wherever the settings panel is.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| The camera still turns while paused | The look script uses raw mouse delta | Disable the Player action map, as `Pause` does |
+| Escape doesn't unpause | The Pause action is in the Player map, which was disabled | Put Pause in the UI map |
+| Menu fades or animations freeze | They use scaled time | `unscaledDeltaTime`, `WaitForSecondsRealtime`, Animator **Unscaled Time** |
+| No sound from the menu while paused | `AudioListener.pause` pauses it too | Tick **Ignore Listener Pause** on the menu's AudioSource |
+| The main menu is frozen after quitting from pause | `timeScale` still 0 | Reset it before loading the scene, as `QuitToMenu` does |
+| Resolution changes don't happen in the editor | The Game view isn't a real window | Test in a build |
+| A rebound key doesn't stick | The overrides were saved but not loaded at start | Load them in a `BeforeSceneLoad` method |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does Time.timeScale = 0 NOT stop on its own?', o:['Physics','Movement multiplied by deltaTime','Update being called, input, and audio','WaitForSeconds'], a:2, w:'Update still runs, input still arrives and sounds keep playing; the menu has to handle those.'},
+  {q:'Why disable the Player action map when pausing?', o:['To save memory','So looking, moving and shooting stop without every script checking for a pause','It resets bindings','Unity requires it'], a:1, w:'Disabled actions report nothing, so gameplay scripts go quiet by themselves.'},
+  {q:'Why store timeScale before pausing instead of restoring 1?', o:['It is faster','The game might have been in slow motion; resuming should return to that','timeScale cannot be 1','For the Animator'], a:1, w:'Restoring the previous value keeps effects like bullet time correct.'},
+  {q:'How can a menu fade run while timeScale is 0?', o:['It cannot','Use unscaledDeltaTime or WaitForSecondsRealtime','Use FixedUpdate','Set timeScale to 0.0001'], a:1, w:'Unscaled time keeps running when game time is stopped.'},
+  {q:'Why is the frame-rate cap greyed out when VSync is on?', o:['A bug','With VSync on, the monitor sets the frame rate and targetFrameRate is ignored','VSync limits resolution','It saves battery'], a:1, w:'targetFrameRate has no effect while vSyncCount is above 0.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Sounds that keep playing on purpose
+
+Some sounds should keep going during a pause, such as the music, quieter. Make the music duck to 30% instead of stopping.
+
+<details>
+<summary>Show a solution</summary>
+
+Tick **Ignore Listener Pause** on the music's AudioSource so `AudioListener.pause` leaves it alone, and listen for the pause:
+
+```csharp
+public class MusicDuck : MonoBehaviour
+{
+    [SerializeField] AudioSource music;
+    [SerializeField] float pausedVolume = 0.3f;
+    float normalVolume;
+
+    void Awake()     { normalVolume = music.volume; music.ignoreListenerPause = true; }
+    void OnEnable()  { PauseMenu.PauseChanged += OnPause; }
+    void OnDisable() { PauseMenu.PauseChanged -= OnPause; }
+    void OnPause(bool paused) => music.volume = paused ? normalVolume * pausedVolume : normalVolume;
+}
+```
+
+Lesson 5-5 does the same more smoothly with the Audio Mixer.
+</details>
+
+### 2. Confirm before quitting
+
+Make "Quit to menu" ask "Leave the game? Unsaved progress will be lost" with Yes and No.
+
+<details>
+<summary>Show a solution</summary>
+
+Add a small `ConfirmPanel` with the question and two buttons. Instead of quitting at once, `quitButton` shows it:
+
+```csharp
+[SerializeField] GameObject confirmPanel;
+[SerializeField] Button confirmYes, confirmNo;
+
+// in Awake:
+quitButton.onClick.RemoveAllListeners();
+quitButton.onClick.AddListener(() => { confirmPanel.SetActive(true); EventSystem.current.SetSelectedGameObject(confirmNo.gameObject); });
+confirmYes.onClick.AddListener(QuitToMenu);
+confirmNo.onClick.AddListener(() => { confirmPanel.SetActive(false); EventSystem.current.SetSelectedGameObject(quitButton.gameObject); });
+```
+
+Selecting **No** first means a player mashing the button doesn't quit by accident.
+</details>
+
+### 3. Show gamepad buttons too
+
+Make each rebind row show both the keyboard key and the gamepad button.
+
+<details>
+<summary>Show a solution</summary>
+
+`GetBindingDisplayString` can filter by control scheme. Give each row two labels and fill them with:
+
+```csharp
+keyboardLabel.text = action.GetBindingDisplayString(InputBinding.MaskByGroup("Keyboard&Mouse"));
+gamepadLabel.text  = action.GetBindingDisplayString(InputBinding.MaskByGroup("Gamepad"));
+```
+
+The group names are the control schemes in your actions asset. To rebind the gamepad binding, find its index with `action.GetBindingIndex(InputBinding.MaskByGroup("Gamepad"))` and pass that to `PerformInteractiveRebinding`, excluding `<Keyboard>` instead of the mouse.
+</details>

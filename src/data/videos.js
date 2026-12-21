@@ -64,4 +64,13 @@ export const VIDEOS = {
   '7T-MTo8Uaio': { title: 'A Better Wave Spawner (Point-Based-System) - Unity', channel: 'ThatOneUnityDev', handle: '@ThatOneUnityDev', length: '', checked: '2026-12-21' },
   Vrld13ypX_I: { title: 'How to make a Wave Spawner in Unity 5 - Part 1/2', channel: 'Brackeys', handle: '@Brackeys', length: '', checked: '2026-12-21' },
   m1bERQKLt78: { title: 'BOSS FIGHT in UNITY with State Machine | Boss Fight UNITY', channel: 'Prime Knight', handle: '@primeknightyt', length: '', checked: '2026-12-21' },
+  'gbmX8y0Pj-w': { title: '4 Problems with Timescale in Unity and their Solutions', channel: 'Jeven', handle: '@jevenTech', length: '', checked: '2026-12-21' },
+  'Rs0gN-Teo-Y': { title: 'Tutorial - How to make a mini-map in Unity', channel: 'Broken Knights Games', handle: '@brokenknightsgames7966', length: '', checked: '2026-12-21' },
+  OmobsXZSRKo: { title: 'Scene Manager - Load between scenes and show a progress bar - [ Unity Tutorial ]', channel: 'Tarodev', handle: '@Tarodev', length: '', checked: '2026-12-21' },
+  C1gCOoDU29M: { title: 'UI Volume Slider using AUDIO MIXERS | Unity Audio', channel: 'SpeedTutor', handle: '@SpeedTutor', length: '', checked: '2026-12-21' },
+  aUi9aijvpgs: { title: 'How to make a Save & Load System in Unity', channel: 'Shaped by Rain Studios', handle: '@ShapedByRainStudios', length: '', checked: '2026-12-21' },
+  xGNBjHG2Oss: { title: 'Inventory System in Unity based on Scriptable Objects - P1', channel: 'Sunny Valley Studio', handle: '@SunnyValleyStudio', length: '', checked: '2026-12-21' },
+  '29H30OEZ1d4': { title: 'Improve your code with Event Channels - Unity Tutorial', channel: 'Fluffy GameDev', handle: '@fluffygamedev', length: '', checked: '2026-12-21' },
+  u6UJrsZ577k: { title: 'Unity3D UI Toolkit Tutorial - Main Menu', channel: 'Bunny Coding', handle: '@bunnycodingdev', length: '', checked: '2026-12-21' },
+  SMbYELakCBc: { title: 'Make Your Own Branching Dialogue & Choice System in Unity C# From SCRATCH With Dynamic Quest Paths!', channel: 'Redstoneinvente Game Studio', handle: '@RedstoneinventeArmoredGuy', length: '', checked: '2026-12-21' },
 };

@@ -1,0 +1,507 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Audio: music, sound effects and the mixer"
+world: g
+module: g5
+meta: about 90 minutes · after lesson 5-2 · 6 scripts · 5-question quiz · 3 exercises
+lede: "Sound is half of how a game feels, and the easiest half to get wrong: the same gunshot forty times in a row, music that cuts instead of fading, footsteps that sound the same on wood and metal, effects that drown the dialogue. You'll route everything through an Audio Mixer with groups players can set separately, describe each sound as a small asset with variations, play them from a pool, crossfade music, muffle the world when paused, and give footsteps a sound per surface."
+video: C1gCOoDU29M
+videoNote: "SpeedTutor routes audio through mixer groups and controls them with UI sliders, which is the foundation for everything in this lesson."
+buildsOn:
+  - pause-menu
+next:
+  href: lessons/saving/
+  label: "Next: saving and loading"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Sources, groups, master
+
+<Fig name="g5-mixer" wide caption="Each AudioSource sends its sound to a mixer group. Groups feed into Master, then the speakers. Exposed parameters let code (and settings sliders) change a group's volume; snapshots switch many settings at once, such as muffling effects while paused." />
+
+Unity's audio has three layers:
+
+- **AudioClip**: the sound file.
+- **AudioSource**: a component that plays clips at its position. **Spatial Blend** 0 is 2D (same in both ears, for music and UI), 1 is 3D (quieter with distance, panned left and right).
+- **AudioMixer**: an asset with **groups** (Music, SFX, UI…) that sources send to. Groups have volume, effects (low-pass filters, reverb, compression) and can be controlled from code.
+
+Lesson 5-1 already made a mixer with `MasterVolume` and `MusicVolume`. This lesson adds an SFX group, then builds the code on top.
+
+## <span class="sec-tag">Step 1</span>Sounds as assets
+
+Instead of every script holding an `AudioClip` and tuning volume in its own way, each sound is described once:
+
+<Script file="SoundEffect.cs" on="nothing: it makes an asset type">
+```csharp
+using UnityEngine;
+using UnityEngine.Audio;
+
+[CreateAssetMenu(fileName = "NewSound", menuName = "Play Mode/Sound Effect")]
+public class SoundEffect : ScriptableObject
+{
+    [Tooltip("One is picked at random each time, never the same twice in a row.")]
+    public AudioClip[] clips;
+    public AudioMixerGroup group;
+    public Vector2 volume = new Vector2(0.9f, 1f);
+    public Vector2 pitch = new Vector2(0.95f, 1.05f);
+
+    [Header("3D")]
+    [Range(0f, 1f)] public float spatialBlend = 1f;
+    public float minDistance = 1f;
+    public float maxDistance = 40f;
+
+    [Header("Limits")]
+    [Tooltip("At most this many copies playing at once (0 = no limit).")]
+    public int maxVoices = 6;
+    [Tooltip("Ignore plays closer together than this, in seconds.")]
+    public float cooldown = 0.03f;
+
+    [System.NonSerialized] public int lastClipIndex = -1;
+    [System.NonSerialized] public float lastPlayTime = -999f;
+    [System.NonSerialized] public int playing;
+
+    public AudioClip NextClip()
+    {
+        if (clips == null || clips.Length == 0) return null;
+        if (clips.Length == 1) return clips[0];
+        int index = Random.Range(0, clips.Length - 1);
+        if (index >= lastClipIndex) index++;            // skip the last one played
+        lastClipIndex = index;
+        return clips[index];
+    }
+
+    // Convenience: sound.Play(position) from anywhere.
+    public void Play(Vector3 position) => AudioManager.Play(this, position);
+    public void Play2D() => AudioManager.Play(this, Vector3.zero, true);
+}
+```
+</Script>
+
+<Script file="AudioManager.cs" on="nothing: it creates itself">
+```csharp
+using System.Collections;
+using UnityEngine;
+using UnityEngine.Pool;
+
+public class AudioManager : MonoBehaviour
+{
+    static AudioManager instance;
+    ObjectPool<AudioSource> pool;
+
+    static AudioManager Instance
+    {
+        get
+        {
+            if (instance == null)
+            {
+                instance = new GameObject("Audio Manager").AddComponent<AudioManager>();
+                DontDestroyOnLoad(instance.gameObject);
+            }
+            return instance;
+        }
+    }
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    static void ResetStatics() => instance = null;
+
+    void Awake()
+    {
+        pool = new ObjectPool<AudioSource>(
+            createFunc: () =>
+            {
+                var go = new GameObject("Sound");
+                go.transform.SetParent(transform);
+                var source = go.AddComponent<AudioSource>();
+                source.playOnAwake = false;
+                return source;
+            },
+            actionOnGet: s => s.gameObject.SetActive(true),
+            actionOnRelease: s => { s.Stop(); s.clip = null; s.gameObject.SetActive(false); },
+            actionOnDestroy: s => Destroy(s.gameObject),
+            collectionCheck: false, defaultCapacity: 16, maxSize: 64);
+    }
+
+    public static AudioSource Play(SoundEffect sound, Vector3 position, bool force2D = false)
+    {
+        if (sound == null) return null;
+        if (Time.unscaledTime - sound.lastPlayTime < sound.cooldown) return null;     // too soon
+        if (sound.maxVoices > 0 && sound.playing >= sound.maxVoices) return null;     // too many
+        AudioClip clip = sound.NextClip();
+        if (clip == null) return null;
+
+        AudioSource source = Instance.pool.Get();
+        source.transform.position = position;
+        source.clip = clip;
+        source.outputAudioMixerGroup = sound.group;
+        source.volume = Random.Range(sound.volume.x, sound.volume.y);
+        source.pitch = Random.Range(sound.pitch.x, sound.pitch.y);
+        source.spatialBlend = force2D ? 0f : sound.spatialBlend;
+        source.minDistance = sound.minDistance;
+        source.maxDistance = sound.maxDistance;
+        source.rolloffMode = AudioRolloffMode.Logarithmic;
+        source.Play();
+
+        sound.lastPlayTime = Time.unscaledTime;
+        sound.playing++;
+        Instance.StartCoroutine(Instance.ReleaseWhenDone(source, sound, clip.length / Mathf.Abs(source.pitch)));
+        return source;
+    }
+
+    IEnumerator ReleaseWhenDone(AudioSource source, SoundEffect sound, float seconds)
+    {
+        yield return new WaitForSecondsRealtime(seconds + 0.1f);
+        sound.playing = Mathf.Max(0, sound.playing - 1);
+        pool.Release(source);
+    }
+}
+```
+</Script>
+
+<Steps title="Set up the mixer and some sounds">
+
+1. Open the mixer from lesson 5-1. Under **Master**, add groups `SFX` and `UI` beside `Music`. Right-click `SFX`'s **Volume** in the Inspector, **Expose to script**, and rename the parameter `SfxVolume`.
+2. Make a folder `Assets/Audio/Sounds`. **Create → Play Mode → Sound Effect**: `RifleShot` with three or four gunshot clips, group **SFX**, pitch 0.93–1.07, **Max Voices** 8. `Impact_Wood`, `Impact_Metal` and so on the same way.
+3. Anywhere a script played a clip, give it a `SoundEffect` field instead and call `shot.Play(muzzle.position)`. For example, in `Gun.Shoot` (lesson 3-5), add `[SerializeField] SoundEffect shotSound;` and replace the `PlayOneShot` line with `if (shotSound != null) shotSound.Play(weapon.Muzzle.position);`.
+
+</Steps>
+
+Fire a long burst. No two shots in a row use the same recording, each is slightly higher or lower, and however fast the gun fires there are never more than eight copies playing.
+
+## <span class="sec-tag">Step 2</span>Music that crossfades
+
+<Script file="MusicPlayer.cs" on="nothing: it creates itself">
+```csharp
+using System.Collections;
+using UnityEngine;
+using UnityEngine.Audio;
+
+public class MusicPlayer : MonoBehaviour
+{
+    static MusicPlayer instance;
+    AudioSource a, b;           // two sources: one fades out while the other fades in
+    AudioSource current;
+    Coroutine fading;
+
+    public static AudioMixerGroup MusicGroup { get; set; }
+
+    static MusicPlayer Instance
+    {
+        get
+        {
+            if (instance == null)
+            {
+                instance = new GameObject("Music Player").AddComponent<MusicPlayer>();
+                DontDestroyOnLoad(instance.gameObject);
+            }
+            return instance;
+        }
+    }
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    static void ResetStatics() => instance = null;
+
+    void Awake()
+    {
+        a = MakeSource();
+        b = MakeSource();
+    }
+
+    AudioSource MakeSource()
+    {
+        AudioSource s = gameObject.AddComponent<AudioSource>();
+        s.loop = true;
+        s.playOnAwake = false;
+        s.spatialBlend = 0f;
+        s.ignoreListenerPause = true;      // music keeps going under the pause menu
+        s.volume = 0f;
+        return s;
+    }
+
+    public static void Play(AudioClip clip, float fadeSeconds = 1.5f)
+    {
+        MusicPlayer m = Instance;
+        if (m.current != null && m.current.clip == clip) return;    // already playing it
+        AudioSource next = m.current == m.a ? m.b : m.a;
+        next.clip = clip;
+        next.outputAudioMixerGroup = MusicGroup;
+        next.volume = 0f;
+        if (clip != null) next.Play();
+
+        if (m.fading != null) m.StopCoroutine(m.fading);
+        m.fading = m.StartCoroutine(m.Crossfade(m.current, next, fadeSeconds));
+        m.current = next;
+    }
+
+    public static void Stop(float fadeSeconds = 1.5f) => Play(null, fadeSeconds);
+
+    IEnumerator Crossfade(AudioSource from, AudioSource to, float seconds)
+    {
+        float fromStart = from != null ? from.volume : 0f;
+        for (float t = 0f; t < 1f; t += Time.unscaledDeltaTime / Mathf.Max(0.01f, seconds))
+        {
+            if (from != null) from.volume = Mathf.Lerp(fromStart, 0f, t);
+            // Equal-power curve: the total loudness doesn't dip in the middle of the fade.
+            to.volume = Mathf.Sin(t * Mathf.PI * 0.5f);
+            yield return null;
+        }
+        if (from != null) { from.volume = 0f; from.Stop(); }
+        to.volume = to.clip != null ? 1f : 0f;
+    }
+}
+```
+</Script>
+
+<Script file="SceneMusic.cs" on="an object in each scene that has its own music">
+```csharp
+using UnityEngine;
+using UnityEngine.Audio;
+
+public class SceneMusic : MonoBehaviour
+{
+    [SerializeField] AudioClip music;
+    [SerializeField] AudioMixerGroup musicGroup;
+    [SerializeField] float fadeSeconds = 2f;
+
+    [Header("Muffle effects while paused")]
+    [SerializeField] AudioMixerSnapshot normal;
+    [SerializeField] AudioMixerSnapshot paused;
+
+    void Start()
+    {
+        MusicPlayer.MusicGroup = musicGroup;
+        MusicPlayer.Play(music, fadeSeconds);
+    }
+
+    void OnEnable()  => PauseMenu.PauseChanged += OnPauseChanged;
+    void OnDisable() => PauseMenu.PauseChanged -= OnPauseChanged;
+
+    void OnPauseChanged(bool isPaused)
+    {
+        // Snapshots blend every mixer setting at once; the time is in real seconds.
+        if (isPaused && paused != null) paused.TransitionTo(0.3f);
+        else if (!isPaused && normal != null) normal.TransitionTo(0.3f);
+    }
+}
+```
+</Script>
+
+<Steps title="Music and the paused snapshot">
+
+1. Add `SceneMusic` to an object in the menu scene (calm music) and in each level (its own track), with **Music Group** set to the mixer's `Music` group. Going from scene to scene now crossfades, because the player survives loading.
+2. In the mixer, the existing snapshot is `Snapshot`; rename it `Normal`. Click **+** beside Snapshots to add `Paused`. With `Paused` selected, add a **Lowpass Simple** effect to `SFX` with cutoff 800 Hz and lower `SFX`'s volume by 6 dB. Select `Normal` and set the cutoff to 22000 Hz (wide open).
+3. Drag both snapshots into `SceneMusic`. The music player's sources ignore `AudioListener.pause`, so music keeps playing under lesson 5-2's pause menu. Lesson 5-2's pause also silences every other sound with `AudioListener.pause`. If you'd rather hear the world muffled than silent, remove the two `AudioListener.pause` lines from `PauseMenu` and let the snapshot do the work: pause, and the music continues while the world goes dull and distant.
+
+</Steps>
+
+This lesson uses `PauseMenu.PauseChanged` from lesson 5-2. Without that lesson, remove the three pause lines.
+
+## <span class="sec-tag">Step 3</span>Footsteps per surface, and a slider per group
+
+<Script file="Footsteps.cs" on="the player">
+```csharp
+using System;
+using UnityEngine;
+
+public class Footsteps : MonoBehaviour
+{
+    [Serializable]
+    public struct SurfaceSound
+    {
+        public PhysicsMaterial material;
+        public SoundEffect sound;
+    }
+
+    [SerializeField] CharacterController controller;
+    [SerializeField] SoundEffect defaultSound;
+    [SerializeField] SurfaceSound[] surfaces;
+    [SerializeField] float metresPerStep = 0.75f;
+    [SerializeField] LayerMask groundMask = 1;
+
+    float travelled;
+
+    void Update()
+    {
+        if (!controller.isGrounded) { travelled = metresPerStep * 0.5f; return; }   // first step soon after landing
+
+        Vector3 flat = controller.velocity;
+        flat.y = 0f;
+        travelled += flat.magnitude * Time.deltaTime;
+        if (travelled < metresPerStep) return;
+        travelled = 0f;
+
+        SoundEffect sound = defaultSound;
+        if (Physics.Raycast(transform.position + Vector3.up * 0.2f, Vector3.down, out RaycastHit hit, 0.6f, groundMask, QueryTriggerInteraction.Ignore))
+        {
+            PhysicsMaterial material = hit.collider.sharedMaterial;
+            foreach (SurfaceSound s in surfaces)
+            {
+                if (s.material == material) { sound = s.sound; break; }
+            }
+        }
+        if (sound != null) sound.Play(transform.position);
+    }
+}
+```
+</Script>
+
+<Script file="VolumeSlider.cs" on="each volume slider in a settings panel">
+```csharp
+using UnityEngine;
+using UnityEngine.Audio;
+using UnityEngine.UI;
+
+[RequireComponent(typeof(Slider))]
+public class VolumeSlider : MonoBehaviour
+{
+    [SerializeField] AudioMixer mixer;
+    [Tooltip("The exposed parameter, for example SfxVolume.")]
+    [SerializeField] string parameter = "SfxVolume";
+    [SerializeField, Range(0f, 1f)] float defaultValue = 0.8f;
+
+    Slider slider;
+    string Key => "volume_" + parameter;
+
+    void Awake()
+    {
+        slider = GetComponent<Slider>();
+        slider.minValue = 0f;
+        slider.maxValue = 1f;
+    }
+
+    void Start()
+    {
+        float value = PlayerPrefs.GetFloat(Key, defaultValue);
+        slider.SetValueWithoutNotify(value);
+        Apply(value);
+        slider.onValueChanged.AddListener(OnChanged);
+    }
+
+    void OnChanged(float value)
+    {
+        Apply(value);
+        PlayerPrefs.SetFloat(Key, value);
+    }
+
+    void Apply(float value)
+    {
+        // Loudness is logarithmic: halving the slider should sound half as loud.
+        mixer.SetFloat(parameter, value > 0.0001f ? Mathf.Log10(value) * 20f : -80f);
+    }
+}
+```
+</Script>
+
+<Steps title="Try them">
+
+1. Make **Physics Materials** `Wood`, `Metal` and `Grass` (**Create → Physics Material**) and assign them to the floors' colliders. Make a footstep `SoundEffect` for each with four or five step recordings, group **SFX**, **Spatial Blend** 0.5 (the player's own feet shouldn't pan hard left or right).
+2. Add `Footsteps` to the player and fill in the list.
+3. In the settings panel, add an **SFX** slider with `VolumeSlider` (**Parameter** `SfxVolume`). You can replace lesson 5-1's two volume sliders with the same component, using `MasterVolume` and `MusicVolume`.
+
+</Steps>
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Variation
+
+Hearing the identical sample again is what makes game audio sound cheap. Three cheap fixes stack: several recordings, never the same one twice in a row (`NextClip` picks from all but the last), and a small random pitch and volume change. Together, a footstep or gunshot never sounds the same twice.
+
+### Voice limits and cooldowns
+
+Ten grenades in one spot shouldn't play ten explosions at full volume; it just gets loud and muddy. `maxVoices` caps copies of one sound, and `cooldown` drops plays that arrive almost together (two pellets hitting the same wall on the same frame). The count goes down when a copy finishes, worked out from the clip's length and pitch.
+
+### NonSerialized on an asset
+
+`SoundEffect` assets are shared files. `lastPlayTime` and `playing` are runtime bookkeeping, so `[System.NonSerialized]` stops Unity saving them into the asset, where a value from the last play session could otherwise linger.
+
+### Equal-power crossfade
+
+Fading one track down in a straight line while another fades up in a straight line sounds like a dip in the middle: at the halfway point both are at 50%, which is quieter than it seems. Bringing the new one up along a quarter sine keeps the perceived loudness steadier. Unscaled time keeps fades working while paused.
+
+### Snapshots
+
+A snapshot stores the value of every mixer setting. `TransitionTo(seconds)` blends from the current values to the snapshot's. One call muffles all effects, lowers their volume and leaves music untouched, however many sources are playing. Snapshots are also how games do "underwater", "low health" or "in a cave" sound.
+
+### Decibels
+
+Mixer volumes are in decibels: 0 dB is unchanged, −6 dB is about half as loud, −80 dB is silent. A slider from 0 to 1 is converted with `log10(value) × 20`, so the middle of the slider sounds like the middle.
+
+<Callout kind="core" title="Mix by ear, in context">
+Set levels while playing, not in the Inspector: music quiet enough to hear footsteps, important sounds (reloads, enemy shouts, the low-health heartbeat) louder than ambience. Then listen on cheap headphones and on laptop speakers; most players will.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| A volume slider does nothing | The parameter isn't exposed, or its name differs | Expose it and match the name exactly |
+| Changing the mixer volume in Play Mode doesn't stick | The mixer is controlled by code each frame, or snapshots overwrite it | Set exposed parameters from code only; snapshots don't affect exposed ones |
+| Music restarts on every scene load | Each scene has its own music AudioSource | Use the persistent `MusicPlayer` |
+| A 3D sound is the same volume everywhere | **Spatial Blend** is 0 | Set it to 1 for world sounds |
+| Distant sounds are still loud | **Max Distance** too large, or rolloff is linear with a high minimum | Lower Max Distance; keep Logarithmic |
+| Footsteps play while standing still on a slope | Small velocity jitter adds up | Ignore speeds under 0.2 m/s |
+| Footsteps always use the default sound | Floors have no Physics Material, or it isn't in the list | Assign materials to the colliders |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why send sounds to mixer groups?', o:['It makes them louder','Players and code can control whole categories, like music and effects, separately','Groups load faster','AudioSources need it to play'], a:1, w:'Groups give one control point per category.'},
+  {q:'What three things stop a repeated sound from sounding mechanical?', o:['Reverb, echo, delay','Several recordings, not repeating the last, and small random pitch and volume','Louder, longer, slower','Mono, stereo, 3D'], a:1, w:'Variation in sample, pitch and volume makes each play different.'},
+  {q:'Why does the crossfade use a sine curve for the incoming track?', o:['It is shorter','So the total loudness does not dip in the middle of the fade','Sine is required by the mixer','To loop the music'], a:1, w:'Equal-power fades keep perceived volume steady.'},
+  {q:'What does an AudioMixerSnapshot\'s TransitionTo do?', o:['Plays a sound','Blends every mixer setting to the snapshot\'s stored values over time','Saves the mixer','Changes the clip'], a:1, w:'Snapshots switch many settings at once, smoothly.'},
+  {q:'Why mark lastPlayTime as NonSerialized on the SoundEffect asset?', o:['It is faster','It is runtime state; without it Unity could save it into the shared asset file','Floats cannot be saved','To hide it in the Inspector only'], a:1, w:'Assets should hold settings, not leftover play-session state.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Duck the music during dialogue
+
+Lower the music by 10 dB while a character speaks, and bring it back after.
+
+<details>
+<summary>Show a solution</summary>
+
+Make a `Dialogue` snapshot with Music at −10 dB, and switch to it while the line plays:
+
+```csharp
+IEnumerator Say(AudioClip line)
+{
+    dialogueSnapshot.TransitionTo(0.25f);
+    voice.PlayOneShot(line);
+    yield return new WaitForSeconds(line.length);
+    normalSnapshot.TransitionTo(0.6f);
+}
+```
+
+The **Duck Volume** effect on the Music group, triggered by a **Send** from a Voice group, does the same automatically for any voice line; it's worth learning once you have lots of dialogue.
+</details>
+
+### 2. Intensity layers
+
+Make the level music gain drums when enemies are in combat with the player, and lose them after.
+
+<details>
+<summary>Show a solution</summary>
+
+Play two synced tracks (the same length): the calm mix and a drums layer, both looping and started on the same frame with `PlayScheduled(AudioSettings.dspTime + 0.1)`. Keep the drums at volume 0. Each frame:
+
+```csharp
+bool fighting = /* any Guard in Combat, from lesson 4-3's static list */;
+drums.volume = Mathf.MoveTowards(drums.volume, fighting ? 1f : 0f, Time.deltaTime / 2f);
+```
+
+Because both tracks play all the time, the drums come in perfectly on the beat. That's "vertical layering", and it's how most adaptive game music works.
+</details>
+
+### 3. Reverb zones
+
+Make gunshots echo inside a big hall.
+
+<details>
+<summary>Show a solution</summary>
+
+Add an **Audio Reverb Zone** to the hall: **Min Distance** covering the room, **Max Distance** a little larger, **Reverb Preset** *Hallway* or *Auditorium*. It affects 3D sounds heard by a listener inside the zone. For a mixer-based approach, add an **SFX Reverb** effect to the SFX group in a `Hall` snapshot and switch to it with a trigger at the doors.
+</details>

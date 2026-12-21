@@ -1,0 +1,484 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "ScriptableObjects and an inventory"
+world: g
+module: g7
+meta: about 2 hours · after lesson 3-2 · 6 scripts · 5-question quiz · 3 exercises
+lede: "You'll build a grid inventory the way bigger games do: items described once as ScriptableObject assets, an inventory that's plain data with rules for stacking and moving, and a UI that only shows that data and passes on what the player drags, drops and clicks. Potions stack to five and heal when used, ammo stacks to sixty, keys don't stack, and anything you pick up fills existing stacks before empty slots."
+video: xGNBjHG2Oss
+videoNote: "Sunny Valley Studio starts an inventory built on ScriptableObjects with the data kept apart from the UI, the same split this lesson uses."
+buildsOn:
+  - gun-shooting
+next:
+  href: lessons/game-managers/
+  label: "Next: game managers and events"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Model and view
+
+<Fig name="g7-inventory" wide caption="Items are <b>ItemDefinition</b> assets. The <b>Inventory</b> is a plain C# object: a fixed number of slots, each holding an item and a count, with rules for adding, removing and moving. The <b>InventoryView</b> draws the slots and turns drags and clicks into calls on the model." />
+
+Three layers keep an inventory sane:
+
+- **Definitions** (what an item *is*): name, icon, how many stack, what using it does. One asset per kind of item, shared by every copy.
+- **The model** (what you *have*): slots of "this item, this many". Plain C#, not a component, so it can be saved, copied, tested and given to a chest or a shop as easily as to the player.
+- **The view** (what you *see*): the grid. It never decides anything. When the player drags a potion onto a key, the view asks the model to `Move(from, to)` and redraws when the model says it changed.
+
+## <span class="sec-tag">Step 1</span>Item definitions
+
+<Script file="ItemDefinition.cs" on="nothing: it makes asset types">
+```csharp
+using UnityEngine;
+
+[CreateAssetMenu(fileName = "NewItem", menuName = "Play Mode/Item")]
+public class ItemDefinition : ScriptableObject
+{
+    [Tooltip("Stable id for save files. Don't change it after release.")]
+    public string id = "item";
+    public string displayName = "Item";
+    [TextArea] public string description;
+    public Sprite icon;
+    [Min(1)] public int maxStack = 1;
+
+    public virtual bool CanUse => false;
+
+    // Returns true if the item was used up.
+    public virtual bool Use(GameObject user) => false;
+}
+
+[CreateAssetMenu(fileName = "NewHealingItem", menuName = "Play Mode/Healing Item")]
+public class HealingItem : ItemDefinition
+{
+    public float healAmount = 40f;
+
+    public override bool CanUse => true;
+
+    public override bool Use(GameObject user)
+    {
+        Health health = user.GetComponent<Health>();
+        if (health == null || health.IsDead || health.Current >= health.Max) return false;   // full: don't waste it
+        health.Heal(healAmount);
+        return true;
+    }
+}
+```
+</Script>
+
+Unity wants each ScriptableObject class in a file of its own name to create assets reliably, so in your project put `HealingItem` in `HealingItem.cs`. They're together here to read as one idea.
+
+## <span class="sec-tag">Step 2</span>The model
+
+<Script file="Inventory.cs" on="nothing: a plain C# class">
+```csharp
+using System;
+
+[Serializable]
+public struct ItemStack
+{
+    public ItemDefinition item;
+    public int count;
+
+    public bool IsEmpty => item == null || count <= 0;
+    public static ItemStack Empty => default;
+    public ItemStack(ItemDefinition item, int count) { this.item = item; this.count = count; }
+}
+
+[Serializable]
+public class Inventory
+{
+    public ItemStack[] slots;
+    public event Action Changed;
+
+    public Inventory(int size)
+    {
+        slots = new ItemStack[size];
+    }
+
+    public int Size => slots.Length;
+    public ItemStack this[int index] => slots[index];
+
+    // Adds as many as fit. Returns how many did NOT fit.
+    public int Add(ItemDefinition item, int count)
+    {
+        if (item == null || count <= 0) return count;
+
+        // 1. Top up stacks of the same item.
+        for (int i = 0; i < slots.Length && count > 0; i++)
+        {
+            if (slots[i].item != item || slots[i].count >= item.maxStack) continue;
+            int moved = Math.Min(count, item.maxStack - slots[i].count);
+            slots[i].count += moved;
+            count -= moved;
+        }
+
+        // 2. Then fill empty slots.
+        for (int i = 0; i < slots.Length && count > 0; i++)
+        {
+            if (!slots[i].IsEmpty) continue;
+            int moved = Math.Min(count, item.maxStack);
+            slots[i] = new ItemStack(item, moved);
+            count -= moved;
+        }
+
+        Changed?.Invoke();
+        return count;
+    }
+
+    public int CountOf(ItemDefinition item)
+    {
+        int total = 0;
+        foreach (ItemStack s in slots) if (s.item == item) total += s.count;
+        return total;
+    }
+
+    // Removes up to `count` from one slot. Returns how many were removed.
+    public int RemoveAt(int index, int count)
+    {
+        if (slots[index].IsEmpty) return 0;
+        int removed = Math.Min(count, slots[index].count);
+        slots[index].count -= removed;
+        if (slots[index].count <= 0) slots[index] = ItemStack.Empty;
+        Changed?.Invoke();
+        return removed;
+    }
+
+    // Drag and drop: merge into a matching stack, otherwise swap the two slots.
+    public void Move(int from, int to)
+    {
+        if (from == to || slots[from].IsEmpty) return;
+        ItemStack a = slots[from];
+        ItemStack b = slots[to];
+
+        if (b.item == a.item && b.count < b.item.maxStack)
+        {
+            int moved = Math.Min(a.count, b.item.maxStack - b.count);
+            slots[to].count += moved;
+            slots[from].count -= moved;
+            if (slots[from].count <= 0) slots[from] = ItemStack.Empty;
+        }
+        else
+        {
+            slots[from] = b;
+            slots[to] = a;
+        }
+        Changed?.Invoke();
+    }
+}
+```
+</Script>
+
+<Script file="PlayerInventory.cs" on="the player">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class PlayerInventory : MonoBehaviour
+{
+    [SerializeField] int size = 20;
+    [SerializeField] GameObject inventoryWindow;
+
+    public Inventory Items { get; private set; }
+
+    InputActionMap playerMap;
+
+    void Awake()
+    {
+        Items = new Inventory(size);
+    }
+
+    void Start()
+    {
+        playerMap = InputSystem.actions.FindActionMap("Player", true);
+        inventoryWindow.SetActive(false);
+    }
+
+    void Update()
+    {
+        Keyboard keyboard = Keyboard.current;
+        if (keyboard != null && keyboard.tabKey.wasPressedThisFrame) SetOpen(!inventoryWindow.activeSelf);
+    }
+
+    void SetOpen(bool open)
+    {
+        inventoryWindow.SetActive(open);
+        // While the window is open, the mouse is for the grid, not for looking around.
+        if (open) playerMap.Disable(); else playerMap.Enable();
+        Cursor.lockState = open ? CursorLockMode.None : CursorLockMode.Locked;
+        Cursor.visible = open;
+    }
+
+    public void UseSlot(int index)
+    {
+        ItemStack stack = Items[index];
+        if (stack.IsEmpty || !stack.item.CanUse) return;
+        if (stack.item.Use(gameObject)) Items.RemoveAt(index, 1);
+    }
+}
+```
+</Script>
+
+<Script file="ItemPickup.cs" on="an item lying in the world, with a trigger collider">
+```csharp
+using UnityEngine;
+
+public class ItemPickup : MonoBehaviour
+{
+    [SerializeField] ItemDefinition item;
+    [SerializeField, Min(1)] int count = 1;
+
+    void OnTriggerEnter(Collider other)
+    {
+        PlayerInventory inventory = other.GetComponentInParent<PlayerInventory>();
+        if (inventory == null) return;
+
+        int leftOver = inventory.Items.Add(item, count);
+        if (leftOver == 0) Destroy(gameObject);
+        else count = leftOver;                 // bag full: what didn't fit stays on the floor
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 3</span>The view
+
+<Script file="InventoryView.cs" on="the grid object inside the inventory window">
+```csharp
+using System.Collections.Generic;
+using UnityEngine;
+
+public class InventoryView : MonoBehaviour
+{
+    [SerializeField] PlayerInventory owner;
+    [SerializeField] SlotView slotPrefab;
+    [Tooltip("A child Image on a top-level Canvas that follows the mouse while dragging.")]
+    [SerializeField] RectTransform dragIcon;
+
+    readonly List<SlotView> views = new List<SlotView>();
+
+    void Start()
+    {
+        for (int i = 0; i < owner.Items.Size; i++)
+        {
+            SlotView view = Instantiate(slotPrefab, transform);   // the Grid Layout Group arranges them
+            view.Setup(this, i, dragIcon);
+            views.Add(view);
+        }
+        owner.Items.Changed += Refresh;
+        Refresh();
+    }
+
+    void OnDestroy()
+    {
+        if (owner != null && owner.Items != null) owner.Items.Changed -= Refresh;
+    }
+
+    public ItemStack StackAt(int index) => owner.Items[index];
+    public void Move(int from, int to) => owner.Items.Move(from, to);
+    public void Use(int index) => owner.UseSlot(index);
+
+    void Refresh()
+    {
+        for (int i = 0; i < views.Count; i++) views[i].Show(owner.Items[i]);
+    }
+}
+```
+</Script>
+
+<Script file="SlotView.cs" on="the slot prefab: a background Image with an icon and a count">
+```csharp
+using TMPro;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
+
+public class SlotView : MonoBehaviour, IBeginDragHandler, IDragHandler, IEndDragHandler, IDropHandler, IPointerClickHandler
+{
+    [SerializeField] Image icon;
+    [SerializeField] TMP_Text countLabel;
+
+    InventoryView inventory;
+    RectTransform dragIcon;
+    Image dragImage;
+    int index;
+
+    public void Setup(InventoryView owner, int slotIndex, RectTransform sharedDragIcon)
+    {
+        inventory = owner;
+        index = slotIndex;
+        dragIcon = sharedDragIcon;
+        dragImage = dragIcon.GetComponent<Image>();
+        dragIcon.gameObject.SetActive(false);
+    }
+
+    public void Show(ItemStack stack)
+    {
+        bool empty = stack.IsEmpty;
+        icon.enabled = !empty;
+        if (!empty) icon.sprite = stack.item.icon;
+        countLabel.text = !empty && stack.count > 1 ? stack.count.ToString() : "";
+    }
+
+    public void OnBeginDrag(PointerEventData eventData)
+    {
+        if (inventory.StackAt(index).IsEmpty) { eventData.pointerDrag = null; return; }   // nothing to drag
+        dragImage.sprite = icon.sprite;
+        dragIcon.gameObject.SetActive(true);
+        dragImage.raycastTarget = false;          // so the slot under the mouse receives OnDrop
+        icon.color = new Color(1f, 1f, 1f, 0.35f);
+    }
+
+    public void OnDrag(PointerEventData eventData)
+    {
+        dragIcon.position = eventData.position;
+    }
+
+    public void OnEndDrag(PointerEventData eventData)
+    {
+        dragIcon.gameObject.SetActive(false);
+        icon.color = Color.white;
+    }
+
+    public void OnDrop(PointerEventData eventData)
+    {
+        // eventData.pointerDrag is the object the drag started on.
+        if (eventData.pointerDrag == null) return;
+        SlotView from = eventData.pointerDrag.GetComponent<SlotView>();
+        if (from != null && from != this) inventory.Move(from.index, index);
+    }
+
+    public void OnPointerClick(PointerEventData eventData)
+    {
+        if (eventData.button == PointerEventData.InputButton.Right) inventory.Use(index);
+    }
+}
+```
+</Script>
+
+<Steps title="Build it">
+
+1. **Items.** In `Assets/Data/Items`: **Create → Play Mode → Healing Item** `Potion` (max stack 5, heal 40, an icon), **Create → Play Mode → Item** `RifleAmmo` (max stack 60) and `BrassKey` (max stack 1). Give each a unique **Id**.
+2. **Player.** Add `PlayerInventory` with **Size** 20.
+3. **Window.** In the HUD Canvas, add a panel `InventoryWindow` with a title and a child `Grid` with a **Grid Layout Group** (cell 80 × 80, spacing 6, **Constraint** Fixed Column Count 5). Drag the window into `PlayerInventory`.
+4. **Slot prefab.** An **Image** (dark square) with a child `Icon` Image (**Preserve Aspect** on) and a child count text in the bottom-right. Add `SlotView` and drag in its icon and label. Make it a prefab.
+5. **Drag icon.** A small Image under the Canvas, *after* the window so it draws on top, 64 × 64, no raycast target.
+6. Add `InventoryView` to `Grid` with **Owner**, **Slot Prefab** and **Drag Icon**.
+7. **Pickups.** Make glowing cubes with trigger colliders and `ItemPickup`: three potions (count 2 each), ammo (count 45) and a key.
+
+</Steps>
+
+Play. Pick up two potions twice: you have one stack of 4. Pick up a third pair: the stack reaches 5 and the sixth potion starts a new stack. Press Tab, drag the key onto the ammo: they swap. Drag one potion stack onto the other: it tops up to 5. Get hurt, right-click a potion: health goes up by 40 and the stack drops by one.
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Inheritance in ScriptableObjects
+
+`HealingItem` is an `ItemDefinition` with an extra field and its own `Use`. The inventory only ever calls `item.Use(user)`; which version runs depends on the asset. A grenade item, a food item or a map item would each be a small subclass, and the inventory and UI need no changes at all.
+
+### A struct for stacks
+
+`ItemStack` is a `struct`, a small value copied when assigned. That's why `Move` can swap two slots with `slots[from] = b; slots[to] = a;` safely. It also means `slots[i].count += moved` changes the stack *in the array*, while `ItemStack s = slots[i]; s.count++;` would only change a copy. That second line is the classic struct bug.
+
+### Add returns the leftover
+
+`Add` fills matching stacks first (so you don't end up with five half-empty potion stacks), then empty slots, and returns what didn't fit. The pickup keeps exactly that many on the floor. Every caller gets the truth about what happened, which is the same rule as the ammo pocket in lesson 3-5.
+
+### The model announces, the view redraws
+
+Every change to the model ends with `Changed?.Invoke()`. The view subscribes once and redraws all slots. It's tempting to update just the one slot that changed, and for a 20-slot grid it isn't worth the complexity: redrawing 20 icons is instant, and it's always correct.
+
+### Drag and drop through the EventSystem
+
+The UI's EventSystem calls interface methods on whatever is under the pointer: `OnBeginDrag` on the slot where the drag starts, `OnDrag` every frame, `OnDrop` on the slot under the pointer when it's released, `OnEndDrag` back on the starting slot. The floating icon must not block raycasts, or it would be the thing under the pointer and no slot would ever receive the drop.
+
+<Callout kind="core" title="Keep the model free of Unity UI">
+Because `Inventory` is plain C#, a chest is just another `Inventory`, a shop is two of them, and saving is copying `slots` into the save file (with item ids instead of asset references, as exercise 3 shows). None of that needs a single line of UI code to change.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| "No script asset for HealingItem" when creating it | Two ScriptableObject classes in one file | Give each its own file named after the class |
+| Dropping does nothing | The drag icon blocks raycasts | Untick **Raycast Target** on it, as `OnBeginDrag` does |
+| A changed count doesn't stick | Changing a copy of a struct | Change `slots[i].count` directly |
+| The grid is empty | `InventoryView.Start` ran before `PlayerInventory.Awake` made the model | The model is created in `Awake`, which runs first; check **Owner** is set |
+| Looking around while dragging | The Player map is still enabled | Disable it while the window is open |
+| Empty slots show a white square | The icon Image is shown with no sprite | Disable the icon when the slot is empty |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why is Inventory a plain C# class rather than a MonoBehaviour?', o:['It is faster','It can be used for the player, chests and shops, saved and tested without any scene objects','MonoBehaviours cannot hold arrays','The UI requires it'], a:1, w:'Plain data is portable: any owner, any UI, easy to save.'},
+  {q:'How does a potion know to heal while a key does nothing?', o:['The inventory checks the name','HealingItem overrides Use; the inventory just calls item.Use','The UI decides','Keys have no icon'], a:1, w:'Behaviour lives in the item\'s class, chosen by which asset it is.'},
+  {q:'What does Add return?', o:['The slot index','How many items did not fit','True or false','The new total'], a:1, w:'Callers know exactly what is left over.'},
+  {q:'Why must the floating drag icon not be a raycast target?', o:['For performance','Otherwise it is the object under the pointer and no slot receives OnDrop','It would disappear','Images cannot be dragged'], a:1, w:'The drop goes to whatever the raycast hits first.'},
+  {q:'What is wrong with: ItemStack s = slots[i]; s.count++;', o:['Nothing','ItemStack is a struct, so s is a copy and the slot does not change','count is read-only','It throws'], a:1, w:'Structs are copied on assignment; change slots[i].count directly.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Split a stack
+
+Shift-dragging a stack onto an empty slot moves half of it.
+
+<details>
+<summary>Show a solution</summary>
+
+Add to `Inventory`:
+
+```csharp
+public void Split(int from, int to)
+{
+    if (slots[from].IsEmpty || !slots[to].IsEmpty || slots[from].count < 2) return;
+    int half = slots[from].count / 2;
+    slots[to] = new ItemStack(slots[from].item, half);
+    slots[from].count -= half;
+    Changed?.Invoke();
+}
+```
+
+In `SlotView.OnDrop`, call `Split` instead of `Move` when `Keyboard.current.shiftKey.isPressed`, through a matching method on `InventoryView`.
+</details>
+
+### 2. Tooltip
+
+Show the item's name and description when the mouse rests on a slot.
+
+<details>
+<summary>Show a solution</summary>
+
+Add `IPointerEnterHandler` and `IPointerExitHandler` to `SlotView`:
+
+```csharp
+public void OnPointerEnter(PointerEventData e)
+{
+    ItemStack s = inventory.StackAt(index);
+    if (!s.IsEmpty) Tooltip.Show(s.item.displayName, s.item.description, transform.position);
+}
+public void OnPointerExit(PointerEventData e) => Tooltip.Hide();
+```
+
+`Tooltip` is a small panel with two texts and static `Show`/`Hide` methods that set its text and position it beside the slot, kept on screen with a clamp against `Screen.width`.
+</details>
+
+### 3. Save the inventory
+
+Store the inventory in lesson 5-6's save file.
+
+<details>
+<summary>Show a solution</summary>
+
+Save ids and counts, never asset references:
+
+```csharp
+[System.Serializable] public struct SavedStack { public string id; public int count; }
+// in SaveFile: public List<SavedStack> inventory = new List<SavedStack>();
+```
+
+Saving: for each slot, add `{ id = stack.item?.id, count = stack.count }` (empty slots keep their place with a null id). Loading needs to turn ids back into assets: keep an `ItemDatabase` ScriptableObject listing every `ItemDefinition`, and build a `Dictionary<string, ItemDefinition>` from it to look each id up. That database is also where you'd check that no two items share an id.
+</details>

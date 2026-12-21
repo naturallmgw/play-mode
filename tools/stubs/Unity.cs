@@ -53,7 +53,7 @@ namespace UnityEngine
         public void StopCoroutine(Coroutine routine) { }
         public void StopAllCoroutines() { }
         public void Invoke(string methodName, float time) { }
-        public void CancelInvoke() { }
+        public void CancelInvoke() { } public void CancelInvoke(string methodName) { } public bool IsInvoking(string methodName) => false;
         public static void print(object message) { }
         public System.Threading.CancellationToken destroyCancellationToken => default;
     }
@@ -307,11 +307,11 @@ namespace UnityEngine
         public static void SetString(string key, string value) { } public static string GetString(string key, string defaultValue) => "";
         public static bool HasKey(string key) => false; public static void DeleteKey(string key) { } public static void Save() { }
     }
-    public static class Screen { public static int width => 0; public static int height => 0; public static bool fullScreen { get; set; } public static Resolution[] resolutions => null; public static void SetResolution(int w, int h, FullScreenMode mode) { } public static Resolution currentResolution => default; }
+    public static class Screen { public static int width => 0; public static int height => 0; public static bool fullScreen { get; set; } public static Resolution[] resolutions => null; public static void SetResolution(int w, int h, FullScreenMode mode) { } public static Resolution currentResolution => default; public static FullScreenMode fullScreenMode { get; set; } public static void SetResolution(int w, int h, bool full) { } }
     public struct Resolution { public int width; public int height; public RefreshRate refreshRateRatio; }
     public struct RefreshRate { public double value => 0; }
     public enum FullScreenMode { ExclusiveFullScreen, FullScreenWindow, MaximizedWindow, Windowed }
-    public static class QualitySettings { public static int GetQualityLevel() => 0; public static void SetQualityLevel(int index) { } public static string[] names => null; }
+    public static class QualitySettings { public static int vSyncCount { get; set; } public static int GetQualityLevel() => 0; public static void SetQualityLevel(int index) { } public static string[] names => null; }
 
     public class Collider : Component { public bool isTrigger { get; set; } public bool enabled { get; set; } public Bounds bounds => default; public Rigidbody attachedRigidbody => throw null;
         public Vector3 ClosestPoint(Vector3 position) => default; public PhysicsMaterial sharedMaterial { get; set; } public PhysicsMaterial material { get; set; } public bool Raycast(Ray ray, out RaycastHit hitInfo, float maxDistance) { hitInfo = default; return false; } }
@@ -412,6 +412,7 @@ namespace UnityEngine
         public Vector3 WorldToViewportPoint(Vector3 position) => default; public Vector3 ViewportToWorldPoint(Vector3 position) => default; public Vector3 ScreenToWorldPoint(Vector3 position) => default;
         public Ray ViewportPointToRay(Vector3 pos) => default;
         public Vector3 WorldToScreenPoint(Vector3 position) => default;
+        public bool orthographic { get; set; } public float orthographicSize { get; set; } public int cullingMask { get; set; } public RenderTexture targetTexture { get; set; } public float depth { get; set; } public float farClipPlane { get; set; } public float aspect { get; set; } public Color backgroundColor { get; set; } public int pixelWidth => 0; public int pixelHeight => 0; public void Render() { }
     }
     public class Light : Behaviour { public float intensity { get; set; } public Color color { get; set; } public float range { get; set; } public float spotAngle { get; set; } public LightType type { get; set; }
         public LightShadows shadows { get; set; } public float shadowStrength { get; set; } public float colorTemperature { get; set; } public float bounceIntensity { get; set; } public int cullingMask { get; set; } }
@@ -471,7 +472,7 @@ namespace UnityEngine
     public class AudioSource : Behaviour
     {
         public AudioClip clip { get; set; } public float volume { get; set; } public float pitch { get; set; } public bool loop { get; set; }
-        public bool isPlaying => false; public float spatialBlend { get; set; } public Audio.AudioMixerGroup outputAudioMixerGroup { get; set; }
+        public bool isPlaying => false; public bool ignoreListenerPause { get; set; } public float spatialBlend { get; set; } public Audio.AudioMixerGroup outputAudioMixerGroup { get; set; }
         public void Play() { } public void Stop() { } public void Pause() { } public void PlayOneShot(AudioClip clip) { } public void PlayOneShot(AudioClip clip, float volumeScale) { }
         public static void PlayClipAtPoint(AudioClip clip, Vector3 position) { } public static void PlayClipAtPoint(AudioClip clip, Vector3 position, float volume) { }
         public float minDistance { get; set; } public float maxDistance { get; set; } public AudioRolloffMode rolloffMode { get; set; } public float time { get; set; } public int priority { get; set; }
@@ -535,17 +536,21 @@ namespace UnityEngine
     [AttributeUsage(AttributeTargets.Field)] public sealed class RangeAttribute : Attribute { public RangeAttribute(float min, float max) { } }
     [AttributeUsage(AttributeTargets.Field)] public sealed class MinAttribute : Attribute { public MinAttribute(float min) { } }
     [AttributeUsage(AttributeTargets.Field, AllowMultiple = true)] public sealed class SpaceAttribute : Attribute { public SpaceAttribute() { } public SpaceAttribute(float height) { } }
-    [AttributeUsage(AttributeTargets.Field)] public sealed class TextAreaAttribute : Attribute { public TextAreaAttribute() { } }
+    [AttributeUsage(AttributeTargets.Field)] public sealed class TextAreaAttribute : Attribute { public TextAreaAttribute() { } public TextAreaAttribute(int minLines, int maxLines) { } }
     [AttributeUsage(AttributeTargets.Class, AllowMultiple = true)] public sealed class RequireComponent : Attribute { public RequireComponent(Type t) { } public RequireComponent(Type t, Type t2) { } public RequireComponent(Type t, Type t2, Type t3) { } }
     [AttributeUsage(AttributeTargets.Class)] public sealed class DisallowMultipleComponent : Attribute { }
     [AttributeUsage(AttributeTargets.Class)] public sealed class AddComponentMenu : Attribute { public AddComponentMenu(string menuName) { } }
     [AttributeUsage(AttributeTargets.Class)] public sealed class CreateAssetMenuAttribute : Attribute { public string fileName { get; set; } public string menuName { get; set; } public int order { get; set; } }
     [AttributeUsage(AttributeTargets.Class)] public sealed class DefaultExecutionOrder : Attribute { public DefaultExecutionOrder(int order) { } }
     [AttributeUsage(AttributeTargets.Method)] public sealed class ContextMenu : Attribute { public ContextMenu(string itemName) { } }
-    public class RectTransform : Transform { public Vector2 anchoredPosition { get; set; } public Vector2 sizeDelta { get; set; } }
+    public class RectTransform : Transform { public Vector2 anchoredPosition { get; set; } public Vector2 sizeDelta { get; set; } public Vector2 pivot { get; set; } public Vector2 anchorMin { get; set; } public Vector2 anchorMax { get; set; } public Rect rect => default; }
     public class CanvasGroup : Behaviour { public float alpha { get; set; } public bool interactable { get; set; } public bool blocksRaycasts { get; set; } }
-    public class Canvas : Behaviour { }
+    public enum RenderMode { ScreenSpaceOverlay, ScreenSpaceCamera, WorldSpace }
+    public class Canvas : Behaviour { public float scaleFactor { get; set; } public RenderMode renderMode { get; set; } public Camera worldCamera { get; set; } public int sortingOrder { get; set; } }
     public static class JsonUtility { public static string ToJson(object obj) => ""; public static string ToJson(object obj, bool pretty) => ""; public static T FromJson<T>(string json) => default; }
+    public struct Vector2Int { public int x, y; public Vector2Int(int x, int y) { this.x = x; this.y = y; } public static Vector2Int zero => default; public int sqrMagnitude => x * x + y * y; public static Vector2Int operator +(Vector2Int a, Vector2Int b) => default; public static Vector2Int operator -(Vector2Int a, Vector2Int b) => default; public static bool operator ==(Vector2Int a, Vector2Int b) => a.x == b.x && a.y == b.y; public static bool operator !=(Vector2Int a, Vector2Int b) => !(a == b); public override bool Equals(object o) => o is Vector2Int v && v == this; public override int GetHashCode() => x ^ y; public static implicit operator Vector2(Vector2Int v) => default; }
+    public struct Vector3Int { public int x, y, z; public Vector3Int(int x, int y, int z) { this.x = x; this.y = y; this.z = z; } }
+    public static class Resources { public static T Load<T>(string path) where T : Object => null; public static Object Load(string path) => null; public static AsyncOperation UnloadUnusedAssets() => null; }
     public struct Matrix4x4 { public static Matrix4x4 identity => default; public static Matrix4x4 TRS(Vector3 p, Quaternion q, Vector3 s) => default; public Vector3 MultiplyPoint3x4(Vector3 p) => default; }
     public enum RuntimeInitializeLoadType { AfterSceneLoad, BeforeSceneLoad, AfterAssembliesLoaded, BeforeSplashScreen, SubsystemRegistration }
     [System.AttributeUsage(System.AttributeTargets.Method)] public sealed class RuntimeInitializeOnLoadMethodAttribute : System.Attribute { public RuntimeInitializeOnLoadMethodAttribute() { } public RuntimeInitializeOnLoadMethodAttribute(RuntimeInitializeLoadType t) { } }
@@ -564,13 +569,14 @@ namespace UnityEngine.Events
 
 namespace UnityEngine.Audio
 {
-    public class AudioMixer : UnityEngine.Object { public bool SetFloat(string name, float value) => true; public bool GetFloat(string name, out float value) { value = 0; return true; } }
+    public class AudioMixer : UnityEngine.Object { public bool SetFloat(string name, float value) => true; public bool GetFloat(string name, out float value) { value = 0; return true; } public bool ClearFloat(string name) => true; public AudioMixerSnapshot FindSnapshot(string name) => null; public AudioMixerGroup[] FindMatchingGroups(string subPath) => null; }
+    public class AudioMixerSnapshot : UnityEngine.Object { public void TransitionTo(float timeToReach) { } }
     public class AudioMixerGroup : UnityEngine.Object { }
 }
 
 namespace UnityEngine.SceneManagement
 {
-    public struct Scene { public string name => ""; public int buildIndex => 0; public bool isLoaded => true; }
+    public struct Scene { public string name => ""; public int buildIndex => 0; public bool isLoaded => true; public bool IsValid() => true; public UnityEngine.GameObject[] GetRootGameObjects() => null; }
     public enum LoadSceneMode { Single, Additive }
     public static class SceneManager
     {
@@ -580,6 +586,10 @@ namespace UnityEngine.SceneManagement
         public static UnityEngine.AsyncOperation LoadSceneAsync(string sceneName, LoadSceneMode mode) => null;
         public static Scene GetActiveScene() => default;
         public static int sceneCountInBuildSettings => 0;
+        public static UnityEngine.AsyncOperation UnloadSceneAsync(string sceneName) => null; public static UnityEngine.AsyncOperation UnloadSceneAsync(Scene scene) => null;
+        public static Scene GetSceneByName(string name) => default; public static bool SetActiveScene(Scene scene) => true; public static int sceneCount => 0; public static Scene GetSceneAt(int index) => default;
+        public static event System.Action<Scene, LoadSceneMode> sceneLoaded; public static event System.Action<Scene> sceneUnloaded; public static event System.Action<Scene, Scene> activeSceneChanged;
+        static void Touch() { sceneLoaded?.Invoke(default, default); sceneUnloaded?.Invoke(default); activeSceneChanged?.Invoke(default, default); }
     }
 }
 
@@ -640,14 +650,22 @@ namespace UnityEngine.UI
         public class SliderEvent : UnityEngine.Events.UnityEvent<float> { }
     }
     public class Toggle : Selectable { public bool isOn { get; set; } public ToggleEvent onValueChanged { get; set; } public void SetIsOnWithoutNotify(bool v) { } public class ToggleEvent : UnityEngine.Events.UnityEvent<bool> { } }
-    public class Image : UnityEngine.Behaviour { public float fillAmount { get; set; } public UnityEngine.Color color { get; set; } }
+    public class Graphic : UnityEngine.Behaviour { public UnityEngine.Color color { get; set; } public bool raycastTarget { get; set; } public UnityEngine.RectTransform rectTransform => null; public void CrossFadeAlpha(float alpha, float duration, bool ignoreTimeScale) { } }
+    public class Image : Graphic { public float fillAmount { get; set; } public UnityEngine.Sprite sprite { get; set; } }
+    public class RawImage : Graphic { public UnityEngine.Texture texture { get; set; } public UnityEngine.Rect uvRect { get; set; } }
 }
 
 namespace UnityEngine.EventSystems
 {
     public class EventSystem : UnityEngine.Behaviour { public static EventSystem current => null; public void SetSelectedGameObject(UnityEngine.GameObject selected) { } public UnityEngine.GameObject currentSelectedGameObject => null; }
     public class BaseEventData { }
-    public class PointerEventData : BaseEventData { }
+    public class PointerEventData : BaseEventData { public enum InputButton { Left, Right, Middle } public InputButton button => default; public UnityEngine.Vector2 position => default; public UnityEngine.Vector2 delta => default; public UnityEngine.GameObject pointerDrag { get; set; } public UnityEngine.GameObject pointerEnter => null; public int clickCount => 0; }
+    public interface IBeginDragHandler : IEventSystemHandler { void OnBeginDrag(PointerEventData eventData); }
+    public interface IDragHandler : IEventSystemHandler { void OnDrag(PointerEventData eventData); }
+    public interface IEndDragHandler : IEventSystemHandler { void OnEndDrag(PointerEventData eventData); }
+    public interface IDropHandler : IEventSystemHandler { void OnDrop(PointerEventData eventData); }
+    public interface IPointerDownHandler : IEventSystemHandler { void OnPointerDown(PointerEventData eventData); }
+    public interface IPointerUpHandler : IEventSystemHandler { void OnPointerUp(PointerEventData eventData); }
     public interface IEventSystemHandler { }
     public interface ISelectHandler : IEventSystemHandler { void OnSelect(BaseEventData eventData); }
     public interface IDeselectHandler : IEventSystemHandler { void OnDeselect(BaseEventData eventData); }
@@ -659,7 +677,7 @@ namespace UnityEngine.EventSystems
 
 namespace TMPro
 {
-    public class TMP_Text : UnityEngine.Behaviour { public string text { get; set; } public UnityEngine.Color color { get; set; } public void SetText(string text) { } }
+    public class TMP_Text : UnityEngine.Behaviour { public int maxVisibleCharacters { get; set; } public float fontSize { get; set; } public UnityEngine.RectTransform rectTransform => null; public string text { get; set; } public UnityEngine.Color color { get; set; } public void SetText(string text) { } }
     public class TextMeshProUGUI : TMP_Text { }
     public class TMP_Dropdown : UnityEngine.UI.Selectable
     {
@@ -778,4 +796,50 @@ namespace UnityEngine
 namespace UnityEngine.Rendering.Universal
 {
     public class DecalProjector : UnityEngine.Behaviour { public UnityEngine.Vector3 size { get; set; } public UnityEngine.Vector3 pivot { get; set; } public UnityEngine.Material material { get; set; } public float fadeFactor { get; set; } }
+}
+
+namespace UnityEngine.UIElements
+{
+    using System;
+    using System.Collections.Generic;
+    public enum DisplayStyle { Flex, None }
+    public enum LengthUnit { Pixel, Percent }
+    public struct Length { public Length(float value, LengthUnit unit) { } public static Length Percent(float value) => default; }
+    public struct StyleLength { public static implicit operator StyleLength(float v) => default; public static implicit operator StyleLength(Length v) => default; }
+    public struct StyleEnum<T> where T : struct { public static implicit operator StyleEnum<T>(T v) => default; }
+    public struct StyleFloat { public static implicit operator StyleFloat(float v) => default; }
+    public struct StyleColor { public static implicit operator StyleColor(Color v) => default; }
+    public class IStyle { public StyleEnum<DisplayStyle> display { get; set; } public StyleLength width { get; set; } public StyleLength height { get; set; } public StyleFloat opacity { get; set; } public StyleColor backgroundColor { get; set; } public StyleColor color { get; set; } public StyleLength left { get; set; } public StyleLength top { get; set; } }
+    public class EventBase { public void StopPropagation() { } }
+    public class EventBase<T> : EventBase where T : EventBase<T>, new() { }
+    public class ChangeEvent<T> : EventBase<ChangeEvent<T>> { public T newValue => default; public T previousValue => default; }
+    public class ClickEvent : EventBase<ClickEvent> { }
+    public class NavigationCancelEvent : EventBase<NavigationCancelEvent> { }
+    public class PointerEnterEvent : EventBase<PointerEnterEvent> { }
+    public class FocusInEvent : EventBase<FocusInEvent> { }
+    public delegate void EventCallback<in TEventType>(TEventType evt);
+    public class VisualElement
+    {
+        public IStyle style => null; public string name { get; set; } public bool enabledSelf => true; public void SetEnabled(bool value) { }
+        public T Q<T>(string name = null, string className = null) where T : VisualElement => null;
+        public VisualElement Q(string name = null, string className = null) => null;
+        public void AddToClassList(string c) { } public void RemoveFromClassList(string c) { } public void EnableInClassList(string c, bool enable) { } public bool ClassListContains(string c) => false;
+        public void RegisterCallback<TEventType>(EventCallback<TEventType> callback) where TEventType : EventBase<TEventType>, new() { }
+        public void UnregisterCallback<TEventType>(EventCallback<TEventType> callback) where TEventType : EventBase<TEventType>, new() { }
+        public void Add(VisualElement child) { } public void Clear() { } public void Focus() { } public bool focusable { get; set; } public void Blur() { }
+        public object userData { get; set; } public bool visible { get; set; }
+    }
+    public class TextElement : VisualElement { public string text { get; set; } }
+    public class Label : TextElement { public Label() { } public Label(string text) { } }
+    public class Button : TextElement { public event Action clicked; public Button() { } public Button(Action clickEvent) { } void Touch() { clicked?.Invoke(); } }
+    public class BaseField<T> : VisualElement { public T value { get; set; } public void SetValueWithoutNotify(T v) { } public string label { get; set; } }
+    public static class INotifyValueChangedExtensions { public static bool RegisterValueChangedCallback<T>(this BaseField<T> control, EventCallback<ChangeEvent<T>> callback) => true; public static bool UnregisterValueChangedCallback<T>(this BaseField<T> control, EventCallback<ChangeEvent<T>> callback) => true; }
+    public class Slider : BaseField<float> { public float lowValue { get; set; } public float highValue { get; set; } }
+    public class SliderInt : BaseField<int> { }
+    public class Toggle : BaseField<bool> { }
+    public class DropdownField : BaseField<string> { public List<string> choices { get; set; } public int index { get; set; } }
+    public class ProgressBar : VisualElement { public float value { get; set; } public float lowValue { get; set; } public float highValue { get; set; } public string title { get; set; } }
+    public class VisualTreeAsset : Object { public TemplateContainer Instantiate() => null; public void CloneTree(VisualElement target) { } }
+    public class TemplateContainer : VisualElement { }
+    public class UIDocument : Behaviour { public VisualElement rootVisualElement => null; public VisualTreeAsset visualTreeAsset { get; set; } }
 }
