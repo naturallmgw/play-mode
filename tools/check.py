@@ -26,10 +26,25 @@ CSPROJ = '''<Project Sdk="Microsoft.NET.Sdk">
 </Project>'''
 WORK = pathlib.Path(tempfile.gettempdir()) / 'pm-check'
 
+def fm_list(fm, key):
+    """Items of a simple YAML list in the frontmatter, such as more: or buildsOn:."""
+    m = re.search(rf'^{key}:\s*\n((?:[ \t]+-.*\n?)+)', fm, re.M)
+    return re.findall(r'-\s*"?([\w-]+)"?', m.group(1)) if m else []
+
+def scripts_of(src):
+    """The (file name, code) of every checked <Script> in a lesson, in order."""
+    out = []
+    for m in SCRIPT.finditer(src):
+        props = dict(re.findall(r'(\w+)="([^"]*)"', m.group(1)))
+        if props.get('check') == 'skip': continue
+        f = FENCE.findall(m.group(2))
+        out.append((props.get('file', f'S{len(out)}.cs'), f))
+    return out
+
 def check(path):
     src, errs = path.read_text(), []
     fm = src.split('---', 2)[1] if src.startswith('---') else ''
-    vids = re.findall(r'^video:\s*"?([\w-]+)', fm, re.M) + re.findall(r'^\s+-\s*"?([\w-]{11})"?\s*$', fm, re.M) + re.findall(r'<Video id="([\w-]+)"', src)
+    vids = re.findall(r'^video:\s*"?([\w-]+)', fm, re.M) + fm_list(fm, 'more') + re.findall(r'<Video id="([\w-]+)"', src)
     if not re.search(r'^video:', fm, re.M): errs.append('no main video in frontmatter')
     errs += [f'video {v} is not in videos.js' for v in vids if v not in VIDEOS]
     for name in re.findall(r'<Fig name="([^"]+)"', src):
@@ -39,17 +54,29 @@ def check(path):
             n = len(re.findall(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"", o))
             if int(a) >= n: errs.append(f'quiz question {i + 1}: answer {a} but {n} options')
     files = []
-    for m in SCRIPT.finditer(src):
-        props = dict(re.findall(r'(\w+)="([^"]*)"', m.group(1)))
-        if props.get('check') == 'skip': continue
-        f = FENCE.findall(m.group(2))
-        if len(f) != 1: errs.append(f'Script {props.get("file")}: needs exactly one csharp fence'); continue
-        files.append((props.get('file', f'S{len(files)}.cs'), f[0]))
+    for name, f in scripts_of(src):
+        if len(f) != 1: errs.append(f'Script {name}: needs exactly one csharp fence'); continue
+        files.append((name, f[0]))
+    # buildsOn: lessons whose finished scripts this lesson uses (for example Weapon.cs from attach-guns).
+    base = {}
+    def gather(slug, seen):
+        if slug in seen: return
+        seen.add(slug)
+        other = LES / f'{slug}.mdx'
+        if not other.exists(): errs.append(f'buildsOn {slug}: no such lesson'); return
+        osrc = other.read_text()
+        ofm = osrc.split('---', 2)[1] if osrc.startswith('---') else ''
+        for dep in fm_list(ofm, 'buildsOn'): gather(dep, seen)   # earlier lessons first
+        for name, f in scripts_of(osrc):
+            if len(f) == 1: base[name] = f[0]                     # later lessons win
+    seen = set()
+    for slug in fm_list(fm, 'buildsOn'): gather(slug, seen)
     n = len(files)
     # A file shown more than once (a first version, then a finished one): the last copy is
     # built with all the other scripts, then each earlier copy is built in its place.
     final = {}
     for name, code in files: final[name] = code
+    for name in final: base.pop(name, None)
     builds = [dict(final)]
     for i, (name, code) in enumerate(files):
         if code != final[name]:
@@ -59,7 +86,7 @@ def check(path):
         WORK.mkdir(parents=True)
         (WORK / 'check.csproj').write_text(CSPROJ)
         shutil.copy(STUBS, WORK / 'UnityStubs.cs')
-        for name, code in b.items(): (WORK / name).write_text(code + '\n')
+        for name, code in {**base, **b}.items(): (WORK / name).write_text(code + '\n')
         r = subprocess.run(['dotnet', 'build', '-nologo', '-v', 'q', '-clp:NoSummary', str(WORK / 'check.csproj')], capture_output=True, text=True)
         if r.returncode:
             tag = '' if k == 0 else ' (earlier version)'

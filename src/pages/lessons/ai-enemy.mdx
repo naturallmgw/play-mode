@@ -1,0 +1,602 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "An AI enemy that patrols, chases and shoots back"
+world: a
+module: a1
+meta: about 100 minutes · after lesson 3-2 · 2 scripts · 5-question quiz · 3 exercises
+lede: "You'll build a guard that walks a patrol route, notices you only when it could really see you, chases you around obstacles with a NavMesh, stops at a sensible distance, turns and fires bursts that get less accurate with range, searches where it last saw you, reacts when you shoot it from behind, and dies properly. It reuses Health and the damage interface from lesson 3-2, so your rifle hurts it and its rifle hurts you."
+video: UjkSFoLxesw
+videoNote: "Dave builds a patrol, chase and attack enemy in six minutes with a NavMeshAgent. It's a fast overview; this lesson takes the same idea further with a proper state machine, sight checks through walls, bursts and searching."
+buildsOn:
+  - gun-shooting
+next:
+  href: lessons/main-menu/
+  label: "Next: a main menu"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Senses and states
+
+<Fig name="a1-enemy-ai" wide caption="<b>Left:</b> the guard sees the player only if all three tests pass: close enough, inside its field of view, and nothing in the way. A is behind a wall, C is outside the cone, D is too far; only B is seen. <b>Right:</b> the guard's five states and what makes it move between them." />
+
+A believable enemy is three small systems working together:
+
+1. **Navigation.** A **NavMesh** is a map of everywhere a character can walk, baked from your level. A **NavMeshAgent** finds a path across it to any point you give it and walks there, around walls and up ramps. You never write pathfinding yourself.
+2. **Senses.** "Can it see me?" is three cheap questions in order: how far, what angle, and is anything in the way. Asking them every frame is fine for a handful of enemies.
+3. **A state machine.** The guard is always in exactly one state: Patrol, Chase, Attack, Search or Dead. Each state has its own small piece of behaviour and its own rules for leaving. This keeps the code readable when the enemy grows, which it always does.
+
+## <span class="sec-tag">Step 1</span>Bake a NavMesh
+
+<Steps title="Make the level walkable">
+
+1. Build a small arena: a large ground, a few walls (cubes scaled like `0.5, 3, 6`), some crates, and a ramp. Put all of them under an empty `Level` object.
+2. **Window → Package Manager → Unity Registry**: check that **AI Navigation** is installed; install it if it isn't.
+3. **GameObject → AI → NavMesh Surface**. Name it `NavMesh`. In the component, leave **Agent Type** as **Humanoid**, and set **Collect Objects** to **All Game Objects**.
+4. Press **Bake**. Turn on the **AI Navigation** overlay in the Scene view (the compass icon at the top right) if you don't see anything: walkable areas show in blue. Walls and crates leave holes, shrunk by the agent's radius.
+5. Whenever you change the level, press **Bake** again.
+
+</Steps>
+
+<Callout kind="unity" title="What the agent settings mean">
+The Humanoid agent type has **Radius** 0.5, **Height** 2, **Step Height** 0.75 and **Max Slope** 45. The NavMesh is shrunk by the radius so the agent's centre can't come closer to a wall than that, and slopes steeper than Max Slope are left out. Open **Window → AI → Navigation** to change them or add agent types for small and large enemies (lesson 4-2).
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Build the guard
+
+<Steps title="The enemy object">
+
+1. Create an empty `Guard` at a spot on the blue area. Add a **Capsule** child `Body` at `0, 1, 0` and give it a red material. Keep its Capsule Collider: bullets need something to hit.
+2. Add an empty child `Eyes` at `0, 1.6, 0.2`, facing forward (rotation zero). The guard looks from here.
+3. Add an empty child `Gun` at `0.35, 1.3, 0.3` with a small cube for looks (remove the cube's collider), and an empty `Muzzle` child at the end of it.
+4. On `Guard`, add a **Nav Mesh Agent**. Set **Speed** 3.5, **Angular Speed** 360, **Acceleration** 12, **Stopping Distance** 0.5. Its own collider-free capsule only matters for avoidance between agents.
+5. Add **Health** (from lesson 3-2) with Max Health 100.
+6. Add a layer `Enemy` and put `Guard` and its children on it. Make sure your player is tagged **Player** (the tag drop-down at the top of the Inspector) and has a **Health** too, on the same object as its CharacterController.
+7. Make waypoints: four empties `WP1` to `WP4` placed around the arena on the blue area. Put them under an empty `PatrolRoute`.
+
+</Steps>
+
+## <span class="sec-tag">Step 3</span>The enemy's gun
+
+The AI decides *when* to shoot; this component decides *how*. It fires bursts, waits a moment after first seeing you (so the player has a chance), and misses more at range.
+
+<Script file="EnemyGun.cs" on="Guard">
+```csharp
+using UnityEngine;
+
+public class EnemyGun : MonoBehaviour
+{
+    [SerializeField] Transform muzzle;
+    [SerializeField] float damage = 8f;
+    [SerializeField] float range = 60f;
+    [SerializeField] LayerMask hitMask = ~0;
+
+    [Header("Timing")]
+    [SerializeField] float roundsPerMinute = 400f;
+    [SerializeField] int burstSize = 3;
+    [SerializeField] float burstPause = 1.2f;
+    [Tooltip("Delay before the first shot after spotting the target, so the player can react.")]
+    [SerializeField] float reactionTime = 0.5f;
+
+    [Header("Accuracy")]
+    [Tooltip("Spread in degrees at point-blank range.")]
+    [SerializeField] float baseSpread = 1.5f;
+    [Tooltip("Extra spread in degrees for every metre of distance.")]
+    [SerializeField] float spreadPerMetre = 0.12f;
+
+    [Header("Effects")]
+    [SerializeField] ParticleSystem muzzleFlash;
+    [SerializeField] Tracer tracerPrefab;
+    [SerializeField] AudioSource audioSource;
+    [SerializeField] AudioClip shotClip;
+
+    float nextShotTime;
+    int shotsLeftInBurst;
+
+    // Called by the AI when it starts attacking.
+    public void BeginEngagement()
+    {
+        nextShotTime = Time.time + reactionTime;
+        shotsLeftInBurst = burstSize;
+    }
+
+    public void TryFireAt(Vector3 target)
+    {
+        if (Time.time < nextShotTime) return;
+
+        Fire(target);
+
+        shotsLeftInBurst--;
+        if (shotsLeftInBurst > 0)
+        {
+            nextShotTime = Time.time + 60f / roundsPerMinute;
+        }
+        else
+        {
+            shotsLeftInBurst = burstSize;
+            nextShotTime = Time.time + burstPause;
+        }
+    }
+
+    void Fire(Vector3 target)
+    {
+        Vector3 origin = muzzle.position;
+        Vector3 toTarget = target - origin;
+        float distance = toTarget.magnitude;
+
+        // Pick a random direction inside a cone around the true direction.
+        float spread = baseSpread + spreadPerMetre * distance;
+        Vector2 offset = Random.insideUnitCircle * Mathf.Tan(spread * Mathf.Deg2Rad);
+        Vector3 direction = (Quaternion.LookRotation(toTarget) * new Vector3(offset.x, offset.y, 1f)).normalized;
+
+        if (muzzleFlash != null) muzzleFlash.Play();
+        if (shotClip != null) audioSource.PlayOneShot(shotClip);
+
+        Vector3 end = origin + direction * range;
+        if (Physics.Raycast(origin, direction, out RaycastHit hit, range, hitMask, QueryTriggerInteraction.Ignore))
+        {
+            end = hit.point;
+            IDamageable damageable = hit.collider.GetComponentInParent<IDamageable>();
+            if (damageable != null)
+            {
+                damageable.TakeDamage(new DamageInfo(damage, hit.point, direction, gameObject));
+            }
+        }
+
+        if (tracerPrefab != null) Instantiate(tracerPrefab).Show(origin, end);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 4</span>The brain
+
+<Script file="EnemyAI.cs" on="Guard">
+```csharp
+using UnityEngine;
+using UnityEngine.AI;
+
+[RequireComponent(typeof(NavMeshAgent), typeof(Health))]
+public class EnemyAI : MonoBehaviour
+{
+    public enum State { Patrol, Chase, Attack, Search, Dead }
+
+    [Header("Seeing")]
+    [SerializeField] Transform eyes;
+    [SerializeField] float sightRange = 25f;
+    [SerializeField] float fieldOfView = 110f;
+    [Tooltip("What blocks sight, plus the Player layer.")]
+    [SerializeField] LayerMask sightMask = ~0;
+    [Tooltip("Seconds the guard keeps chasing after losing sight of you.")]
+    [SerializeField] float memorySeconds = 4f;
+
+    [Header("Patrol")]
+    [SerializeField] Transform[] waypoints;
+    [SerializeField] float patrolSpeed = 2f;
+    [SerializeField] float waitAtWaypoint = 2f;
+
+    [Header("Fighting")]
+    [SerializeField] float chaseSpeed = 4.5f;
+    [SerializeField] float attackRange = 15f;
+    [SerializeField] float preferredDistance = 8f;
+    [SerializeField] float turnSpeed = 360f;
+    [SerializeField] float searchSeconds = 6f;
+
+    [Header("Animation (optional)")]
+    [SerializeField] Animator animator;
+
+    public State Current { get; private set; }
+
+    static readonly int SpeedId = Animator.StringToHash("Speed");
+    static readonly int DieId = Animator.StringToHash("Die");
+
+    NavMeshAgent agent;
+    Health health;
+    EnemyGun gun;
+    Transform player;
+
+    Vector3 lastKnownPosition;
+    float lastSeenTime = -999f;
+    float stateStartTime;
+    float waitUntil = -1f;
+    int waypointIndex;
+
+    void Awake()
+    {
+        agent = GetComponent<NavMeshAgent>();
+        health = GetComponent<Health>();
+        gun = GetComponent<EnemyGun>();
+        if (eyes == null) eyes = transform;
+
+        GameObject p = GameObject.FindWithTag("Player");
+        if (p != null) player = p.transform;
+    }
+
+    void OnEnable()
+    {
+        health.Damaged += OnDamaged;
+        health.Died += OnDied;
+    }
+
+    void OnDisable()
+    {
+        health.Damaged -= OnDamaged;
+        health.Died -= OnDied;
+    }
+
+    void Start()
+    {
+        SwitchTo(State.Patrol);
+    }
+
+    void Update()
+    {
+        if (Current == State.Dead) return;
+
+        bool sees = CanSeePlayer();
+        if (sees)
+        {
+            lastKnownPosition = player.position;
+            lastSeenTime = Time.time;
+        }
+
+        switch (Current)
+        {
+            case State.Patrol: UpdatePatrol(sees); break;
+            case State.Chase: UpdateChase(sees); break;
+            case State.Attack: UpdateAttack(sees); break;
+            case State.Search: UpdateSearch(sees); break;
+        }
+
+        if (animator != null) animator.SetFloat(SpeedId, agent.velocity.magnitude, 0.1f, Time.deltaTime);
+    }
+
+    // ---------- the states ----------
+
+    void UpdatePatrol(bool sees)
+    {
+        if (sees) { SwitchTo(State.Chase); return; }
+        if (waypoints.Length == 0 || !ReachedDestination()) return;
+
+        // Arrived: wait, then head for the next waypoint.
+        if (waitUntil < 0f) waitUntil = Time.time + waitAtWaypoint;
+        else if (Time.time >= waitUntil)
+        {
+            waypointIndex = (waypointIndex + 1) % waypoints.Length;
+            agent.SetDestination(waypoints[waypointIndex].position);
+            waitUntil = -1f;
+        }
+    }
+
+    void UpdateChase(bool sees)
+    {
+        if (sees && DistanceToPlayer() <= attackRange) { SwitchTo(State.Attack); return; }
+        if (Time.time - lastSeenTime > memorySeconds) { SwitchTo(State.Search); return; }
+        agent.SetDestination(lastKnownPosition);
+    }
+
+    void UpdateAttack(bool sees)
+    {
+        if (!sees) { SwitchTo(State.Search); return; }
+
+        float distance = DistanceToPlayer();
+        if (distance > attackRange * 1.2f) { SwitchTo(State.Chase); return; }
+
+        // Close in until the preferred distance, then hold position.
+        agent.SetDestination(distance > preferredDistance ? player.position : transform.position);
+
+        FaceTowards(player.position);
+        if (gun != null) gun.TryFireAt(AimPoint());
+    }
+
+    void UpdateSearch(bool sees)
+    {
+        if (sees) { SwitchTo(State.Chase); return; }
+        if (Time.time - stateStartTime > searchSeconds) { SwitchTo(State.Patrol); return; }
+
+        // At the last known position: look around.
+        if (ReachedDestination()) transform.Rotate(0f, 90f * Time.deltaTime, 0f);
+    }
+
+    void SwitchTo(State next)
+    {
+        Current = next;
+        stateStartTime = Time.time;
+        waitUntil = -1f;
+
+        switch (next)
+        {
+            case State.Patrol:
+                agent.speed = patrolSpeed;
+                agent.updateRotation = true;
+                if (waypoints.Length > 0) agent.SetDestination(waypoints[waypointIndex].position);
+                break;
+            case State.Chase:
+                agent.speed = chaseSpeed;
+                agent.updateRotation = true;
+                break;
+            case State.Attack:
+                agent.updateRotation = false;  // we turn toward the player ourselves
+                if (gun != null) gun.BeginEngagement();
+                break;
+            case State.Search:
+                agent.speed = patrolSpeed;
+                agent.updateRotation = true;
+                agent.SetDestination(lastKnownPosition);
+                break;
+            case State.Dead:
+                agent.isStopped = true;
+                agent.enabled = false;
+                break;
+        }
+    }
+
+    // ---------- senses ----------
+
+    bool CanSeePlayer()
+    {
+        if (player == null) return false;
+
+        Vector3 toTarget = AimPoint() - eyes.position;
+        float distance = toTarget.magnitude;
+        if (distance > sightRange) return false;                                    // 1. too far
+        if (Vector3.Angle(eyes.forward, toTarget) > fieldOfView * 0.5f) return false; // 2. outside the cone
+
+        // 3. Is the first thing along the line the player?
+        if (Physics.Raycast(eyes.position, toTarget / distance, out RaycastHit hit, distance + 0.5f, sightMask, QueryTriggerInteraction.Ignore))
+        {
+            return hit.transform.root == player.root;
+        }
+        return false;
+    }
+
+    void OnDamaged(DamageInfo info)
+    {
+        if (Current == State.Dead) return;
+
+        // Shot from behind: turn toward where it came from and go looking.
+        if (info.Source != null)
+        {
+            lastKnownPosition = info.Source.transform.position;
+            lastSeenTime = Time.time;
+        }
+        if (Current == State.Patrol || Current == State.Search) SwitchTo(State.Chase);
+    }
+
+    void OnDied(Health h)
+    {
+        SwitchTo(State.Dead);
+        if (animator != null) animator.SetTrigger(DieId);
+        foreach (Collider c in GetComponentsInChildren<Collider>()) c.enabled = false;
+        Destroy(gameObject, 10f);
+    }
+
+    // ---------- helpers ----------
+
+    Vector3 AimPoint() => player.position + Vector3.up * 1.2f; // the chest, not the feet
+
+    float DistanceToPlayer() => Vector3.Distance(transform.position, player.position);
+
+    bool ReachedDestination() => !agent.pathPending && agent.remainingDistance <= agent.stoppingDistance + 0.1f;
+
+    void FaceTowards(Vector3 point)
+    {
+        Vector3 flat = point - transform.position;
+        flat.y = 0f;
+        if (flat.sqrMagnitude < 0.01f) return;
+        Quaternion target = Quaternion.LookRotation(flat);
+        transform.rotation = Quaternion.RotateTowards(transform.rotation, target, turnSpeed * Time.deltaTime);
+    }
+
+    void OnDrawGizmosSelected()
+    {
+        Transform from = eyes != null ? eyes : transform;
+        Gizmos.color = Color.yellow;
+        Gizmos.DrawWireSphere(from.position, sightRange);
+        Gizmos.color = Color.red;
+        Gizmos.DrawWireSphere(transform.position, attackRange);
+        Vector3 left = Quaternion.Euler(0f, -fieldOfView * 0.5f, 0f) * from.forward;
+        Vector3 right = Quaternion.Euler(0f, fieldOfView * 0.5f, 0f) * from.forward;
+        Gizmos.color = Color.cyan;
+        Gizmos.DrawRay(from.position, left * sightRange);
+        Gizmos.DrawRay(from.position, right * sightRange);
+    }
+}
+```
+</Script>
+
+<Steps title="Fill in the fields">
+
+1. On **Enemy Gun**: drag in `Muzzle`, the `Tracer` prefab from lesson 3-2, and an Audio Source. Set **Hit Mask** to everything except `Enemy`, so guards never shoot themselves or each other.
+2. On **Enemy AI**: drag in `Eyes` and the four waypoints. Set **Sight Mask** to `Default` and `Player` (walls and the player). Leave out `Enemy`, so other guards don't block the view.
+3. Select `Guard` and look at the Scene view: the yellow sphere is sight range, the cyan lines the field of view, the red sphere attack range.
+4. Press Play. Watch the guard walk its route. Step into its view and it chases, stops at about 8 m and fires in bursts. Duck behind a wall: it goes to where it last saw you, looks around and goes back to patrolling. Shoot it from behind and it turns to find you.
+5. To watch the state while testing, select `Guard` during Play and switch the Inspector to **Debug** mode (the ⋮ menu at its top right): `Current` shows the state.
+
+</Steps>
+
+## <span class="sec-tag">How it works</span>The parts worth understanding
+
+### One switch, one place to change state
+
+`Update` gathers what the guard knows (`sees`, last known position), then runs exactly one state's method through a `switch`. Every state change goes through `SwitchTo`, which does the one-time work of entering a state: setting speed, starting the gun's reaction delay, telling the agent to stop turning by itself. When something goes wrong, you look at one method for "what happens when it starts attacking" and one for "what happens while it's attacking".
+
+An `enum` makes the states a fixed set of names the compiler knows. A typo like `State.Atack` doesn't compile, unlike a string.
+
+### The NavMeshAgent does the walking
+
+`agent.SetDestination(point)` asks for a path; the agent walks it on its own, turning and avoiding other agents. A path can take a frame or two to compute, so `pathPending` is true until it's ready, and `remainingDistance` isn't meaningful until then. That's why `ReachedDestination` checks both.
+
+During **Attack** the guard should face the player even while side-stepping, so `updateRotation = false` stops the agent turning toward its walking direction, and `FaceTowards` does it instead. It's switched back on for every other state.
+
+### Seeing, cheaply
+
+The three tests in `CanSeePlayer` go from cheapest to most expensive: a distance (a subtraction and a square root), an angle (`Vector3.Angle`), and only then a raycast. Most frames the first test fails and the raycast never runs.
+
+The raycast hits the first collider on `sightMask` along the line. If that's part of the player (`hit.transform.root == player.root`), nothing is in the way. Comparing roots matters because the ray may hit a child collider of the player, such as a weapon or a limb.
+
+<Callout kind="core" title="Vector3.Angle">
+`Vector3.Angle(a, b)` gives the angle between two directions in degrees, from 0 (same way) to 180 (opposite). With a 110° field of view the guard sees anything up to 55° either side of where its eyes point. It doesn't care about left or right; `Vector3.SignedAngle` does, if you ever need it.
+</Callout>
+
+### Missing on purpose
+
+A guard that never misses isn't fun. `EnemyGun` makes three choices players feel without noticing: a **reaction time** before the first shot after spotting you, **bursts** with pauses that give you a moment to return fire or move, and **spread that grows with distance**: at 8 m the cone is 1.5 + 0.12 × 8, about 2.5° either way; at 25 m it's 4.5°. Tune these three to set difficulty, rather than changing damage.
+
+### Reacting to damage
+
+`EnemyAI` listens to its own `Health.Damaged`. `DamageInfo.Source` says who fired, so the guard chases toward the shooter's position. That's the payoff of passing a `Source` in lesson 3-2: the enemy gets smarter without the gun knowing anything about enemies.
+
+## <span class="sec-tag">Animated guards</span>Using a character instead of a capsule
+
+Replace `Body` with a Mixamo character set up as in lesson 2-3: an Animator with a blend tree on `Speed` (idle, walk, run) and a `Die` trigger leading to a death clip. Drag the Animator into **Enemy AI → Animator**. The AI already sends `Speed` from `agent.velocity` and fires `Die` on death. For holding and aiming the rifle, reuse the upper-body layer and IK rig from lesson 3-1.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| "SetDestination can only be called on an active agent that has been placed on a NavMesh." | The guard starts off the blue area, or nothing is baked. | Bake the NavMesh; place the guard on it. |
+| The guard sees you through walls. | Walls aren't on a layer in **Sight Mask**. | Include the walls' layer (usually Default). |
+| The guard never sees you. | **Sight Mask** leaves out the Player layer, or the player isn't tagged Player, or `Eyes` faces backwards. | Check all three; select the guard and look at the gizmos. |
+| The guard shoots the floor in front of you. | Aiming at the player's feet. | Aim at the chest, as `AimPoint` does. |
+| Guards block each other's shots. | **Hit Mask** includes Enemy. | Remove Enemy from Hit Mask. |
+| The guard spins while attacking. | The agent and `FaceTowards` both rotate it. | Turn `updateRotation` off in Attack, as in `SwitchTo`. |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'In what order does CanSeePlayer test, and why?', o:['Raycast, angle, distance, because the raycast is the most accurate','Distance, angle, raycast, because each is cheaper than the next and most checks fail early','Angle, distance, raycast, for no particular reason','All three at once in one raycast'], a:1, w:'Distance and angle are simple maths; the raycast asks the physics engine. Doing the cheap tests first means the raycast rarely runs.'},
+  {q:'Why is agent.updateRotation set to false in the Attack state?', o:['To make the agent stop moving','So the guard can face the player with FaceTowards while the agent moves it, instead of facing where it walks','Because rotation is not allowed on a NavMesh','To save performance'], a:1, w:'With updateRotation on, the agent turns toward its walking direction and fights FaceTowards.'},
+  {q:'Why does ReachedDestination check pathPending first?', o:['pathPending is faster to read','While a path is still being computed, remainingDistance is not valid yet and may read as zero','Unity requires it','To stop the guard from waiting forever'], a:1, w:'Right after SetDestination the path may not exist yet; remainingDistance can then be 0 and the guard would think it had arrived.'},
+  {q:'At 25 m, with baseSpread 1.5 and spreadPerMetre 0.12, how wide is the spread?', o:['1.5 degrees','3 degrees','4.5 degrees','26.5 degrees'], a:2, w:'1.5 + 0.12 × 25 = 1.5 + 3 = 4.5 degrees either side of the true direction.'},
+  {q:'How does a guard shot from behind know where to look?', o:['It casts a ray backwards','The DamageInfo carries the Source, and the AI moves to that position','The Health component points it at the player','It checks the player\'s position every frame regardless'], a:1, w:'OnDamaged reads info.Source, sets lastKnownPosition to the shooter\'s position, and switches to Chase.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Game over when the player dies
+
+When the player's `Health` reaches zero, stop the player's movement, wait two seconds, and reload the scene.
+
+<details>
+<summary>Show a solution</summary>
+
+<Script file="PlayerDeath.cs" on="Player">
+```csharp
+using System.Collections;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+[RequireComponent(typeof(Health))]
+public class PlayerDeath : MonoBehaviour
+{
+    [SerializeField] MonoBehaviour[] disableOnDeath; // the controller, the weapon holder...
+    [SerializeField] float restartDelay = 2f;
+
+    Health health;
+
+    void Awake() { health = GetComponent<Health>(); }
+    void OnEnable() { health.Died += OnDied; }
+    void OnDisable() { health.Died -= OnDied; }
+
+    void OnDied(Health h)
+    {
+        foreach (MonoBehaviour m in disableOnDeath) m.enabled = false;
+        StartCoroutine(Restart());
+    }
+
+    IEnumerator Restart()
+    {
+        yield return new WaitForSeconds(restartDelay);
+        SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
+    }
+}
+```
+</Script>
+
+Drag `ThirdPersonController` (or `FirstPersonController`) and `WeaponHolder` into **Disable On Death**. The scene must be in the build list (**File → Build Profiles → Scene List**) for `LoadScene` by index to work; lesson 5-1 covers it.
+</details>
+
+### 2. Guards alert each other
+
+When a guard spots the player, every guard within 20 m who isn't already fighting should start chasing toward the player's position.
+
+<details>
+<summary>Show a solution</summary>
+
+Add a public method that other guards can call, and call it on neighbours when switching to Chase from Patrol or Search. `Physics.OverlapSphere` finds colliders near a point.
+
+```csharp
+[SerializeField] float alertRadius = 20f;
+[SerializeField] LayerMask enemyMask; // the Enemy layer
+
+public void Alert(Vector3 position)
+{
+    if (Current != State.Patrol && Current != State.Search) return;
+    lastKnownPosition = position;
+    lastSeenTime = Time.time;
+    SwitchTo(State.Chase);
+}
+
+void AlertOthers()
+{
+    foreach (Collider c in Physics.OverlapSphere(transform.position, alertRadius, enemyMask))
+    {
+        EnemyAI other = c.GetComponentInParent<EnemyAI>();
+        if (other != null && other != this) other.Alert(lastKnownPosition);
+    }
+}
+
+// in UpdatePatrol and UpdateSearch, where they switch on sight:
+// if (sees) { SwitchTo(State.Chase); AlertOthers(); return; }
+```
+
+`Alert` only acts on calm guards, so a chain of alerts can't bounce back and forth forever. Lesson 4-3 adds hearing gunshots the same way.
+</details>
+
+### 3. Take cover between bursts
+
+Make the guard step sideways after each burst, so it's harder to hit. Pick a point 3 m to its left or right that's on the NavMesh, and move there during the burst pause.
+
+<details>
+<summary>Show a solution</summary>
+
+`NavMesh.SamplePosition` finds the nearest point on the NavMesh to a position, so the guard never tries to walk into a wall. Give `EnemyGun` an event the AI can hear:
+
+```csharp
+// EnemyGun: raise it when a burst ends
+public event System.Action BurstFinished;
+// ...in TryFireAt, in the else branch:  BurstFinished?.Invoke();
+```
+
+```csharp
+// EnemyAI: subscribe in OnEnable/OnDisable with gun.BurstFinished += Strafe; / -= Strafe;
+Vector3 strafeTarget;
+bool strafing;
+
+void Strafe()
+{
+    float side = Random.value < 0.5f ? -1f : 1f;
+    Vector3 wanted = transform.position + transform.right * side * 3f;
+    if (NavMesh.SamplePosition(wanted, out NavMeshHit hit, 1.5f, NavMesh.AllAreas))
+    {
+        strafeTarget = hit.position;
+        strafing = true;
+    }
+}
+
+// in UpdateAttack, replace the SetDestination line:
+if (strafing)
+{
+    agent.SetDestination(strafeTarget);
+    if (ReachedDestination()) strafing = false;
+}
+else
+{
+    agent.SetDestination(distance > preferredDistance ? player.position : transform.position);
+}
+```
+</details>

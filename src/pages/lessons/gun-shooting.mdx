@@ -1,0 +1,591 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "A gun that shoots and deals damage"
+world: c
+module: c2
+meta: about 90 minutes · after lesson 3-1 · 5 scripts · 5-question quiz · 3 exercises
+lede: "You'll make the rifle from lesson 3-1 fire: hitscan shots with raycasts aimed by the crosshair and fired from the muzzle, automatic fire at a set rate, damage that falls off with distance, ammo and reloading, a muzzle flash, tracers and impact effects. Damage goes through an interface, so the same gun can hurt targets, crates and the enemies of lesson 4-1 without knowing what they are."
+video: THnivyG0Mvo
+videoNote: "Brackeys' classic raycast shooting tutorial: a first-person gun that damages targets, pushes rigidbodies and plays impact effects. It uses the old Input Manager; read input as in this lesson instead."
+more:
+  - FbM4CkqtOuA
+buildsOn:
+  - attach-guns
+next:
+  href: lessons/ai-enemy/
+  label: "Next: an AI enemy that shoots back"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Two rays and an interface
+
+<Fig name="c2-shooting" wide caption="<b>Left:</b> ray 1 goes from the camera through the crosshair and finds what you're aiming at. Ray 2 goes from the muzzle toward that point: it decides what actually gets hit, and it's the line a tracer draws. <b>Right:</b> the gun never asks &quot;is this an enemy?&quot;. It asks the thing it hit for an <code>IDamageable</code> and hands it the damage. <b>Bottom:</b> damage falls off between two distances." />
+
+The ideas behind a good hitscan gun:
+
+1. **Hitscan means instant.** The bullet isn't an object; a ray finds the first thing in its path the moment you fire. It's how most rifles and pistols in shooters work. Slow projectiles like rockets are objects instead (lesson 3-3).
+2. **Aim with the camera, fire from the gun.** The crosshair is in the middle of the camera's view, but the gun is to the side. Use the camera to find the target point, then fire from the muzzle at it.
+3. **Damage through an interface.** An interface is a promise: "I have a `TakeDamage` method". A player, an enemy, a barrel and a window can all keep that promise in their own way, and the gun works with all of them.
+4. **Rate of fire is a clock.** Remember when the next shot is allowed; ignore the trigger until then.
+
+## <span class="sec-tag">Step 1</span>Damage as data, and a promise to take it
+
+Start with the two smallest pieces, in one file called `Damage.cs`. A `struct` bundles the facts about one hit; an `interface` names what can receive one.
+
+<Script file="Damage.cs" on="nothing: it's not a component">
+```csharp
+using UnityEngine;
+
+// Everything a hit needs to tell whoever it hits.
+public struct DamageInfo
+{
+    public float Amount;
+    public Vector3 Point;      // where it hit, in world space
+    public Vector3 Direction;  // which way the shot was travelling
+    public GameObject Source;  // who fired it
+
+    public DamageInfo(float amount, Vector3 point, Vector3 direction, GameObject source)
+    {
+        Amount = amount;
+        Point = point;
+        Direction = direction;
+        Source = source;
+    }
+}
+
+// Anything that can be hurt: players, enemies, crates, glass.
+public interface IDamageable
+{
+    void TakeDamage(DamageInfo info);
+}
+```
+</Script>
+
+`DamageInfo` is a struct because it's small, short-lived data that gets copied around; that avoids creating garbage on every shot. Later you can add a damage type, a headshot flag or a knockback strength to it without changing a single method signature.
+
+## <span class="sec-tag">Step 2</span>Health
+
+`Health` is the usual `IDamageable`. It owns the number and announces changes; it doesn't decide what dying looks like. A target falls over, an enemy ragdolls, the player sees a game-over screen: each listens and reacts.
+
+<Script file="Health.cs" on="anything that can be hurt">
+```csharp
+using System;
+using UnityEngine;
+using UnityEngine.Events;
+
+public class Health : MonoBehaviour, IDamageable
+{
+    [SerializeField] float maxHealth = 100f;
+    [SerializeField] bool destroyOnDeath;
+    [Tooltip("For designers: wire up effects in the Inspector without code.")]
+    [SerializeField] UnityEvent onDied;
+
+    public float Current { get; private set; }
+    public float Max => maxHealth;
+    public bool IsDead => Current <= 0f;
+
+    // For code: subscribe with += in OnEnable, unsubscribe with -= in OnDisable.
+    public event Action<DamageInfo> Damaged;
+    public event Action<Health> Died;
+
+    void Awake()
+    {
+        Current = maxHealth;
+    }
+
+    public void TakeDamage(DamageInfo info)
+    {
+        if (IsDead || info.Amount <= 0f) return;
+
+        Current = Mathf.Max(0f, Current - info.Amount);
+        Damaged?.Invoke(info);
+
+        if (Current <= 0f)
+        {
+            Died?.Invoke(this);
+            onDied.Invoke();
+            if (destroyOnDeath) Destroy(gameObject);
+        }
+    }
+
+    public void Heal(float amount)
+    {
+        if (IsDead) return;
+        Current = Mathf.Min(maxHealth, Current + amount);
+    }
+
+    public void ResetHealth()
+    {
+        Current = maxHealth;
+    }
+}
+```
+</Script>
+
+<Callout kind="core" title="C# events and UnityEvents">
+`event Action<DamageInfo> Damaged` is a C# event: fast, checked by the compiler, subscribed from code. `UnityEvent onDied` is Unity's own kind: it shows in the Inspector with a **+** button, so you can drag in an object and pick a method (play a sound, enable a particle system) with no code. Many components offer both, as here.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>The gun
+
+`Gun` goes on the weapon prefab next to `Weapon`, so each gun carries its own settings and the `WeaponHolder` from lesson 3-1 needs no changes. Only the equipped gun is active, so only it reads input.
+
+<Script file="Gun.cs" on="each weapon prefab, next to Weapon">
+```csharp
+using System;
+using System.Collections;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+[RequireComponent(typeof(Weapon))]
+public class Gun : MonoBehaviour
+{
+    [Header("Damage")]
+    [SerializeField] float damage = 25f;
+    [SerializeField] float range = 200f;
+    [SerializeField] float falloffStart = 20f;
+    [SerializeField] float falloffEnd = 60f;
+    [SerializeField, Range(0f, 1f)] float minDamageMultiplier = 0.4f;
+    [SerializeField] float impactForce = 4f;
+
+    [Header("Firing")]
+    [SerializeField] float roundsPerMinute = 600f;
+    [SerializeField] bool automatic = true;
+
+    [Header("Ammo")]
+    [SerializeField] int magazineSize = 30;
+    [SerializeField] int startingReserve = 120;
+    [SerializeField] float reloadSeconds = 1.6f;
+
+    [Header("What can be hit")]
+    [Tooltip("Leave out the Player layer so you never shoot yourself.")]
+    [SerializeField] LayerMask hitMask = ~0;
+
+    [Header("Effects")]
+    [SerializeField] ParticleSystem muzzleFlash;
+    [SerializeField] GameObject impactPrefab;
+    [SerializeField] Tracer tracerPrefab;
+    [SerializeField] AudioSource audioSource;
+    [SerializeField] AudioClip shotClip, reloadClip, emptyClip;
+
+    public int AmmoInMagazine { get; private set; }
+    public int ReserveAmmo { get; private set; }
+    public int MagazineSize => magazineSize;
+    public bool IsReloading { get; private set; }
+
+    public event Action<Gun> AmmoChanged;
+    public event Action<RaycastHit> HitSomething;
+
+    Weapon weapon;
+    Camera aimCamera;
+    InputAction attackAction, reloadAction;
+    float nextShotTime;
+
+    void Awake()
+    {
+        weapon = GetComponent<Weapon>();
+        AmmoInMagazine = magazineSize;
+        ReserveAmmo = startingReserve;
+    }
+
+    void Start()
+    {
+        aimCamera = Camera.main;
+        attackAction = InputSystem.actions.FindAction("Attack");
+        reloadAction = InputSystem.actions.FindAction("Reload"); // add it to the Player map
+    }
+
+    void OnEnable()
+    {
+        AmmoChanged?.Invoke(this);
+    }
+
+    void OnDisable()
+    {
+        // Switching weapons cancels a reload in progress.
+        StopAllCoroutines();
+        IsReloading = false;
+    }
+
+    void Update()
+    {
+        if (IsReloading) return;
+
+        if (reloadAction != null && reloadAction.WasPressedThisFrame() && CanReload())
+        {
+            StartCoroutine(Reload());
+            return;
+        }
+
+        bool trigger = automatic ? attackAction.IsPressed() : attackAction.WasPressedThisFrame();
+        if (!trigger || Time.time < nextShotTime) return;
+
+        if (AmmoInMagazine <= 0)
+        {
+            if (attackAction.WasPressedThisFrame() && emptyClip != null) audioSource.PlayOneShot(emptyClip);
+            if (CanReload()) StartCoroutine(Reload());
+            return;
+        }
+
+        nextShotTime = Time.time + 60f / roundsPerMinute;
+        Shoot();
+    }
+
+    void Shoot()
+    {
+        AmmoInMagazine--;
+        AmmoChanged?.Invoke(this);
+        if (muzzleFlash != null) muzzleFlash.Play();
+        if (shotClip != null) audioSource.PlayOneShot(shotClip);
+
+        // 1. What is under the crosshair? A ray from the middle of the screen.
+        Ray aimRay = aimCamera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+        Vector3 aimPoint = Physics.Raycast(aimRay, out RaycastHit aimHit, range, hitMask, QueryTriggerInteraction.Ignore)
+            ? aimHit.point
+            : aimRay.GetPoint(range);
+
+        // 2. Fire from the muzzle toward that point. This ray decides what is really hit.
+        Vector3 origin = weapon.Muzzle.position;
+        Vector3 direction = (aimPoint - origin).normalized;
+        Vector3 end = origin + direction * range;
+
+        if (Physics.Raycast(origin, direction, out RaycastHit hit, range, hitMask, QueryTriggerInteraction.Ignore))
+        {
+            end = hit.point;
+            ApplyHit(hit, direction);
+        }
+
+        if (tracerPrefab != null) Instantiate(tracerPrefab).Show(origin, end);
+        Debug.DrawLine(origin, end, Color.yellow, 0.5f);
+    }
+
+    void ApplyHit(RaycastHit hit, Vector3 direction)
+    {
+        float amount = damage * FalloffMultiplier(hit.distance);
+
+        // The collider may be a child (an arm, a head), so look up the parents too.
+        IDamageable target = hit.collider.GetComponentInParent<IDamageable>();
+        if (target != null)
+        {
+            target.TakeDamage(new DamageInfo(amount, hit.point, direction, transform.root.gameObject));
+        }
+
+        if (hit.rigidbody != null)
+        {
+            hit.rigidbody.AddForceAtPosition(direction * impactForce, hit.point, ForceMode.Impulse);
+        }
+
+        if (impactPrefab != null)
+        {
+            // Face the effect out of the surface, and lift it a hair so it doesn't flicker inside.
+            GameObject fx = Instantiate(impactPrefab, hit.point + hit.normal * 0.01f, Quaternion.LookRotation(hit.normal));
+            Destroy(fx, 2f);
+        }
+
+        HitSomething?.Invoke(hit);
+    }
+
+    float FalloffMultiplier(float distance)
+    {
+        if (distance <= falloffStart) return 1f;
+        float t = Mathf.InverseLerp(falloffStart, falloffEnd, distance);
+        return Mathf.Lerp(1f, minDamageMultiplier, t);
+    }
+
+    bool CanReload()
+    {
+        return AmmoInMagazine < magazineSize && ReserveAmmo > 0;
+    }
+
+    IEnumerator Reload()
+    {
+        IsReloading = true;
+        if (reloadClip != null) audioSource.PlayOneShot(reloadClip);
+
+        yield return new WaitForSeconds(reloadSeconds);
+
+        int needed = magazineSize - AmmoInMagazine;
+        int taken = Mathf.Min(needed, ReserveAmmo);
+        AmmoInMagazine += taken;
+        ReserveAmmo -= taken;
+        IsReloading = false;
+        AmmoChanged?.Invoke(this);
+    }
+}
+```
+</Script>
+
+And the tracer: a line that exists for a few hundredths of a second.
+
+<Script file="Tracer.cs" on="a Tracer prefab with a Line Renderer">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(LineRenderer))]
+public class Tracer : MonoBehaviour
+{
+    [SerializeField] float lifetime = 0.05f;
+
+    public void Show(Vector3 from, Vector3 to)
+    {
+        LineRenderer line = GetComponent<LineRenderer>();
+        line.positionCount = 2;
+        line.SetPosition(0, from);
+        line.SetPosition(1, to);
+        Destroy(gameObject, lifetime);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 4</span>Set it up in the editor
+
+<Steps title="Layers, actions and effects">
+
+1. **Layers.** Open **Edit → Project Settings → Tags and Layers** and add a layer `Player`. Select your `Player` object, set its Layer to `Player` and say **Yes, change children**. On the gun, set **Hit Mask** to **Everything**, then untick `Player`. Now the rays pass through your own body and gun.
+2. **Reload action.** In `InputSystem_Actions` add a `Reload` button action to the **Player** map, bound to <kbd>R</kbd> and the gamepad's west button (X on Xbox, Square on PlayStation). **Attack** is already there: left mouse button and right trigger.
+3. **Muzzle flash.** Under the rifle's `Muzzle`, **right-click → Effects → Particle System**. Set **Duration** 0.05, **Looping** off, **Start Lifetime** 0.05, **Start Speed** 0, **Start Size** 0.3, **Emission → Bursts** one burst of 1 particle, **Shape** off, and **Play On Awake** off. Use a bright yellow-orange colour. Drag it into **Muzzle Flash**.
+4. **Tracer.** Create an empty `Tracer`, add a **Line Renderer**, set its **Width** to 0.02, give it an unlit yellow material (**Universal Render Pipeline/Unlit**), add the `Tracer` script, make it a prefab and delete it from the scene. Drag the prefab into **Tracer Prefab**.
+5. **Impact.** Make a small Particle System that bursts 10 grey sparks outward over 0.3 s, non-looping, Play On Awake **on**. Make it a prefab and drag it into **Impact Prefab**.
+6. **Sound.** Add an **Audio Source** to the rifle (Play On Awake off) and drag it into **Audio Source**. Any short gunshot, reload and click sounds will do; free ones are on the Asset Store and freesound.org (check each sound's licence).
+
+</Steps>
+
+## <span class="sec-tag">Step 5</span>Something to shoot
+
+<Steps title="A target that reacts">
+
+1. Make a target: an empty `Target` with a child cylinder scaled `0.8, 0.05, 0.8` and rotated `90, 0, 0` so it stands like a disc, on a thin post. Move the pivot to the bottom of the post so it can fall over backwards.
+2. Add `Health` (Max Health 100) and the script below to `Target`, and drag the disc's Mesh Renderer into **Body Renderer**.
+3. Put a few targets at different distances, and some cubes with **Rigidbody** components to knock over.
+
+</Steps>
+
+<Script file="ShootingTarget.cs" on="Target">
+```csharp
+using System.Collections;
+using UnityEngine;
+
+[RequireComponent(typeof(Health))]
+public class ShootingTarget : MonoBehaviour
+{
+    [SerializeField] Renderer bodyRenderer;
+    [SerializeField] Color flashColor = Color.white;
+    [SerializeField] float respawnSeconds = 3f;
+
+    Health health;
+    Color baseColor;
+    Quaternion standing;
+
+    void Awake()
+    {
+        health = GetComponent<Health>();
+        baseColor = bodyRenderer.material.color; // .material makes a copy just for this target
+        standing = transform.rotation;
+    }
+
+    void OnEnable()
+    {
+        health.Damaged += OnDamaged;
+        health.Died += OnDied;
+    }
+
+    void OnDisable()
+    {
+        health.Damaged -= OnDamaged;
+        health.Died -= OnDied;
+    }
+
+    void OnDamaged(DamageInfo info)
+    {
+        StartCoroutine(Flash());
+        Debug.Log($"{name} took {info.Amount:0} damage, {health.Current:0} left");
+    }
+
+    IEnumerator Flash()
+    {
+        bodyRenderer.material.color = flashColor;
+        yield return new WaitForSeconds(0.06f);
+        bodyRenderer.material.color = baseColor;
+    }
+
+    void OnDied(Health h)
+    {
+        StartCoroutine(FallAndStandUp());
+    }
+
+    IEnumerator FallAndStandUp()
+    {
+        Quaternion down = standing * Quaternion.Euler(-85f, 0f, 0f);
+        for (float t = 0f; t < 1f; t += Time.deltaTime * 4f)
+        {
+            transform.rotation = Quaternion.Slerp(standing, down, t);
+            yield return null; // wait one frame
+        }
+        transform.rotation = down;
+
+        yield return new WaitForSeconds(respawnSeconds);
+        transform.rotation = standing;
+        health.ResetHealth();
+    }
+}
+```
+</Script>
+
+Play, aim at a target and hold the trigger. With 25 damage it falls after 4 hits close up; from 60 m it takes 10 (25 × 0.4 = 10 per hit). Press <kbd>R</kbd> to reload with ammo left in the magazine; empty the magazine to see the automatic reload.
+
+## <span class="sec-tag">Line by line</span>The parts that matter
+
+### The fire-rate clock
+
+`nextShotTime = Time.time + 60f / roundsPerMinute` turns a rate into a gap: 600 rounds a minute is one shot every 0.1 s. While `Time.time` is below `nextShotTime`, the trigger does nothing. `automatic` chooses between `IsPressed()` (held: keep firing) and `WasPressedThisFrame()` (one shot per click).
+
+At very high rates, such as 1,200 rounds a minute with 30 frames per second, there's less than one frame per shot and this simple clock fires once per frame, so slower than the setting. Exercise 3 fixes that.
+
+### Why two rays
+
+If you fire straight from the camera, bullets leave from your eye, and you can shoot "through" a wall your gun is behind. If you fire straight along the gun's barrel, shots miss the crosshair, because the barrel and the camera don't point at the same place. Two rays give the best of both: the camera ray finds the point you meant; the muzzle ray checks the path from the real gun to it.
+
+`ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f))` makes a ray through the middle of the screen. Viewport coordinates go from (0, 0) at the bottom left to (1, 1) at the top right, whatever the resolution.
+
+### Finding something to damage
+
+`hit.collider.GetComponentInParent<IDamageable>()` looks at the object the ray hit, then its parent, then its parent's parent, until it finds a component that implements `IDamageable`. Characters often have colliders on their limbs (lesson 4-1's enemy will), while `Health` sits on the root, so searching upward is what you want. Unity's `GetComponent` family accepts interfaces as well as classes.
+
+<Callout kind="warn" title="QueryTriggerInteraction.Ignore">
+Triggers are invisible volumes: pickup zones, checkpoint areas, an enemy's hearing range. By default rays can hit them, so a bullet can stop on a trigger in mid-air. Passing `QueryTriggerInteraction.Ignore` makes these raycasts pass straight through them.
+</Callout>
+
+### Reloading with a coroutine
+
+`Reload` is a **coroutine**: a method that can pause. `yield return new WaitForSeconds(reloadSeconds)` stops it there, lets the game run on, and continues it after that many seconds. Unity runs coroutines on the MonoBehaviour that started them, so `StopAllCoroutines()` in `OnDisable` cancels a reload when you switch weapons, and `IsReloading` blocks firing meanwhile.
+
+### Garbage and the next step
+
+`Instantiate` and `Destroy` for every tracer and impact are fine to learn with, but at 600 rounds a minute that's 20 objects created and destroyed every second, which makes work for the garbage collector and can cause stutters. Lesson 3-6 replaces them with an object pool. For now, watch for it in the Profiler (**Window → Analysis → Profiler**, **GC Alloc** column).
+
+## <span class="sec-tag">Third person or first person</span>Both work as they are
+
+Nothing in `Gun` cares about the camera style. In third person the camera ray starts behind the character, so put the crosshair (lesson 5-3) in the middle of the screen and the shots land on it. In first person the camera is the eye, the two rays almost agree, and the view-model rifle from lesson 3-1 fires from its muzzle. If you use the overlay weapon camera, untick the `Weapon` layer in **Hit Mask** too.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Shots hit something right in front of you. | The ray hits your own player or gun. | Put the player on the `Player` layer and remove it from **Hit Mask**. |
+| Shots stop in mid-air. | They hit a trigger collider. | Pass `QueryTriggerInteraction.Ignore`, as in the script. |
+| Damage does nothing. | No `IDamageable` on the collider or its parents. | Add `Health` to the target's root; make sure it has a collider. |
+| The gun fires once per click although Automatic is ticked. | The **Attack** action's interaction is set to Press. | Leave Attack's interactions empty (the template's default). |
+| `NullReferenceException` in `Shoot`. | **Muzzle** isn't set on `Weapon`, or no camera is tagged `MainCamera`. | Fill in Muzzle; tag the camera. |
+| Impact effects appear inside walls. | Placed exactly on the surface. | Offset along `hit.normal`, as in `ApplyHit`. |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why does the gun use IDamageable instead of looking for a Health or Enemy component?', o:['Interfaces are faster than classes','Anything can promise to take damage in its own way, so the gun works with players, enemies and crates without knowing about them','Unity cannot find classes with GetComponent','To avoid using events'], a:1, w:'The gun only needs the TakeDamage promise. Each type decides what damage means for it.'},
+  {q:'roundsPerMinute is 600. How long is the gap between shots?', o:['0.6 s','0.1 s','6 s','1/600 s'], a:1, w:'60 seconds divided by 600 rounds is 0.1 seconds per round.'},
+  {q:'Why two raycasts per shot?', o:['To deal double damage','The camera ray finds what the crosshair is on; the muzzle ray checks the path from the real gun and decides the hit','The first ray is for sound and the second for damage','Unity needs two rays to calculate distance'], a:1, w:'Firing only from the camera ignores walls between gun and target; firing only from the barrel misses the crosshair. Two rays fix both.'},
+  {q:'With falloffStart 20, falloffEnd 60 and minimum 0.4, how much of the damage does a hit at 40 m deal?', o:['100%','70%','40%','50%'], a:1, w:'40 m is halfway from 20 to 60, so the multiplier is halfway from 1 to 0.4: 0.7, or 70%.'},
+  {q:'Why does Gun call StopAllCoroutines in OnDisable?', o:['Coroutines leak memory otherwise','Switching weapons disables this gun, and a reload in progress should be cancelled instead of finishing later','OnDisable is called every frame','To stop the muzzle flash'], a:1, w:'When the holder hides this gun, any reload should stop. Unity also stops coroutines on deactivation, but stopping them explicitly and resetting IsReloading keeps the gun\'s state correct.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Headshots
+
+Give a target or enemy a head with its own collider. Make hits on it deal double damage, without the gun knowing anything about heads.
+
+<details>
+<summary>Show a solution</summary>
+
+Put a small component on the head collider that implements `IDamageable` itself and passes the hit on to the body's `Health` with a multiplier. Because `GetComponentInParent` checks the hit object first, the head's component wins.
+
+<Script file="DamageZone.cs" on="a head or weak-spot collider">
+```csharp
+using UnityEngine;
+
+public class DamageZone : MonoBehaviour, IDamageable
+{
+    [SerializeField] float multiplier = 2f;
+    [SerializeField] Health owner;
+
+    void Awake()
+    {
+        if (owner == null) owner = GetComponentInParent<Health>();
+    }
+
+    public void TakeDamage(DamageInfo info)
+    {
+        info.Amount *= multiplier;   // info is a copy, so this changes only ours
+        owner.TakeDamage(info);
+    }
+}
+```
+</Script>
+
+Because `DamageInfo` is a struct, `info` is a copy; multiplying it can't change the caller's value. With a class, every listener would see the doubled number.
+</details>
+
+### 2. Shotgun
+
+Make a shotgun: one trigger pull fires 8 pellets in a cone of 6°, each doing 12 damage. Reuse `ApplyHit`.
+
+<details>
+<summary>Show a solution</summary>
+
+Add fields and replace step 2 of `Shoot` with a loop. A random point inside a unit circle, scaled by the tangent of the cone angle, gives an even spread.
+
+```csharp
+[SerializeField] int pellets = 8;
+[SerializeField] float spreadDegrees = 6f;
+
+// in Shoot, after computing origin and the aim direction:
+Vector3 aimDirection = (aimPoint - origin).normalized;
+Quaternion toAim = Quaternion.LookRotation(aimDirection);
+float spread = Mathf.Tan(spreadDegrees * Mathf.Deg2Rad);
+for (int i = 0; i < pellets; i++)
+{
+    Vector2 r = UnityEngine.Random.insideUnitCircle * spread;
+    Vector3 dir = (toAim * new Vector3(r.x, r.y, 1f)).normalized;
+    Vector3 end = origin + dir * range;
+    if (Physics.Raycast(origin, dir, out RaycastHit hit, range, hitMask, QueryTriggerInteraction.Ignore))
+    {
+        end = hit.point;
+        ApplyHit(hit, dir);
+    }
+    if (tracerPrefab != null) Instantiate(tracerPrefab).Show(origin, end);
+}
+```
+
+`Gun.cs` starts with `using System;`, and both `System` and `UnityEngine` have a class called `Random`, so C# needs the full name `UnityEngine.Random` here or it reports an ambiguous reference.
+
+Set **Damage** to 12, **Rounds Per Minute** to 70, **Automatic** off, and a short falloff (5 to 15 m). Lesson 3-4 turns the same idea into spread that grows while you keep firing.
+</details>
+
+### 3. Exact fire rates at any frame rate
+
+At 1,200 rounds a minute and 30 frames per second the gun can only fire once per frame. Make it fire the right number of shots, however low the frame rate.
+
+<details>
+<summary>Show a solution</summary>
+
+Instead of "is it time yet?", ask "how many shots are due?" and catch up in a loop. Each shot moves `nextShotTime` forward by exactly one gap.
+
+```csharp
+// replace the end of Update, after the trigger and ammo checks:
+float gap = 60f / roundsPerMinute;
+if (nextShotTime < Time.time - gap) nextShotTime = Time.time; // don't build up shots while idle
+int safety = 0;
+while (Time.time >= nextShotTime && AmmoInMagazine > 0 && safety++ < 10)
+{
+    nextShotTime += gap;
+    Shoot();
+}
+```
+
+The first line stops a burst of saved-up shots when you pull the trigger after a pause. `safety` caps the loop, so a long freeze can never fire a whole magazine in one frame.
+</details>

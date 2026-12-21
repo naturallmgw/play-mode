@@ -1,0 +1,411 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Attaching guns to the character"
+world: c
+module: c1
+meta: about 90 minutes · after lessons 2-1 and 2-3 · 3 scripts · 5-question quiz · 3 exercises
+lede: "A gun that floats near the hand looks wrong at once. You'll attach weapons to the right hand bone through a socket, build them so any gun fits the same socket, pull the left hand onto the gun with two-bone IK, lean the upper body toward where you aim, and switch between a rifle and a pistol. The same weapons then go into a first-person view without clipping into walls."
+video: 583R9LgRZPA
+videoNote: "samyam sets up the same two-hand IK with the Animation Rigging package, then a multi-aim constraint for the spine and a recoil animation. The chapters from \"Animation Rigging Overview\" onward match Steps 4 to 6 here."
+more:
+  - FbM4CkqtOuA
+next:
+  href: lessons/gun-shooting/
+  label: "Next: a gun that shoots and deals damage"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>A socket, a grip and an IK target
+
+<Fig name="c1-weapon-rig" wide caption="<b>Left:</b> the gun is a child of a socket on the right hand, so it follows every animation for free. The left hand isn't attached at all: a Two Bone IK constraint bends the left arm until the hand reaches <code>LeftHandGrip</code> on the gun. <b>Right:</b> the result. Change the gun and only the grip point moves." />
+
+Holding a weapon well rests on four ideas:
+
+1. **Parent the gun to a bone.** Bones are ordinary Transforms in the hierarchy. Make the gun a child of the right hand and it moves with every animation, with no code running per frame.
+2. **Put a socket between hand and gun.** Every character's hand bone points a different way. An empty `WeaponSocket` absorbs that difference, so every gun can be built the same way: grip at the pivot, barrel along +Z.
+3. **Let IK place the left hand.** Animations can't know where the foregrip of *this* gun is. Inverse kinematics (IK) works backwards from "the hand must be here" to the shoulder and elbow angles that get it there.
+4. **Weapons are objects, not animations.** A `Weapon` component on each gun describes it (its grip point, its muzzle, one hand or two). A `WeaponHolder` on the player spawns, shows and swaps them.
+
+## <span class="sec-tag">Step 1</span>Get models and animations
+
+<Steps title="What to download">
+
+1. **Guns.** Any low-poly gun models work. Kenney's **Blaster Kit** (kenney.nl, free to use for anything) has rifles and pistols. Import one rifle and one pistol into `_Game/Models/Weapons`.
+2. **Holding animations.** On Mixamo, download **Rifle Idle**, **Rifle Run** and **Pistol Idle** (In Place, Without Skin, FBX for Unity) and import them as Humanoid with **Copy From Other Avatar**, as in lesson 2-3.
+3. **The package.** **Window → Package Manager → Unity Registry → Animation Rigging → Install.**
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>Build each gun the same way
+
+The trick that makes swapping weapons easy: every weapon prefab follows one rule. **The prefab's pivot is where the right hand grips, and the barrel points along +Z.**
+
+<Steps title="Make the rifle prefab">
+
+1. Create an empty GameObject `Rifle` at the origin. Drag the rifle model in as its child.
+2. Move and rotate the **model child** (not `Rifle`) until the pistol grip sits on `Rifle`'s pivot and the barrel points along the blue Z arrow. Switch the Scene view's handle mode to **Pivot** and **Local** (top-left toolbar) to see this clearly.
+3. Add an empty child `LeftHandGrip` where the left hand should hold the rifle: on the foregrip, about 25 cm in front of the grip. Rotate it so its blue Z axis points along the barrel and its green Y axis points up out of the back of the hand.
+4. Add an empty child `Muzzle` at the end of the barrel, Z pointing out. Lesson 3-2 fires from it.
+5. Remove any colliders on the model; a gun in a character's hand shouldn't push the world around.
+6. Drag `Rifle` into `_Game/Prefabs/Weapons` to make a prefab, and delete it from the scene. Do the same for `Pistol`, but put `LeftHandGrip` on the bottom of the grip, under the right hand, where a two-handed pistol grip cups it.
+
+</Steps>
+
+Now the script that describes a weapon. Add it to the root of each prefab and drag in its `LeftHandGrip` and `Muzzle`.
+
+<Script file="Weapon.cs" on="each weapon prefab's root">
+```csharp
+using UnityEngine;
+
+// Describes one weapon. The prefab's pivot is the right-hand grip,
+// with the barrel along +Z, so every weapon fits the same socket.
+public class Weapon : MonoBehaviour
+{
+    [SerializeField] string displayName = "Rifle";
+    [SerializeField] Transform leftHandGrip;
+    [SerializeField] Transform muzzle;
+    [Tooltip("Off for a one-handed weapon: the left arm is left to its animation.")]
+    [SerializeField] bool twoHanded = true;
+    [Tooltip("The holding animation's layer to use, for example 0 for rifle, 1 for pistol.")]
+    [SerializeField] int holdPose;
+
+    public string DisplayName => displayName;
+    public Transform LeftHandGrip => leftHandGrip;
+    public Transform Muzzle => muzzle;
+    public bool TwoHanded => twoHanded;
+    public int HoldPose => holdPose;
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 3</span>The socket on the hand
+
+<Steps title="Add the socket">
+
+1. Open the third-person player from lesson 2-3. Expand `Model` until you find the right hand bone; with Mixamo it's `mixamorig:RightHand` (search the Hierarchy for `RightHand`).
+2. **Right-click `mixamorig:RightHand` → Create Empty**, name it `WeaponSocket`.
+3. Drag the `Rifle` prefab onto `WeaponSocket` temporarily, with its Position and Rotation at zero.
+4. Press **Play**, pause (the button next to Play), and select `WeaponSocket`. Rotate and move **the socket** until the rifle sits properly in the hand: palm around the grip, barrel forward along the arm. For Mixamo characters you'll usually end near Rotation `-90, 0, 90` and a few centimetres of position, but every rig differs.
+5. Right-click the socket's Transform header → **Copy Component**. Stop Play mode, right-click the header again → **Paste Component Values**. That's how you keep changes made while playing.
+6. Delete the temporary rifle from the socket. From now on any gun built to the rule lands correctly.
+
+</Steps>
+
+<Callout kind="tip" title="Why not move the gun instead of the socket?">
+If you fix the rotation on each gun, every gun needs fixing again for every new character, and a gun fixed for Mixamo hands is wrong for Synty hands. Fix it once per character, on the socket, and keep the guns neutral.
+</Callout>
+
+## <span class="sec-tag">Step 4</span>Two-hand IK with Animation Rigging
+
+<Steps title="Build the rig">
+
+1. Select `Model` (the object with the Animator). **Animation Rigging → Rig Setup** from the top menu. This adds a **Rig Builder** to `Model` and a child `Rig` with a **Rig** component. Rename it `HandsRig`.
+2. Under `WeaponSocket`, create an empty `LeftHandTarget`. The IK will reach for it; the script moves it to each gun's `LeftHandGrip`.
+3. **Right-click `HandsRig` → Create Empty**, name it `LeftArmIK`, and **Add Component → Two Bone IK Constraint**.
+4. In its **Data**: **Root** `mixamorig:LeftArm`, **Mid** `mixamorig:LeftForeArm`, **Tip** `mixamorig:LeftHand`, **Target** `LeftHandTarget`. Set **Target Position Weight** and **Target Rotation Weight** to 1.
+5. The elbow needs a hint of which way to bend, or it may point at the sky. Create an empty `LeftElbowHint` under `Model` at about the left elbow, slightly behind and to the left of the body, and set it as **Hint**.
+6. Press Play with a rifle in the socket, as in Step 3: the left hand should snap onto the foregrip.
+
+</Steps>
+
+<Callout kind="core" title="How the rig fits with the Animator">
+Every frame the Animator first poses the skeleton from the clips. Then the Rig Builder runs each rig on top, in order, blended by the rig's **weight**: at 0 you see the pure animation, at 1 the fully constrained pose. Because it runs after the animation, IK always wins over whatever the clip did with the left arm, and you can fade it in and out from code.
+</Callout>
+
+## <span class="sec-tag">Step 5</span>Aim the upper body
+
+When aiming, the chest should turn toward the target too, not just the arms.
+
+<Steps title="An aim rig">
+
+1. Add another child of `Model` → **Rig**, named `AimRig` (or **Right-click `Model` → Create Empty**, add a **Rig** component, and add it to the **Rig Layers** list on the Rig Builder).
+2. Create an empty `AimTarget` at the top of the Hierarchy (not under the player). The script will put it where the camera looks.
+3. Under `AimRig` create `SpineAim` with a **Multi-Aim Constraint**: **Constrained Object** `mixamorig:Spine2`, **Aim Axis** `Z`, **Up Axis** `Y`, add `AimTarget` to **Source Objects**, and set **Limits** to -60 and 60, so the spine never twists unnaturally.
+4. Add `HeadAim` the same way on `mixamorig:Head`, with weight 0.6, so the head joins in a little more.
+5. Order matters: in the Rig Builder's list put `AimRig` **above** `HandsRig`, so the body turns first and then the left hand reaches the gun wherever it ended up.
+
+</Steps>
+
+## <span class="sec-tag">Step 6</span>The weapon holder
+
+This script spawns every weapon once, shows the current one, places the IK target on its grip, swaps on input, and blends the rigs. Add it to `Player` and fill in its fields.
+
+<Script file="WeaponHolder.cs" on="Player">
+```csharp
+using System;
+using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.Animations.Rigging;
+
+public class WeaponHolder : MonoBehaviour
+{
+    [Header("Weapons")]
+    [SerializeField] Weapon[] weaponPrefabs;
+    [SerializeField] Transform socket;          // WeaponSocket under the right hand
+    [SerializeField] Transform leftHandTarget;  // the Two Bone IK target, a child of the socket
+
+    [Header("Rigs")]
+    [SerializeField] Rig handsRig;
+    [SerializeField] Rig aimRig;
+    [SerializeField] Transform aimTarget;
+    [SerializeField] float rigBlendSpeed = 8f;
+    [SerializeField] float aimDistance = 50f;
+
+    [Header("Animation")]
+    [SerializeField] Animator animator;
+
+    public event Action<Weapon> WeaponChanged;
+    public Weapon Current => currentIndex >= 0 ? spawned[currentIndex] : null;
+    public bool IsAiming { get; private set; }
+
+    Weapon[] spawned;
+    int currentIndex = -1;
+    InputAction nextAction, previousAction, aimAction;
+    Transform cam;
+
+    void Awake()
+    {
+        cam = Camera.main.transform;
+        // Spawn every weapon once and keep them hidden; switching is then instant.
+        spawned = new Weapon[weaponPrefabs.Length];
+        for (int i = 0; i < weaponPrefabs.Length; i++)
+        {
+            spawned[i] = Instantiate(weaponPrefabs[i], socket);
+            spawned[i].transform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
+            spawned[i].gameObject.SetActive(false);
+        }
+    }
+
+    void Start()
+    {
+        nextAction = InputSystem.actions.FindAction("Next");
+        previousAction = InputSystem.actions.FindAction("Previous");
+        aimAction = InputSystem.actions.FindAction("Aim");   // add it to the Player map, see below
+        if (spawned.Length > 0) Equip(0);
+    }
+
+    void Update()
+    {
+        if (spawned.Length > 1)
+        {
+            if (nextAction.WasPressedThisFrame()) Equip((currentIndex + 1) % spawned.Length);
+            if (previousAction.WasPressedThisFrame()) Equip((currentIndex - 1 + spawned.Length) % spawned.Length);
+        }
+
+        IsAiming = aimAction != null && aimAction.IsPressed();
+
+        // Put the aim target where the camera looks.
+        aimTarget.position = cam.position + cam.forward * aimDistance;
+
+        // Fade the rigs toward where they should be.
+        float handsWanted = Current != null && Current.TwoHanded ? 1f : 0f;
+        float aimWanted = IsAiming ? 1f : 0f;
+        handsRig.weight = Mathf.MoveTowards(handsRig.weight, handsWanted, rigBlendSpeed * Time.deltaTime);
+        aimRig.weight = Mathf.MoveTowards(aimRig.weight, aimWanted, rigBlendSpeed * Time.deltaTime);
+    }
+
+    public void Equip(int index)
+    {
+        if (index == currentIndex || index < 0 || index >= spawned.Length) return;
+
+        if (Current != null) Current.gameObject.SetActive(false);
+        currentIndex = index;
+        Weapon w = Current;
+        w.gameObject.SetActive(true);
+
+        // Both the target and the grip are children of the socket, so copying the
+        // grip's pose once keeps them together for as long as this gun is held.
+        leftHandTarget.SetPositionAndRotation(w.LeftHandGrip.position, w.LeftHandGrip.rotation);
+
+        // Switch the holding pose: one Animator layer per pose, only one at full weight.
+        if (animator != null)
+        {
+            for (int layer = 1; layer < 3; layer++)
+            {
+                animator.SetLayerWeight(layer, layer == w.HoldPose + 1 ? 1f : 0f);
+            }
+        }
+
+        WeaponChanged?.Invoke(w);
+    }
+}
+```
+</Script>
+
+<Steps title="Wire it up">
+
+1. Open `InputSystem_Actions`, select the **Player** map, press **+** to add an action named `Aim` (Action Type **Button**), and bind it to **Right Button [Mouse]** and **Left Trigger [Gamepad]**. Save the asset.
+2. On `WeaponHolder`, add the `Rifle` and `Pistol` prefabs to **Weapon Prefabs**, and drag in **Socket**, **Left Hand Target**, **Hands Rig**, **Aim Rig**, **Aim Target** and `Model`'s **Animator**.
+3. Check the template's **Next** and **Previous** actions in the asset; they're bound to keys and gamepad buttons you can change.
+4. Combine with lesson 2-1's aiming exercise so the character faces the camera while **Aim** is held.
+
+</Steps>
+
+### The holding poses: an upper-body layer
+
+The rifle and pistol need different arm poses, but the legs should keep running. That's an **Animator layer** with an **Avatar Mask**:
+
+<Steps title="Upper-body layers">
+
+1. **Right-click in the Project → Create → Avatar Mask**, name it `UpperBody`. In its **Humanoid** section, click the legs and the root (the circle under the feet) so they turn red. Green parts are affected.
+2. In the Animator window's **Layers** tab, add a layer `Rifle` with **Mask** `UpperBody`, **Blending** Override, and put **Rifle Idle** in it as the only state. Add a second layer `Pistol` the same way with **Pistol Idle**.
+3. Set both layers' weight to 0. `Equip` turns on the one the weapon asks for: `HoldPose` 0 is layer 1 (Rifle), `HoldPose` 1 is layer 2 (Pistol). Set the pistol prefab's **Hold Pose** to 1.
+
+</Steps>
+
+## <span class="sec-tag">First person</span>The same weapons in a view model
+
+In first person you don't hang the gun on a hand bone. You put it in front of the camera, where it looks good, and accept that it isn't physically accurate. That's called a **view model**.
+
+<Steps title="A first-person weapon">
+
+1. In your first-person player from lesson 2-2, add an empty `ViewSocket` under `Main Camera` at about `0.2, -0.2, 0.4`: down and to the right of the view.
+2. Put a `WeaponHolder` on the player with **Socket** set to `ViewSocket`, the same weapon prefabs, and leave the rigs empty (add `if (handsRig != null)` checks around the rig lines, or use separate first-person arms with their own rig).
+3. Walk into a wall: the barrel pokes through it. Fix that with a second camera. Create a layer `Weapon` and put the weapon prefabs on it (**Layer → Weapon → Yes, change children**).
+4. On `Main Camera`, untick `Weapon` in **Culling Mask**. Add a child camera `WeaponCamera`, set **Render Type** to **Overlay**, **Culling Mask** to only `Weapon`, **Field of View** 55 and **Near** 0.01.
+5. On `Main Camera`, under **Stack**, press **+** and add `WeaponCamera`. URP draws the weapon on top after the world, so it never clips into walls, and its own FOV keeps it from stretching when you widen the main FOV.
+
+</Steps>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| The gun points sideways or backwards. | The hand bone's axes, or the prefab isn't built to the rule. | Build the prefab with the grip at the pivot and barrel on +Z; fix the rest on the socket. |
+| The left hand doesn't reach the gun. | IK weights at 0, rig not in the Rig Builder's list, or target not assigned. | Check **Rig Layers** on the Rig Builder and the constraint's Target and weights. |
+| The left elbow bends up or through the body. | No hint, or the hint is in the wrong place. | Add `LeftElbowHint` beside and below the elbow. |
+| The left hand lags a frame behind. | The IK target isn't under the socket, so it updates after the gun moves. | Keep `LeftHandTarget` a child of `WeaponSocket`. |
+| The spine twists wildly when aiming behind. | No limits on the Multi-Aim Constraint. | Set Limits to about -60 and 60. |
+| Rigging does nothing in a build. | The Animator's culling mode or rig evaluation is off. | Set the Animator's **Culling Mode** to **Always Animate** while testing; make sure the Rig Builder is enabled. |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why does the weapon go under a WeaponSocket instead of straight under the hand bone?', o:['Unity does not allow children on bones','The socket absorbs how this character\'s hand bone is rotated, so every gun can be built the same way','Sockets make the gun lighter','The socket is needed for IK to work'], a:1, w:'Hand bones point different ways on different rigs. Fixing that once on the socket lets every weapon use one convention: grip at the pivot, barrel along +Z.'},
+  {q:'What does a Two Bone IK constraint need from you?', o:['An animation clip for every gun','The three bones of the chain and a target where the tip must end up, plus a hint for the elbow','The angles of the shoulder and elbow','A Rigidbody on the hand'], a:1, w:'IK works backwards from the target position to the joint angles. You give the root, mid and tip bones, the target and a hint.'},
+  {q:'Why does Equip copy the grip pose to LeftHandTarget only once, not every frame?', o:['To save memory','Both are children of the socket, so once placed the target keeps its offset from the gun as the hand moves','IK targets cannot be moved after Start','It does copy it every frame'], a:1, w:'They share a parent, so the relative position stays fixed until a different gun is equipped.'},
+  {q:'Why are all weapons spawned in Awake and then hidden?', o:['Instantiate only works in Awake','Switching then only turns objects on and off, which is instant and makes no garbage','Hidden objects use no memory','It is required by Animation Rigging'], a:1, w:'Instantiating on every swap costs time and creates garbage. Spawning once and toggling SetActive is a simple object pool.'},
+  {q:'In first person, why render the weapon with an overlay camera?', o:['It makes the weapon brighter','The weapon is drawn after the world, so it never clips through walls, and it keeps its own field of view','Overlay cameras are faster','The main camera cannot render children'], a:1, w:'With camera stacking, the overlay camera draws only the Weapon layer on top of the main camera\'s image.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Holster
+
+Add a holster: when the player presses **Interact** (or any action you add, such as `Holster`), the current weapon moves to a socket on the back (`mixamorig:Spine2`) and the IK and aim rigs fade out. Pressing again draws it.
+
+<details>
+<summary>Show a solution</summary>
+
+Moving the weapon is just changing its parent. Add to `WeaponHolder`:
+
+```csharp
+[SerializeField] Transform backSocket; // an empty under Spine2, posed like the hand socket
+public bool Holstered { get; private set; }
+
+public void ToggleHolster()
+{
+    if (Current == null) return;
+    Holstered = !Holstered;
+    Transform parent = Holstered ? backSocket : socket;
+    Current.transform.SetParent(parent, false);  // false: keep the local pose, not the world pose
+    Current.transform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
+}
+
+// in Update, before the rig blending:
+// if (holsterAction.WasPressedThisFrame()) ToggleHolster();
+// and use (Holstered ? 0f : handsWanted) and (Holstered ? 0f : aimWanted) as the targets.
+```
+
+`SetParent(parent, false)` keeps the local position and rotation, so zeroing them snaps the gun onto the new socket. With `true` (the default) Unity keeps the world position and changes the local values to match.
+</details>
+
+### 2. Show the weapon's name on screen
+
+When the weapon changes, show its name in a TextMeshPro text for two seconds. Subscribe to `WeaponChanged`; don't check every frame.
+
+<details>
+<summary>Show a solution</summary>
+
+<Script file="WeaponNameDisplay.cs" on="a Canvas text">
+```csharp
+using System.Collections;
+using TMPro;
+using UnityEngine;
+
+public class WeaponNameDisplay : MonoBehaviour
+{
+    [SerializeField] WeaponHolder holder;
+    [SerializeField] TMP_Text label;
+    [SerializeField] float showSeconds = 2f;
+
+    Coroutine hideRoutine;
+
+    void OnEnable() { holder.WeaponChanged += Show; }
+    void OnDisable() { holder.WeaponChanged -= Show; }
+
+    void Show(Weapon weapon)
+    {
+        label.text = weapon.DisplayName;
+        label.enabled = true;
+        if (hideRoutine != null) StopCoroutine(hideRoutine);
+        hideRoutine = StartCoroutine(HideLater());
+    }
+
+    IEnumerator HideLater()
+    {
+        yield return new WaitForSeconds(showSeconds);
+        label.enabled = false;
+    }
+}
+```
+</Script>
+
+The coroutine pauses at `yield return new WaitForSeconds(...)` and carries on that many seconds later. Stopping the previous one first means switching twice quickly doesn't hide the second name early. Lesson 1-3 and Key of C#'s module on iterators explain how coroutines work.
+</details>
+
+### 3. Weapon sway
+
+In first person, make the view model lag slightly behind the camera when you look around, and drift back. Use the **Look** input.
+
+<details>
+<summary>Show a solution</summary>
+
+<Script file="WeaponSway.cs" on="ViewSocket">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class WeaponSway : MonoBehaviour
+{
+    [SerializeField] float amount = 0.02f;       // metres per unit of look input
+    [SerializeField] float maxAmount = 0.05f;
+    [SerializeField] float smooth = 8f;
+
+    InputAction lookAction;
+    Vector3 restPosition;
+
+    void Start()
+    {
+        lookAction = InputSystem.actions.FindAction("Look");
+        restPosition = transform.localPosition;
+    }
+
+    void Update()
+    {
+        Vector2 look = lookAction.ReadValue<Vector2>() * amount;
+        look = Vector2.ClampMagnitude(look, maxAmount);
+        Vector3 target = restPosition + new Vector3(-look.x, -look.y, 0f);
+        // Exponential smoothing: frame-rate independent, unlike Lerp with a fixed t.
+        transform.localPosition = Vector3.Lerp(transform.localPosition, target, 1f - Mathf.Exp(-smooth * Time.deltaTime));
+    }
+}
+```
+</Script>
+
+`1 - Exp(-k × dt)` gives the same smoothing at any frame rate. `Lerp(a, b, 0.1f)` every frame would move 10% per frame, which is faster at 144 fps than at 30.
+</details>

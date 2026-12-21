@@ -1,0 +1,483 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "A main menu, and the code behind it"
+world: g
+module: g1
+meta: about 70 minutes · after lesson 1-1 · 2 scripts · 5-question quiz · 3 exercises
+lede: "Every game opens on a menu. You'll build one in its own scene with a Canvas that fits any screen, buttons wired to your code, a loading screen with a real progress bar and fades, and a settings panel for volume, mouse sensitivity, quality and full screen that the game remembers. It works with a mouse, a keyboard and a gamepad."
+video: zc8ac_qUXQY
+videoNote: "Brackeys builds a start menu with Play and Quit buttons wired through the Inspector. It's short and clear; this lesson adds settings that are saved, a loading screen and gamepad navigation on top."
+next:
+  href: ""
+  label: "Back to the world map"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Buttons call methods
+
+<Fig name="g1-menu" wide caption="<b>Top:</b> the menu is a scene with a Canvas. Pressing a button calls a public method on your script, which loads the game scene in the background. Settings are saved with PlayerPrefs and applied to an Audio Mixer. <b>Bottom:</b> mixers work in decibels, so the volume slider's 0 to 1 value goes through a logarithm before it reaches the mixer." />
+
+The ideas:
+
+1. **A menu is its own scene.** The game starts in `MainMenu`, and pressing Play loads `Game`. Nothing from the game runs behind the menu, and each scene stays simple.
+2. **UI lives on a Canvas.** Unity's UI system (uGUI) draws everything under a Canvas in screen space. A **Canvas Scaler** makes the layout grow and shrink with the screen, so it fits a 720p laptop and a 4K monitor.
+3. **Buttons raise events.** A `Button` has an `onClick` event. You subscribe a method to it, in the Inspector or in code, and the button calls it.
+4. **Settings are data the game keeps.** `PlayerPrefs` saves small values on the player's device. The menu writes them; the game reads them.
+
+## <span class="sec-tag">Step 1</span>Two scenes and the build list
+
+<Steps title="Set up the scenes">
+
+1. Save your current game scene as `Game` in `_Game/Scenes` (or use any scene from earlier lessons).
+2. **File → New Scene → Basic (URP)**, save it as `MainMenu`. Delete its light if you like; the menu doesn't need one.
+3. **File → Build Profiles**, open **Scene List**, and drag `MainMenu` and then `Game` from the Project window into it. `MainMenu` must be first, at index 0: it's the scene a build starts in.
+
+</Steps>
+
+<Callout kind="warn" title="'Scene couldn't be loaded because it has not been added to the build profile'">
+`SceneManager.LoadScene` only finds scenes that are in the Scene List. This error means the name is spelt differently or the scene isn't in the list. It works in the editor's Play mode only once the scene is added.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>The Canvas
+
+<Steps title="Canvas, scaler and event system">
+
+1. In `MainMenu`, **GameObject → UI → Canvas** (newer Unity 6 versions call the menu **UI (Canvas)**). Unity also adds an **EventSystem**. Select it: if it shows a warning about the old input module, press **Replace with InputSystemUIInputModule**.
+2. On the Canvas, set **Canvas Scaler → UI Scale Mode** to **Scale With Screen Size**, **Reference Resolution** `1920 × 1080`, **Match** `0.5`. Now you design at 1080p and Unity scales everything for other sizes.
+3. Add a background: **right-click Canvas → UI → Image**, name it `Background`, choose a colour or a picture, and set its **Rect Transform** anchor preset to stretch on both axes (hold <kbd>Alt</kbd> while clicking the bottom-right preset so it also fills the screen).
+4. The first time you add text, Unity asks to **Import TMP Essentials**. Press it. TextMeshPro is Unity's text renderer; it stays sharp at any size.
+
+</Steps>
+
+## <span class="sec-tag">Step 3</span>Three panels
+
+Build each screen of the menu as a panel: an empty child of the Canvas that holds its own buttons. Only one is visible at a time.
+
+<Steps title="Main, settings and loading panels">
+
+1. **Right-click Canvas → Create Empty**, name it `MainPanel`, and stretch it to fill the Canvas like the background.
+2. Inside it add a **Text - TextMeshPro** for the title (size 96) near the top.
+3. Add an empty `Buttons` in the middle, and give it a **Vertical Layout Group** (Spacing 20, Child Alignment Middle Center, tick **Control Child Size** width and height) and a **Content Size Fitter** (Vertical Fit: Preferred Size). The layout group stacks and sizes the buttons for you.
+4. Inside `Buttons`, add three **UI → Button - TextMeshPro** named `PlayButton`, `SettingsButton`, `QuitButton`, with the texts Play, Settings and Quit. On each, add a **Layout Element** with Preferred Width 420 and Preferred Height 80.
+5. Make `SettingsPanel` the same way, with: a **Slider** `MasterSlider`, a **Slider** `MusicSlider`, a **Slider** `SensitivitySlider` with a text beside it, a **Toggle** `FullscreenToggle`, a **Dropdown - TextMeshPro** `QualityDropdown`, and a **Button** `BackButton`. Put a label next to each.
+6. Make `LoadingPanel` with a text "Loading" and a **Slider** `ProgressBar` (untick **Interactable**, and delete its Handle Slide Area so it's a plain bar).
+7. Last, a fader on top of everything: a stretched **Image** called `Fader`, black, with a **Canvas Group** component, Alpha 0. Keep it the last child of the Canvas so it draws over the rest.
+
+</Steps>
+
+<Callout kind="unity" title="Anchors decide how UI moves when the screen changes shape">
+Each UI element's **Rect Transform** has anchors: points on its parent it stays attached to. Anchor the title to the top centre and it stays at the top on any screen; anchor a corner logo to the corner. Use the anchor presets (the square at the top left of the Rect Transform) instead of dragging, and test with different aspect ratios in the Game view's resolution menu.
+</Callout>
+
+## <span class="sec-tag">Step 4</span>The menu script
+
+Create an empty `Menu` in the scene, add this script, and drag in the panels, buttons and the rest.
+
+<Script file="MainMenu.cs" on="Menu">
+```csharp
+using System.Collections;
+using TMPro;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.SceneManagement;
+using UnityEngine.UI;
+
+public class MainMenu : MonoBehaviour
+{
+    [Header("Panels")]
+    [SerializeField] GameObject mainPanel;
+    [SerializeField] GameObject settingsPanel;
+    [SerializeField] GameObject loadingPanel;
+
+    [Header("Buttons")]
+    [SerializeField] Button playButton;
+    [SerializeField] Button settingsButton;
+    [SerializeField] Button quitButton;
+    [SerializeField] Button backButton;
+
+    [Header("Selected first on each panel (for keyboard and gamepad)")]
+    [SerializeField] Selectable mainFirst;
+    [SerializeField] Selectable settingsFirst;
+
+    [Header("Loading")]
+    [SerializeField] string gameScene = "Game";
+    [SerializeField] Slider progressBar;
+    [SerializeField] TMP_Text progressText;
+    [SerializeField] CanvasGroup fader;
+    [SerializeField] float fadeSeconds = 0.4f;
+
+    void Awake()
+    {
+        // Wiring in code: the buttons call these methods when clicked or submitted.
+        playButton.onClick.AddListener(Play);
+        settingsButton.onClick.AddListener(OpenSettings);
+        quitButton.onClick.AddListener(Quit);
+        backButton.onClick.AddListener(CloseSettings);
+    }
+
+    void Start()
+    {
+        // Coming back from a paused game? Make sure time runs and the mouse is free.
+        Time.timeScale = 1f;
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+
+        fader.alpha = 0f;
+        ShowPanel(mainPanel, mainFirst);
+    }
+
+    public void Play()
+    {
+        StartCoroutine(LoadGame());
+    }
+
+    public void OpenSettings()
+    {
+        ShowPanel(settingsPanel, settingsFirst);
+    }
+
+    public void CloseSettings()
+    {
+        ShowPanel(mainPanel, mainFirst);
+    }
+
+    public void Quit()
+    {
+#if UNITY_EDITOR
+        UnityEditor.EditorApplication.isPlaying = false; // Application.Quit does nothing in the editor
+#else
+        Application.Quit();
+#endif
+    }
+
+    void ShowPanel(GameObject panel, Selectable firstSelected)
+    {
+        mainPanel.SetActive(panel == mainPanel);
+        settingsPanel.SetActive(panel == settingsPanel);
+        loadingPanel.SetActive(panel == loadingPanel);
+
+        // A gamepad or keyboard needs something selected to start navigating from.
+        if (firstSelected != null && EventSystem.current != null)
+        {
+            EventSystem.current.SetSelectedGameObject(firstSelected.gameObject);
+        }
+    }
+
+    IEnumerator LoadGame()
+    {
+        playButton.interactable = false;
+
+        yield return Fade(0f, 1f);
+        ShowPanel(loadingPanel, null);
+        SetProgress(0f);
+        yield return Fade(1f, 0f);
+
+        // Load in the background, but don't switch until we say so.
+        AsyncOperation load = SceneManager.LoadSceneAsync(gameScene);
+        load.allowSceneActivation = false;
+
+        // Loading reports 0 to 0.9; the last 10% happens when the scene activates.
+        while (load.progress < 0.9f)
+        {
+            SetProgress(load.progress / 0.9f);
+            yield return null;
+        }
+        SetProgress(1f);
+
+        yield return Fade(0f, 1f);
+        load.allowSceneActivation = true;
+    }
+
+    void SetProgress(float value)
+    {
+        progressBar.value = value;
+        progressText.text = $"{Mathf.RoundToInt(value * 100f)}%";
+    }
+
+    IEnumerator Fade(float from, float to)
+    {
+        fader.blocksRaycasts = true; // no clicks while fading
+        for (float t = 0f; t < 1f; t += Time.unscaledDeltaTime / fadeSeconds)
+        {
+            fader.alpha = Mathf.Lerp(from, to, t);
+            yield return null;
+        }
+        fader.alpha = to;
+        fader.blocksRaycasts = to > 0.5f;
+    }
+}
+```
+</Script>
+
+Set **Main First** to `PlayButton` and **Settings First** to `MasterSlider`. Press Play: click the buttons, then try the arrow keys and <kbd>Enter</kbd>, or a gamepad's stick and A button. Play fades out, shows the progress bar, and fades into the game.
+
+### What's going on
+
+- **`onClick.AddListener(Play)`** subscribes the method to the button's event, like `+=` on a C# event. You'll also see tutorials (like the video above) do this in the Inspector, with the **+** under **On Click ()**: drag in `Menu` and pick `MainMenu → Play`. Both work. Code survives renaming objects; the Inspector lets a designer change it without code. Pick one per project, so you always know where to look.
+- **Methods are `public`** so the Inspector can list them, if you choose that route.
+- **`#if UNITY_EDITOR`** is a compile-time switch. The editor compiles the first branch, a build compiles the second. `UnityEditor` doesn't exist in builds, so code that uses it must be fenced like this or the build fails.
+- **`LoadSceneAsync`** loads the next scene while the current one keeps running, so the progress bar can move. `allowSceneActivation = false` holds the switch at 90% until the fade is done.
+- **`Time.unscaledDeltaTime`** ignores `Time.timeScale`. If the game was paused (time scale 0) when someone quit to the menu, a fade using `Time.deltaTime` would never finish.
+
+## <span class="sec-tag">Step 5</span>Settings that stick
+
+Volume goes through an **Audio Mixer**: every Audio Source in the game sends its sound to a mixer group, and the menu turns those groups up and down.
+
+<Steps title="Make an Audio Mixer">
+
+1. **Right-click in the Project → Create → Audio Mixer**, name it `MainMixer`. Double-click it to open the **Audio Mixer** window.
+2. Under **Groups**, select **Master** and press **+** to add a child group `Music`, and another `Effects`.
+3. Select **Master**. In the Inspector, right-click **Volume** → **Expose 'Volume (of Master)' to script**. Do the same for **Music**.
+4. At the top right of the Audio Mixer window open **Exposed Parameters** and rename them `MasterVolume` and `MusicVolume`. The code uses these names.
+5. On every Audio Source, set **Output** to the right group: music sources to `Music`, everything else to `Effects`.
+
+</Steps>
+
+Now the script. Put it on `SettingsPanel` and fill in its fields. Set the volume sliders' **Min Value** to 0 and **Max Value** to 1, and the sensitivity slider's to 0.02 and 0.4.
+
+<Script file="SettingsMenu.cs" on="SettingsPanel">
+```csharp
+using System.Collections.Generic;
+using TMPro;
+using UnityEngine;
+using UnityEngine.Audio;
+using UnityEngine.UI;
+
+public class SettingsMenu : MonoBehaviour
+{
+    // The keys other scripts read too, such as FirstPersonController's sensitivity.
+    public const string MasterKey = "master_volume";
+    public const string MusicKey = "music_volume";
+    public const string SensitivityKey = "mouse_sensitivity";
+    public const string QualityKey = "quality_level";
+    public const string FullscreenKey = "fullscreen";
+
+    [SerializeField] AudioMixer mixer;
+    [SerializeField] Slider masterSlider;
+    [SerializeField] Slider musicSlider;
+    [SerializeField] Slider sensitivitySlider;
+    [SerializeField] TMP_Text sensitivityLabel;
+    [SerializeField] Toggle fullscreenToggle;
+    [SerializeField] TMP_Dropdown qualityDropdown;
+    [SerializeField] float defaultSensitivity = 0.1f;
+
+    void Start()
+    {
+        // Fill the quality list from the project's own quality levels.
+        qualityDropdown.ClearOptions();
+        qualityDropdown.AddOptions(new List<string>(QualitySettings.names));
+
+        // Load saved values, or defaults the first time.
+        float master = PlayerPrefs.GetFloat(MasterKey, 0.8f);
+        float music = PlayerPrefs.GetFloat(MusicKey, 0.6f);
+        float sensitivity = PlayerPrefs.GetFloat(SensitivityKey, defaultSensitivity);
+        int quality = PlayerPrefs.GetInt(QualityKey, QualitySettings.GetQualityLevel());
+        bool fullscreen = PlayerPrefs.GetInt(FullscreenKey, Screen.fullScreen ? 1 : 0) == 1;
+
+        // Show them without firing the change events...
+        masterSlider.SetValueWithoutNotify(master);
+        musicSlider.SetValueWithoutNotify(music);
+        sensitivitySlider.SetValueWithoutNotify(sensitivity);
+        qualityDropdown.SetValueWithoutNotify(quality);
+        fullscreenToggle.SetIsOnWithoutNotify(fullscreen);
+
+        // ...and apply them, so the game sounds right even if nobody opens Settings.
+        SetMasterVolume(master);
+        SetMusicVolume(music);
+        SetSensitivity(sensitivity);
+        SetQuality(quality);
+        SetFullscreen(fullscreen);
+
+        // From now on, every change applies and saves itself.
+        masterSlider.onValueChanged.AddListener(SetMasterVolume);
+        musicSlider.onValueChanged.AddListener(SetMusicVolume);
+        sensitivitySlider.onValueChanged.AddListener(SetSensitivity);
+        qualityDropdown.onValueChanged.AddListener(SetQuality);
+        fullscreenToggle.onValueChanged.AddListener(SetFullscreen);
+    }
+
+    void OnDisable()
+    {
+        PlayerPrefs.Save(); // write to disk when the panel closes
+    }
+
+    public void SetMasterVolume(float value)
+    {
+        mixer.SetFloat("MasterVolume", ToDecibels(value));
+        PlayerPrefs.SetFloat(MasterKey, value);
+    }
+
+    public void SetMusicVolume(float value)
+    {
+        mixer.SetFloat("MusicVolume", ToDecibels(value));
+        PlayerPrefs.SetFloat(MusicKey, value);
+    }
+
+    public void SetSensitivity(float value)
+    {
+        sensitivityLabel.text = value.ToString("0.00");
+        PlayerPrefs.SetFloat(SensitivityKey, value);
+    }
+
+    public void SetQuality(int index)
+    {
+        QualitySettings.SetQualityLevel(index);
+        PlayerPrefs.SetInt(QualityKey, index);
+    }
+
+    public void SetFullscreen(bool on)
+    {
+        Screen.fullScreen = on;
+        PlayerPrefs.SetInt(FullscreenKey, on ? 1 : 0);
+    }
+
+    static float ToDecibels(float slider)
+    {
+        // 1 → 0 dB (full), 0.5 → about -6 dB, 0.1 → -20 dB, 0 → -80 dB (silent).
+        return slider > 0.0001f ? Mathf.Log10(slider) * 20f : -80f;
+    }
+}
+```
+</Script>
+
+### Why it's written this way
+
+- **`SetValueWithoutNotify`** shows a saved value without firing `onValueChanged`. If `Start` used `value = ...` instead, each slider would immediately save itself, before the others had loaded: harmless here, but a classic source of settings that overwrite each other.
+- **Keys are constants.** `"mouse_sensitivity"` written in two scripts is a typo waiting to happen. Other scripts use `SettingsMenu.SensitivityKey`. Lesson 2-2's first-person controller reads the same key, so the menu's slider changes in-game look speed.
+- **Decibels.** A mixer's volume is in decibels, from -80 (silence) to 0 (full) and above. Hearing works on ratios, so `20 × log10(slider)` makes each step of the slider sound like an even change. Feeding the slider straight in (0 to 1 dB) would barely change anything.
+- **`PlayerPrefs` is for settings, not saves.** It's a small key-value store kept per user (the registry on Windows, a plist on macOS, browser storage on the web). Use it for options; use files for save games (lesson 5-6).
+
+<Callout kind="tip" title="Apply settings in the game scene too">
+If a player starts the game from a build, the menu runs first and applies everything. But when you press Play on the `Game` scene in the editor, the menu never ran. Read the same keys in the game's own scripts (`PlayerPrefs.GetFloat(SettingsMenu.SensitivityKey, 0.1f)`), as lesson 2-2's exercise does, so both paths behave the same.
+</Callout>
+
+## <span class="sec-tag">Step 6</span>Navigation without a mouse
+
+Every `Selectable` (button, slider, toggle, dropdown) has a **Navigation** setting. **Automatic** picks neighbours by position, which works for a vertical list. Press **Visualize** under Navigation to see arrows between elements in the Scene view; if one is wrong, set **Navigation** to **Explicit** and choose the up, down, left and right targets yourself.
+
+Give the selected state a clear look: on each button, set **Transition** to **Color Tint** with a strong **Selected Color**, or use **Animation** for a small scale-up. A gamepad player has nothing else to tell them where they are.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Buttons don't react to clicks. | No EventSystem, or something invisible is on top (often the fader). | Add an EventSystem; untick **Raycast Target** or turn off **Blocks Raycasts** on overlays. |
+| Clicks work but the gamepad does nothing. | Nothing is selected, or the event system uses the old input module. | Select a first element in code; replace the module with **InputSystemUIInputModule**. |
+| The layout breaks on other screen sizes. | Canvas Scaler left at Constant Pixel Size, or bad anchors. | Scale With Screen Size at 1920 × 1080; set anchors with presets. |
+| Volume slider barely changes anything, then cuts out. | The slider value is sent to the mixer directly. | Convert with `Log10(value) * 20`. |
+| The game loads but stays paused. | `Time.timeScale` was 0 when leaving the game. | Set it to 1 in the menu's `Start` and before loading. |
+| Quit does nothing. | You're in the editor. | `Application.Quit` only works in builds; use the `#if UNITY_EDITOR` branch. |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why does the Canvas Scaler use Scale With Screen Size?', o:['It makes text sharper','The layout is designed at one resolution and scaled to fit every screen','It is required for TextMeshPro','It makes the UI faster'], a:1, w:'Constant Pixel Size keeps elements the same number of pixels, so they look tiny on 4K and huge on small screens. Scaling to a reference resolution keeps the design proportional.'},
+  {q:'Why does LoadGame set allowSceneActivation to false?', o:['To make loading faster','To hold the switch to the new scene until the fade-out has finished','Because LoadSceneAsync needs it','To keep the menu scene loaded forever'], a:1, w:'The scene loads in the background up to 90%, then waits. Setting allowSceneActivation to true lets it switch at the moment you choose.'},
+  {q:'A volume slider is at 0.5. What does ToDecibels send to the mixer?', o:['0.5 dB','-40 dB','About -6 dB','-80 dB'], a:2, w:'20 × log10(0.5) = 20 × -0.301, about -6 dB.'},
+  {q:'Why does SettingsMenu.Start use SetValueWithoutNotify?', o:['It is faster than setting value','To show saved values without firing onValueChanged, so loading does not trigger saving and applying in the wrong order','Because value is read-only','To stop the slider from moving'], a:1, w:'Setting value fires the change event. Showing loaded values silently, then applying them on purpose, keeps loading predictable.'},
+  {q:'Why is the Quit code wrapped in #if UNITY_EDITOR?', o:['To make it run faster','Application.Quit does nothing in the editor, and UnityEditor code must not be compiled into builds','Because Quit is only allowed in the editor','It hides the button in builds'], a:1, w:'The editor branch stops Play mode; the build branch quits the application. UnityEditor isn\'t available in builds, so it has to be fenced off.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A Continue button
+
+Show a **Continue** button only when the player has played before. Save the name of the last scene played in `PlayerPrefs` when a level starts, and make Continue load it.
+
+<details>
+<summary>Show a solution</summary>
+
+A tiny script in each level records it, and the menu reads it.
+
+<Script file="RememberLevel.cs" on="any object in each level">
+```csharp
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+public class RememberLevel : MonoBehaviour
+{
+    public const string LastLevelKey = "last_level";
+
+    void Start()
+    {
+        PlayerPrefs.SetString(LastLevelKey, SceneManager.GetActiveScene().name);
+        PlayerPrefs.Save();
+    }
+}
+```
+</Script>
+
+```csharp
+// MainMenu: add a field and three lines.
+[SerializeField] Button continueButton;
+
+// in Awake:
+continueButton.onClick.AddListener(() => { gameScene = PlayerPrefs.GetString(RememberLevel.LastLevelKey); Play(); });
+
+// in Start, before ShowPanel:
+continueButton.gameObject.SetActive(PlayerPrefs.HasKey(RememberLevel.LastLevelKey));
+```
+
+`() => { ... }` is a lambda: a small method written in place. Key of C#'s module on delegates and lambdas explains them. If Continue is shown, make it the first selected button instead of Play.
+</details>
+
+### 2. Menu sounds
+
+Play a short tick when a button is selected (by mouse hover or gamepad) and a click when it's pressed. Do it with one component you add to each button, without touching `MainMenu`.
+
+<details>
+<summary>Show a solution</summary>
+
+The UI calls methods on components of the selected object if they implement the right interfaces.
+
+<Script file="UISounds.cs" on="each button">
+```csharp
+using UnityEngine;
+using UnityEngine.EventSystems;
+
+public class UISounds : MonoBehaviour, ISelectHandler, IPointerEnterHandler, ISubmitHandler, IPointerClickHandler
+{
+    [SerializeField] AudioSource source;   // one shared source on the Canvas
+    [SerializeField] AudioClip moveClip;
+    [SerializeField] AudioClip pressClip;
+
+    public void OnSelect(BaseEventData eventData) => source.PlayOneShot(moveClip);
+    public void OnPointerEnter(PointerEventData eventData) => source.PlayOneShot(moveClip);
+    public void OnSubmit(BaseEventData eventData) => source.PlayOneShot(pressClip);
+    public void OnPointerClick(PointerEventData eventData) => source.PlayOneShot(pressClip);
+}
+```
+</Script>
+
+Select happens for keyboard and gamepad; pointer enter happens for the mouse. Submit is a keyboard or gamepad press; pointer click is the mouse. Route the shared Audio Source to the `Effects` mixer group so the volume slider controls it.
+</details>
+
+### 3. Back with the cancel button
+
+On a gamepad, B (or <kbd>Esc</kbd> on a keyboard) should close Settings and return to the main panel. The template's **UI** action map has a **Cancel** action for exactly this.
+
+<details>
+<summary>Show a solution</summary>
+
+```csharp
+// MainMenu: needs using UnityEngine.InputSystem;
+InputAction cancelAction;
+
+// in Start:
+cancelAction = InputSystem.actions.FindAction("UI/Cancel");
+
+void Update()
+{
+    if (cancelAction != null && cancelAction.WasPressedThisFrame() && settingsPanel.activeSelf)
+    {
+        CloseSettings();
+    }
+}
+```
+
+`"UI/Cancel"` names the map and the action, because both the **Player** and **UI** maps could have an action with the same name. Then make `CloseSettings` select `SettingsButton` instead of Play, so the player lands where they left.
+</details>

@@ -217,7 +217,8 @@ namespace UnityEngine
     public static class Mathf
     {
         public const float PI = 3.14159265f; public const float Infinity = float.PositiveInfinity; public const float Deg2Rad = PI / 180f; public const float Rad2Deg = 180f / PI;
-        public static float Sin(float f) => 0; public static float Cos(float f) => 0; public static float Atan2(float y, float x) => 0;
+        public static float Sin(float f) => 0; public static float Cos(float f) => 0; public static float Tan(float f) => 0; public static float Atan2(float y, float x) => 0;
+        public static float Asin(float f) => 0; public static float Acos(float f) => 0; public static float Atan(float f) => 0; public static float Log(float f) => 0;
         public static float Sqrt(float f) => 0; public static float Abs(float f) => 0; public static int Abs(int v) => 0;
         public static float Min(float a, float b) => 0; public static int Min(int a, int b) => 0; public static float Max(float a, float b) => 0; public static int Max(int a, int b) => 0;
         public static float Clamp(float value, float min, float max) => 0; public static int Clamp(int value, int min, int max) => 0; public static float Clamp01(float value) => 0;
@@ -491,6 +492,15 @@ namespace UnityEngine.UI
 namespace UnityEngine.EventSystems
 {
     public class EventSystem : UnityEngine.Behaviour { public static EventSystem current => null; public void SetSelectedGameObject(UnityEngine.GameObject selected) { } public UnityEngine.GameObject currentSelectedGameObject => null; }
+    public class BaseEventData { }
+    public class PointerEventData : BaseEventData { }
+    public interface IEventSystemHandler { }
+    public interface ISelectHandler : IEventSystemHandler { void OnSelect(BaseEventData eventData); }
+    public interface IDeselectHandler : IEventSystemHandler { void OnDeselect(BaseEventData eventData); }
+    public interface ISubmitHandler : IEventSystemHandler { void OnSubmit(BaseEventData eventData); }
+    public interface IPointerEnterHandler : IEventSystemHandler { void OnPointerEnter(PointerEventData eventData); }
+    public interface IPointerExitHandler : IEventSystemHandler { void OnPointerExit(PointerEventData eventData); }
+    public interface IPointerClickHandler : IEventSystemHandler { void OnPointerClick(PointerEventData eventData); }
 }
 
 namespace TMPro
