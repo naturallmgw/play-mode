@@ -129,6 +129,8 @@ namespace UnityEngine
         public Vector3 TransformPoint(Vector3 position) => default;
         public Vector3 InverseTransformPoint(Vector3 position) => default;
         public Vector3 InverseTransformDirection(Vector3 direction) => default;
+        public Vector3 InverseTransformVector(Vector3 vector) => default;
+        public Vector3 TransformVector(Vector3 vector) => default;
         public bool IsChildOf(Transform p) => false;
         public IEnumerator GetEnumerator() => throw null;
     }
@@ -245,6 +247,7 @@ namespace UnityEngine
         public static float Clamp(float value, float min, float max) => 0; public static int Clamp(int value, int min, int max) => 0; public static float Clamp01(float value) => 0;
         public static float Lerp(float a, float b, float t) => 0; public static float LerpAngle(float a, float b, float t) => 0; public static float InverseLerp(float a, float b, float value) => 0;
         public static float MoveTowards(float current, float target, float maxDelta) => 0;
+        public static float SmoothStep(float from, float to, float t) => 0;
         public static float SmoothDamp(float current, float target, ref float currentVelocity, float smoothTime) => 0;
         public static float SmoothDampAngle(float current, float target, ref float currentVelocity, float smoothTime) => 0;
         public static float Repeat(float t, float length) => 0; public static float PingPong(float t, float length) => 0;
@@ -259,6 +262,7 @@ namespace UnityEngine
         public static float Range(float minInclusive, float maxInclusive) => 0;
         public static int Range(int minInclusive, int maxExclusive) => 0;
         public static float value => 0;
+        public static Quaternion rotation => default; public static Quaternion rotationUniform => default; public static void InitState(int seed) { } public static Color ColorHSV() => default; public static Color ColorHSV(float hMin, float hMax, float sMin, float sMax, float vMin, float vMax) => default;
         public static Vector3 insideUnitSphere => default;
         public static Vector2 insideUnitCircle => default;
         public static Vector3 onUnitSphere => default;
@@ -309,7 +313,10 @@ namespace UnityEngine
     public enum FullScreenMode { ExclusiveFullScreen, FullScreenWindow, MaximizedWindow, Windowed }
     public static class QualitySettings { public static int GetQualityLevel() => 0; public static void SetQualityLevel(int index) { } public static string[] names => null; }
 
-    public class Collider : Component { public bool isTrigger { get; set; } public bool enabled { get; set; } public Bounds bounds => default; public Rigidbody attachedRigidbody => throw null; }
+    public class Collider : Component { public bool isTrigger { get; set; } public bool enabled { get; set; } public Bounds bounds => default; public Rigidbody attachedRigidbody => throw null;
+        public Vector3 ClosestPoint(Vector3 position) => default; public PhysicsMaterial sharedMaterial { get; set; } public PhysicsMaterial material { get; set; } public bool Raycast(Ray ray, out RaycastHit hitInfo, float maxDistance) { hitInfo = default; return false; } }
+    public class PhysicsMaterial : Object { public float dynamicFriction { get; set; } public float staticFriction { get; set; } public float bounciness { get; set; } }
+    public class MeshCollider : Collider { public bool convex { get; set; } public Mesh sharedMesh { get; set; } }
     public class CapsuleCollider : Collider { public float height { get; set; } public float radius { get; set; } public Vector3 center { get; set; } }
     public class BoxCollider : Collider { public Vector3 size { get; set; } public Vector3 center { get; set; } }
     public class SphereCollider : Collider { public float radius { get; set; } }
@@ -369,6 +376,8 @@ namespace UnityEngine
         public static Collider[] OverlapSphere(Vector3 position, float radius) => null;
         public static Collider[] OverlapSphere(Vector3 position, float radius, int layerMask, QueryTriggerInteraction q) => null;
         public static int OverlapSphereNonAlloc(Vector3 position, float radius, Collider[] results, int layerMask, QueryTriggerInteraction q) => 0;
+        public static int SphereCastNonAlloc(Vector3 origin, float radius, Vector3 direction, RaycastHit[] results, float maxDistance, int layerMask, QueryTriggerInteraction q) => 0;
+        public static RaycastHit[] SphereCastAll(Vector3 origin, float radius, Vector3 direction, float maxDistance, int layerMask, QueryTriggerInteraction q) => null;
         public static Collider[] OverlapBox(Vector3 center, Vector3 halfExtents, Quaternion orientation, int layerMask) => null;
         public static int OverlapBoxNonAlloc(Vector3 center, Vector3 halfExtents, Collider[] results, Quaternion orientation, int layerMask, QueryTriggerInteraction q = QueryTriggerInteraction.UseGlobal) => 0;
         public static Collider[] OverlapCapsule(Vector3 p0, Vector3 p1, float radius, int layerMask) => null;
@@ -420,7 +429,8 @@ namespace UnityEngine
     public sealed class MaterialPropertyBlock { public void SetColor(int id, Color c) { } public void SetColor(string n, Color c) { } public void SetFloat(int id, float v) { } public void SetFloat(string n, float v) { } public void SetVector(int id, Vector4 v) { } public void Clear() { } }
     public sealed class Shader : Object { public static int PropertyToID(string name) => 0; public static Shader Find(string name) => null; public static void SetGlobalFloat(int id, float v) { } public static void SetGlobalColor(int id, Color c) { } }
     public class Texture : Object { public int width => 0; public int height => 0; }
-    public class Texture2D : Texture { public Texture2D(int w, int h) { } public void SetPixel(int x, int y, Color c) { } public Color GetPixel(int x, int y) => default; public void Apply() { } }
+    public class Texture2D : Texture { public static Texture2D whiteTexture => null; public static Texture2D blackTexture => null; public Texture2D(int w, int h) { } public void SetPixel(int x, int y, Color c) { } public Color GetPixel(int x, int y) => default; public void Apply() { } }
+    public class Sprite : Object { public Texture2D texture => null; public Rect rect => default; }
     public class RenderTexture : Texture { public RenderTexture(int w, int h, int d) { } }
     public sealed class Mesh : Object { public Vector3[] vertices { get; set; } public int[] triangles { get; set; } public Bounds bounds => default; public void RecalculateNormals() { } }
     public sealed class MeshFilter : Component { public Mesh mesh { get; set; } public Mesh sharedMesh { get; set; } }
@@ -436,9 +446,23 @@ namespace UnityEngine
     {
         public int positionCount { get; set; } public float startWidth { get; set; } public float endWidth { get; set; }
         public void SetPosition(int index, Vector3 position) { } public void SetPositions(Vector3[] positions) { }
+        public bool useWorldSpace { get; set; } public float widthMultiplier { get; set; } public Color startColor { get; set; } public Color endColor { get; set; } public Vector3 GetPosition(int index) => default;
     }
-    public class TrailRenderer : Renderer { public void Clear() { } public bool emitting { get; set; } }
-    public class ParticleSystem : Component { public void Play() { } public void Stop() { } public void Emit(int count) { } public bool isPlaying => false; }
+    public class TrailRenderer : Renderer { public void Clear() { } public bool emitting { get; set; } public float time { get; set; } }
+    public class ParticleSystem : Component
+    {
+        public void Play() { } public void Play(bool withChildren) { } public void Stop() { } public void Stop(bool withChildren, ParticleSystemStopBehavior stopBehavior = ParticleSystemStopBehavior.StopEmitting) { }
+        public bool IsAlive() => false; public bool IsAlive(bool withChildren) => false;
+        public void Emit(int count) { } public void Clear() { } public void Clear(bool withChildren) { } public void Pause() { }
+        public bool isPlaying => false; public bool isStopped => true; public bool isEmitting => false; public float time { get; set; } public int particleCount => 0;
+        public MainModule main => default; public EmissionModule emission => default;
+        public struct MainModule { public float duration { get; set; } public bool loop { get; set; } public MinMaxGradient startColor { get; set; } public MinMaxCurve startSize { get; set; } public MinMaxCurve startSpeed { get; set; } public ParticleSystemStopAction stopAction { get; set; } public float simulationSpeed { get; set; } }
+        public struct EmissionModule { public bool enabled { get; set; } public MinMaxCurve rateOverTime { get; set; } }
+        public struct MinMaxGradient { public MinMaxGradient(Color c) { } public static implicit operator MinMaxGradient(Color c) => default; }
+        public struct MinMaxCurve { public MinMaxCurve(float c) { constant = c; } public static implicit operator MinMaxCurve(float c) => default; public float constant { get; set; } }
+    }
+    public enum ParticleSystemStopBehavior { StopEmittingAndClear, StopEmitting }
+    public enum ParticleSystemStopAction { None, Disable, Destroy, Callback }
 
     public class AudioClip : Object { public float length => 0; }
     public class AudioSource : Behaviour
@@ -447,7 +471,10 @@ namespace UnityEngine
         public bool isPlaying => false; public float spatialBlend { get; set; } public Audio.AudioMixerGroup outputAudioMixerGroup { get; set; }
         public void Play() { } public void Stop() { } public void Pause() { } public void PlayOneShot(AudioClip clip) { } public void PlayOneShot(AudioClip clip, float volumeScale) { }
         public static void PlayClipAtPoint(AudioClip clip, Vector3 position) { } public static void PlayClipAtPoint(AudioClip clip, Vector3 position, float volume) { }
+        public float minDistance { get; set; } public float maxDistance { get; set; } public AudioRolloffMode rolloffMode { get; set; } public float time { get; set; } public int priority { get; set; }
+        public bool playOnAwake { get; set; } public bool mute { get; set; } public void PlayDelayed(float delay) { } public void PlayScheduled(double time) { } public void UnPause() { } public float dopplerLevel { get; set; } public float spread { get; set; }
     }
+    public enum AudioRolloffMode { Logarithmic, Linear, Custom }
     public class AudioListener : Behaviour { public static float volume { get; set; } public static bool pause { get; set; } }
 
     public enum AvatarIKGoal { LeftFoot, RightFoot, LeftHand, RightHand }
@@ -515,6 +542,9 @@ namespace UnityEngine
     public class CanvasGroup : Behaviour { public float alpha { get; set; } public bool interactable { get; set; } public bool blocksRaycasts { get; set; } }
     public class Canvas : Behaviour { }
     public static class JsonUtility { public static string ToJson(object obj) => ""; public static string ToJson(object obj, bool pretty) => ""; public static T FromJson<T>(string json) => default; }
+    public struct Matrix4x4 { public static Matrix4x4 identity => default; public static Matrix4x4 TRS(Vector3 p, Quaternion q, Vector3 s) => default; public Vector3 MultiplyPoint3x4(Vector3 p) => default; }
+    public enum RuntimeInitializeLoadType { AfterSceneLoad, BeforeSceneLoad, AfterAssembliesLoaded, BeforeSplashScreen, SubsystemRegistration }
+    [System.AttributeUsage(System.AttributeTargets.Method)] public sealed class RuntimeInitializeOnLoadMethodAttribute : System.Attribute { public RuntimeInitializeOnLoadMethodAttribute() { } public RuntimeInitializeOnLoadMethodAttribute(RuntimeInitializeLoadType t) { } }
 }
 
 namespace UnityEngine.Events
@@ -712,6 +742,13 @@ namespace UnityEngine.Pool
 
 namespace UnityEngine
 {
-    public static class GUI { public static void Label(Rect r, string text) { } public static bool Button(Rect r, string text) => false; public static Color color { get; set; } }
+    public static class GUI { public static void Label(Rect r, string text) { } public static bool Button(Rect r, string text) => false; public static Color color { get; set; } public static Matrix4x4 matrix { get; set; } public static void DrawTexture(Rect r, Texture t) { } public static void Box(Rect r, GUIContent c) { } }
+    public static class GUIUtility { public static void RotateAroundPivot(float angle, Vector2 pivot) { } public static void ScaleAroundPivot(Vector2 scale, Vector2 pivot) { } }
+    public class GUIContent { public GUIContent() { } public GUIContent(string text) { } public static GUIContent none => null; }
     public static class GUILayout { public static void Label(string text) { } public static bool Button(string text) => false; }
+}
+
+namespace UnityEngine.Rendering.Universal
+{
+    public class DecalProjector : UnityEngine.Behaviour { public UnityEngine.Vector3 size { get; set; } public UnityEngine.Vector3 pivot { get; set; } public UnityEngine.Material material { get; set; } public float fadeFactor { get; set; } }
 }

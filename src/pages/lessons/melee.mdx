@@ -1,0 +1,605 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Melee combat"
+world: c
+module: c7
+meta: about 2 hours · after lessons 2-3 and 3-6 · 4 scripts · 5-question quiz · 3 exercises
+lede: "You'll give the third-person character a sword with a three-hit combo: each swing hurts only during the frames the blade is really moving, a button press slightly early still chains into the next swing, and the blade is swept between frames so a fast slash can't pass through an enemy. Then you'll add a block that soaks blows from the front, a parry when the block is raised just in time, and a stagger that interrupts whoever takes a heavy hit."
+video: gHaJUNiItmQ
+videoNote: "A quick combo system built from Animator transitions. This lesson keeps the timing in code instead, which makes the hit windows and the input buffer easy to see and tune."
+more:
+  - B1jWeO5dlAA
+buildsOn:
+  - hit-effects
+next:
+  href: lessons/ai-enemy/
+  label: "Next: World 4, an AI enemy that shoots"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Timing is everything
+
+<Fig name="c7-melee" wide caption="<b>Left:</b> each attack has a <b>hit window</b> (only then can the blade hurt) and a moment when the <b>combo opens</b> (a press now chains into the next attack). <b>Right:</b> the block only works in a cone in front of the character." />
+
+A gun hit is one ray on one frame. A sword hit is a shape moving over many frames, and most of what makes melee feel good or bad is about *when*:
+
+- **Hit windows.** The wind-up and follow-through of a swing look dangerous but shouldn't hurt. Only the frames where the blade sweeps through the target do.
+- **Input buffering.** Players press "attack" when they *decide* to, often a little before the game is ready. A short memory of that press makes combos feel responsive instead of dropping inputs.
+- **Commitment.** Once a swing starts, you can't block or walk normally until it finishes or chains. That's what makes timing matter.
+
+## <span class="sec-tag">Step 1</span>Animations and a sword
+
+<Steps title="Get the animations">
+
+1. On Mixamo, with the same character as lesson 2-3, download from the **Sword And Shield** set: two different slashes, a heavy slash or spin, **Sword And Shield Block Idle** and **Sword And Shield Impact** (a hit reaction). **In Place** ticked, FBX for Unity, without skin.
+2. Import them as **Humanoid** with your character's avatar (as in lesson 2-3). Untick **Loop Time** on everything except the block idle.
+3. In the player's Animator Controller, add three states named exactly `Slash1`, `Slash2`, `Slash3`, plus `Stagger`, each with its clip. Give each a transition back to the locomotion blend tree with **Has Exit Time** ticked (exit time about 0.9). No transitions *into* them: code starts them.
+4. Add a **Bool** parameter `Blocking`. Add a layer `Block` with the `UpperBody` mask from lesson 3-1, containing an empty default state and **Block Idle**; transition to it when `Blocking` is true and back when false, both with no exit time.
+
+</Steps>
+
+<Steps title="Make the sword">
+
+1. Find the right-hand bone (`mixamorig:RightHand`) and add the `WeaponSocket` from lesson 3-1 if you haven't. Put a sword model under it, or build one from a stretched cube (about `0.06, 0.06, 1`) with a smaller cross-guard.
+2. Inside the sword, add two empty children: `BladeBase` where the blade leaves the guard, and `BladeTip` at the point.
+3. Remove any collider from the sword: the sweep finds hits, not physics.
+4. Optional: add a **Trail Renderer** to `BladeTip` (**Time** 0.15, width curve tapering to 0, a white-to-transparent gradient), untick **Emitting**.
+
+</Steps>
+
+<Script file="MeleeWeapon.cs" on="the sword">
+```csharp
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+public class MeleeWeapon : MonoBehaviour
+{
+    [SerializeField] Transform bladeBase;
+    [SerializeField] Transform bladeTip;
+    [Tooltip("Points along the blade that are swept each frame.")]
+    [SerializeField, Min(2)] int samples = 5;
+    [Tooltip("The blade's thickness for hit checks, in metres.")]
+    [SerializeField] float radius = 0.06f;
+    [Tooltip("Leave out the wielder's own layer.")]
+    [SerializeField] LayerMask hitMask = ~0;
+    [SerializeField] float knockback = 3f;
+    [SerializeField] SurfaceType defaultSurface;
+    [SerializeField] TrailRenderer trail;
+
+    public event Action<Collider> Hit;
+
+    readonly HashSet<Health> struckHealth = new HashSet<Health>();
+    readonly HashSet<Collider> struckColliders = new HashSet<Collider>();
+    readonly RaycastHit[] sweepHits = new RaycastHit[16];
+    readonly Collider[] overlaps = new Collider[16];
+    Vector3[] previous;
+    float damage;
+    GameObject owner;
+
+    Vector3 SamplePoint(int i) => Vector3.Lerp(bladeBase.position, bladeTip.position, i / (samples - 1f));
+
+    public void BeginSwing(float swingDamage, GameObject wielder)
+    {
+        damage = swingDamage;
+        owner = wielder;
+        struckHealth.Clear();
+        struckColliders.Clear();
+
+        if (previous == null || previous.Length != samples) previous = new Vector3[samples];
+        for (int i = 0; i < samples; i++) previous[i] = SamplePoint(i);
+
+        if (trail != null) { trail.Clear(); trail.emitting = true; }
+    }
+
+    // Called every frame of the hit window.
+    public void Sweep()
+    {
+        for (int i = 0; i < samples; i++)
+        {
+            Vector3 now = SamplePoint(i);
+            Vector3 moved = now - previous[i];
+            float distance = moved.magnitude;
+
+            if (distance < 0.0001f)
+            {
+                // Not moving (the first frame): just check what the blade is touching.
+                int count = Physics.OverlapSphereNonAlloc(now, radius, overlaps, hitMask, QueryTriggerInteraction.Ignore);
+                for (int k = 0; k < count; k++)
+                {
+                    Strike(overlaps[k], overlaps[k].ClosestPoint(now), -bladeBase.forward, bladeBase.right);
+                }
+            }
+            else
+            {
+                // Sweep a small sphere from where this point was to where it is now,
+                // so a fast swing can't jump over a thin target between frames.
+                Vector3 direction = moved / distance;
+                int count = Physics.SphereCastNonAlloc(previous[i], radius, direction, sweepHits, distance, hitMask, QueryTriggerInteraction.Ignore);
+                for (int k = 0; k < count; k++)
+                {
+                    RaycastHit hit = sweepHits[k];
+                    // Colliders already touching at the start report distance 0 and no point.
+                    Vector3 point = hit.distance > 0f ? hit.point : hit.collider.ClosestPoint(now);
+                    Vector3 normal = hit.distance > 0f ? hit.normal : -direction;
+                    Strike(hit.collider, point, normal, direction);
+                }
+            }
+            previous[i] = now;
+        }
+    }
+
+    public void EndSwing()
+    {
+        if (trail != null) trail.emitting = false;
+    }
+
+    void Strike(Collider other, Vector3 point, Vector3 normal, Vector3 direction)
+    {
+        if (owner != null && other.transform.IsChildOf(owner.transform)) return;   // never hit yourself
+
+        // Each character is hit at most once per swing, however many of its colliders the blade crosses.
+        Health health = other.GetComponentInParent<Health>();
+        if (health != null) { if (!struckHealth.Add(health)) return; }
+        else if (!struckColliders.Add(other)) return;
+
+        // The nearest IDamageable: a BlockZone in front of the character, or its Health.
+        IDamageable target = other.GetComponentInParent<IDamageable>();
+        if (target != null) target.TakeDamage(new DamageInfo(damage, point, direction, owner));
+
+        if (other.attachedRigidbody != null)
+        {
+            other.attachedRigidbody.AddForceAtPosition(direction * knockback, point, ForceMode.Impulse);
+        }
+        ImpactEffects.Play(other, point, normal, defaultSurface);
+        Hit?.Invoke(other);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 2</span>The combo
+
+<Script file="MeleeAttacker.cs" on="the player">
+```csharp
+using System;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class MeleeAttacker : MonoBehaviour
+{
+    [Serializable]
+    public struct MeleeAttack
+    {
+        [Tooltip("The Animator state to play.")]
+        public string stateName;
+        public float damage;
+        [Tooltip("Seconds from the start of the attack when the blade can hurt.")]
+        public float hitStart, hitEnd;
+        [Tooltip("From this many seconds, a press chains into the next attack.")]
+        public float comboFrom;
+        [Tooltip("Seconds until the attack is over if nothing chains.")]
+        public float duration;
+        [Tooltip("Metres stepped forward at the start.")]
+        public float lunge;
+    }
+
+    [SerializeField] MeleeWeapon weapon;
+    [SerializeField] BlockZone blockZone;
+    [SerializeField] Animator animator;
+    [SerializeField] CharacterController controller;
+    [SerializeField] MeleeAttack[] combo =
+    {
+        new MeleeAttack { stateName = "Slash1", damage = 20f, hitStart = 0.18f, hitEnd = 0.34f, comboFrom = 0.32f, duration = 0.70f, lunge = 0.3f },
+        new MeleeAttack { stateName = "Slash2", damage = 22f, hitStart = 0.16f, hitEnd = 0.30f, comboFrom = 0.30f, duration = 0.65f, lunge = 0.3f },
+        new MeleeAttack { stateName = "Slash3", damage = 40f, hitStart = 0.30f, hitEnd = 0.48f, comboFrom = 0.90f, duration = 1.00f, lunge = 0.6f },
+    };
+    [Tooltip("A press this many seconds before the combo opens still counts.")]
+    [SerializeField] float inputBuffer = 0.3f;
+    [SerializeField] float lungeSeconds = 0.12f;
+
+    public bool IsAttacking => step >= 0;
+    public bool IsBlocking => blockZone != null && blockZone.IsRaised;
+    public int ComboStep => step;
+
+    InputAction attackAction, blockAction;
+    int step = -1;
+    float time;
+    bool swinging;
+    float lastPressTime = -999f;
+
+    void Start()
+    {
+        attackAction = InputSystem.actions.FindAction("Attack");
+        blockAction = InputSystem.actions.FindAction("Block");   // add it, see below
+    }
+
+    void OnDisable()
+    {
+        // Switched off (staggered, dead, paused): stop cleanly.
+        EndAttack();
+        if (blockZone != null) blockZone.SetRaised(false);
+        if (animator != null) animator.SetBool("Blocking", false);
+    }
+
+    void Update()
+    {
+        if (attackAction.WasPressedThisFrame()) lastPressTime = Time.time;
+        bool wantsAttack = Time.time - lastPressTime <= inputBuffer;
+
+        if (!IsAttacking)
+        {
+            bool block = blockAction != null && blockAction.IsPressed();
+            if (blockZone != null) blockZone.SetRaised(block);
+            if (animator != null) animator.SetBool("Blocking", block);
+            if (wantsAttack && !block) StartAttack(0);
+            return;
+        }
+
+        time += Time.deltaTime;
+        MeleeAttack attack = combo[step];
+
+        // A short step forward sells the weight of the swing.
+        if (controller != null && time <= lungeSeconds)
+        {
+            controller.Move(transform.forward * (attack.lunge / lungeSeconds * Time.deltaTime));
+        }
+
+        // The hit window: begin, sweep every frame, end.
+        bool inWindow = time >= attack.hitStart && time <= attack.hitEnd;
+        if (inWindow && !swinging)
+        {
+            weapon.BeginSwing(attack.damage, gameObject);
+            swinging = true;
+        }
+        if (swinging) weapon.Sweep();
+        if (swinging && time > attack.hitEnd)
+        {
+            weapon.EndSwing();
+            swinging = false;
+        }
+
+        // Chain, or finish.
+        if (time >= attack.comboFrom && wantsAttack && step + 1 < combo.Length) StartAttack(step + 1);
+        else if (time >= attack.duration) EndAttack();
+    }
+
+    void StartAttack(int index)
+    {
+        if (swinging) { weapon.EndSwing(); swinging = false; }
+        step = index;
+        time = 0f;
+        lastPressTime = -999f;                       // this press is used up
+        if (blockZone != null) blockZone.SetRaised(false);
+        if (animator != null)
+        {
+            animator.SetBool("Blocking", false);
+            animator.CrossFadeInFixedTime(combo[index].stateName, 0.08f);
+        }
+    }
+
+    void EndAttack()
+    {
+        if (swinging) { weapon.EndSwing(); swinging = false; }
+        step = -1;
+    }
+}
+```
+</Script>
+
+<Steps title="Wire up the combo">
+
+1. Add `MeleeWeapon` to the sword: drag in **Blade Base**, **Blade Tip** and the trail; set **Hit Mask** to everything except the player's layer; **Default Surface** to your `Concrete` asset from lesson 3-6.
+2. Add `MeleeAttacker` to the player: drag in the sword's `MeleeWeapon`, the `Model`'s Animator and the player's CharacterController. Leave **Block Zone** empty for now.
+3. In `InputSystem_Actions`, add a **Button** action `Block` to the **Player** map, bound to **Right Button [Mouse]** and **Left Trigger [Gamepad]**. If the same character also uses guns with **Aim** on the right button, bind Block to **F** instead.
+4. Stop the character walking during a swing. In `ThirdPersonController` from lesson 2-4, add a field and change the line that reads the move input:
+
+</Steps>
+
+```csharp
+[SerializeField] MeleeAttacker melee;   // optional
+
+// in Update, where the input is read:
+Vector2 input = Vector2.ClampMagnitude(moveAction.ReadValue<Vector2>(), 1f);
+if (melee != null && melee.IsAttacking) input = Vector2.zero;   // committed to the swing
+if (melee != null && melee.IsBlocking) input *= 0.4f;           // shuffle while blocking
+```
+
+Play. Click once: one slash. Click three times at a steady rhythm: the full combo. Now click three times as fast as you can: it still chains, because the presses that came early were remembered. Put a target with `Health` from lesson 3-2 in front of you: the first two swings take 20 and 22, the third 40.
+
+To tune the timings, open a slash clip in the Animation window and step through the frames. If the blade crosses the body at frames 6–10 of a 30 fps clip, `hitStart` is 0.2 and `hitEnd` is 0.33.
+
+## <span class="sec-tag">Step 3</span>Blocking and parrying
+
+<Script file="BlockZone.cs" on="a box collider in front of the character">
+```csharp
+using System;
+using UnityEngine;
+
+[RequireComponent(typeof(Collider))]
+public class BlockZone : MonoBehaviour, IDamageable
+{
+    [SerializeField] Health health;
+    [SerializeField, Range(0f, 1f)] float damageBlocked = 0.8f;
+    [Tooltip("Half-angle in front of the character that the block covers.")]
+    [SerializeField] float blockAngle = 70f;
+    [Tooltip("Raise the block this soon before a blow lands to parry it.")]
+    [SerializeField] float parryWindow = 0.2f;
+    [SerializeField] float parryStaggerSeconds = 1.2f;
+    [SerializeField] PooledEffect blockEffect;
+
+    public bool IsRaised { get; private set; }
+    public event Action<DamageInfo, bool> Blocked;   // the blow, and whether it was a parry
+
+    Collider zone;
+    float raisedTime;
+
+    void Awake()
+    {
+        zone = GetComponent<Collider>();
+        zone.enabled = false;
+    }
+
+    public void SetRaised(bool raised)
+    {
+        if (raised == IsRaised) return;
+        IsRaised = raised;
+        zone.enabled = raised;                 // only catches blows while raised
+        if (raised) raisedTime = Time.time;
+    }
+
+    public void TakeDamage(DamageInfo info)
+    {
+        // Which way is the attacker? Use their position; a swing's direction is sideways.
+        Vector3 toAttacker = info.Source != null
+            ? info.Source.transform.position - health.transform.position
+            : -info.Direction;
+        toAttacker.y = 0f;
+        Vector3 forward = health.transform.forward;
+        forward.y = 0f;
+
+        bool inFront = Vector3.Angle(forward, toAttacker) <= blockAngle;
+        if (!IsRaised || !inFront)
+        {
+            health.TakeDamage(info);             // the block didn't cover it
+            return;
+        }
+
+        bool parry = Time.time - raisedTime <= parryWindow;
+        float amount = parry ? 0f : info.Amount * (1f - damageBlocked);
+        if (amount > 0f) health.TakeDamage(new DamageInfo(amount, info.Point, info.Direction, info.Source));
+
+        Vector3 facing = toAttacker.sqrMagnitude > 0.001f ? toAttacker : forward;
+        EffectPool.Spawn(blockEffect, info.Point, Quaternion.LookRotation(facing));
+
+        if (parry && info.Source != null)
+        {
+            Stagger attacker = info.Source.GetComponentInChildren<Stagger>();
+            if (attacker != null) attacker.Begin(parryStaggerSeconds);
+        }
+        Blocked?.Invoke(info, parry);
+    }
+}
+```
+</Script>
+
+<Script file="Stagger.cs" on="anything that can be staggered: the player, enemies">
+```csharp
+using System;
+using UnityEngine;
+
+public class Stagger : MonoBehaviour
+{
+    [SerializeField] Health health;
+    [SerializeField] Animator animator;
+    [SerializeField] string staggerState = "Stagger";
+    [Tooltip("A single hit at least this big staggers.")]
+    [SerializeField] float damageThreshold = 30f;
+    [SerializeField] float hitStaggerSeconds = 0.5f;
+    [Tooltip("Switched off while staggered: movement, MeleeAttacker, AI.")]
+    [SerializeField] Behaviour[] disableWhileStaggered;
+    [Tooltip("After recovering, can't be staggered again for this long.")]
+    [SerializeField] float immunitySeconds = 1f;
+
+    public bool IsStaggered => applied;
+    public event Action<float> Staggered;
+
+    float endTime, immuneUntil;
+    bool applied;
+
+    void OnEnable()  { health.Damaged += OnDamaged; }
+    void OnDisable() { health.Damaged -= OnDamaged; }
+
+    void OnDamaged(DamageInfo info)
+    {
+        if (info.Amount >= damageThreshold) Begin(hitStaggerSeconds);
+    }
+
+    public void Begin(float seconds)
+    {
+        if (health.IsDead || Time.time < immuneUntil) return;
+
+        endTime = Mathf.Max(endTime, Time.time + seconds);
+        if (!applied)
+        {
+            foreach (Behaviour b in disableWhileStaggered) if (b != null) b.enabled = false;
+            applied = true;
+        }
+        if (animator != null) animator.CrossFadeInFixedTime(staggerState, 0.05f);
+        Staggered?.Invoke(seconds);
+    }
+
+    void Update()
+    {
+        if (applied && Time.time >= endTime)
+        {
+            foreach (Behaviour b in disableWhileStaggered) if (b != null) b.enabled = true;
+            applied = false;
+            immuneUntil = Time.time + immunitySeconds;
+        }
+    }
+}
+```
+</Script>
+
+<Steps title="Wire up the block">
+
+1. Add a layer `Shield`. In **Edit → Project Settings → Physics**, untick `Shield` against every layer in the collision matrix, so it never pushes anything. Raycasts and sweeps still find it.
+2. Under the player, add an empty `BlockZone` on the `Shield` layer, about 0.6 m in front at chest height, with a **Box Collider** about `1, 1.6, 0.3`. Add `BlockZone`, drag in the player's `Health`, and a small spark effect from lesson 3-6 as **Block Effect**. Drag it into `MeleeAttacker`'s **Block Zone**.
+3. Add `Stagger` to the player with its `Health` and Animator, and in **Disable While Staggered** put `MeleeAttacker` and `ThirdPersonController`.
+4. Give the enemies the same: `Stagger` with their AI scripts in the list. The heavy third slash (40) passes the threshold (30), so it staggers them.
+
+</Steps>
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Timing in seconds, not animation events
+
+Each attack lists its windows in seconds from the start. `Update` adds up `time` and compares it to those numbers. Animation events (calling a method from a frame of the clip) are the other common way, and they stay in sync if you change the clip's speed; but they're hidden inside clip import settings, easy to lose when re-importing, and they fire late or not at all if a transition skips frames. Numbers in the Inspector are easy to see and tune.
+
+### The input buffer
+
+`lastPressTime` remembers the most recent press. `wantsAttack` is true for `inputBuffer` seconds after it. So a press at 0.1 s into Slash1 still counts when the combo opens at 0.32 s, 0.22 s later. Starting an attack sets `lastPressTime` back to "long ago" so one press can't start two attacks. Remove the buffer (set it to 0) and try mashing: half your presses vanish, and that's how it feels to players.
+
+### Sweeping the blade
+
+Checking only where the blade *is* each frame misses hits: at 60 frames a second a fast slash can move half a metre between frames and pass right over an enemy's arm. So `MeleeWeapon` keeps where each sample point *was* last frame and casts a small sphere from there to where it is now. Together the sweeps cover the whole arc the blade travelled, like the trail it leaves.
+
+### Once per swing
+
+The sweep can cross several colliders of the same enemy (arm, chest, head) and the same collider on several frames. The `HashSet<Health>` lets each character be hit once per swing; it's cleared at the start of the next one. `HashSet.Add` returns false when the item was already there, which makes "if not already hit" a single line.
+
+### The block is just another IDamageable
+
+The block zone is a collider in front of the character that implements `IDamageable`. A blade or bullet that reaches it calls `GetComponentInParent<IDamageable>()`, which finds the zone first because it's the nearest. The zone decides how much gets through and passes that on to the real `Health`. Neither the sword nor the gun knows blocking exists. The angle check uses the attacker's *position*, because a sideways swing's direction says nothing about where the blow came from.
+
+### Stagger switches scripts off
+
+Rather than every script checking "am I staggered?", `Stagger` switches the listed scripts off for a moment. `MeleeAttacker.OnDisable` cleans up a swing in progress and lowers the block, so being interrupted mid-combo is safe. An immunity time afterwards stops a character being stun-locked forever by repeated hits.
+
+<Callout kind="core" title="Fairness rules">
+Melee fights feel fair when the rules are visible. Telegraph big attacks with a longer wind-up (a later `hitStart`). Make the heavy attack slower to recover (a long `duration` with no chain) so blocking it and countering is rewarded. Keep the player's parry window generous (0.2 s) and enemies' tighter. These are all just numbers in the arrays above.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Swings never hurt | `BladeBase` and `BladeTip` in the same place, or **Hit Mask** excludes the target | Place them at the two ends of the blade; check the mask |
+| You hit yourself | The wielder's colliders are in the mask and the sword isn't under the player | Keep the sword under the player, or remove the player layer from the mask |
+| One swing does damage twice | Hit from two different IDamageables of the same character | Characters need one `Health`; the set is keyed by `Health` |
+| The combo doesn't chain | The press came more than **Input Buffer** before `comboFrom` | Raise the buffer, or open the combo earlier |
+| The animation plays but no hit happens | The hit window doesn't match when the blade moves | Step through the clip and copy the frame times |
+| Blocking a melee hit still takes full damage | The attacker is outside the angle, or the zone was off | Check **Block Angle** and that `SetRaised` is called |
+| The character slides around while blocked | The shield collider collides with the CharacterController | Untick the `Shield` layer in the collision matrix |
+| Stagger never ends | A script in the list re-enables, or `Stagger` itself is disabled | Don't put `Stagger` in its own list |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why does a swing only hurt during its hit window?', o:['To save CPU','The wind-up and follow-through should look dangerous without hurting; only the real sweep should','Animator states cannot overlap','Physics only runs then'], a:1, w:'Damage outside the moving part of the swing feels unfair and unreadable.'},
+  {q:'What does the input buffer do?', o:['Stores every press forever','Remembers a press for a short time so an early press still chains when the combo opens','Slows the game down','Blocks automatically'], a:1, w:'Players press slightly early. Remembering it for about 0.3 s keeps combos responsive.'},
+  {q:'Why sweep a sphere from last frame\'s blade position to this frame\'s?', o:['It looks nicer','A fast swing can move past a target between frames; the sweep covers the whole path','SphereCast is cheaper than OverlapSphere','The Animator requires it'], a:1, w:'Checking only the current position misses anything the blade jumped over.'},
+  {q:'How does blocking work without the sword or gun knowing about it?', o:['Each weapon checks for a shield','The block zone is the nearest IDamageable in front, so hits reach it first and it passes on reduced damage','Health has a block flag','Blocking turns off physics'], a:1, w:'The zone implements IDamageable and forwards reduced damage to the real Health.'},
+  {q:'Why does Stagger have an immunity time after recovering?', o:['To save memory','So a character cannot be stun-locked forever by repeated hits','Animations need it','It stops the input buffer'], a:1, w:'Without it, steady hits above the threshold could keep a character staggered permanently.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Hit stop
+
+Freeze the game for a few hundredths of a second when the sword connects, the way fighting games do, so hits feel heavy.
+
+<details>
+<summary>Show a solution</summary>
+
+```csharp
+public class HitStop : MonoBehaviour
+{
+    [SerializeField] MeleeWeapon weapon;
+    [SerializeField] float seconds = 0.06f;
+    float restoreAt = -1f;
+
+    void OnEnable()  { weapon.Hit += OnHit; }
+    void OnDisable() { weapon.Hit -= OnHit; if (restoreAt > 0f) Time.timeScale = 1f; }
+
+    void OnHit(Collider other)
+    {
+        Time.timeScale = 0.05f;
+        restoreAt = Time.unscaledTime + seconds;
+    }
+
+    void Update()
+    {
+        if (restoreAt > 0f && Time.unscaledTime >= restoreAt) { Time.timeScale = 1f; restoreAt = -1f; }
+    }
+}
+```
+
+It must use `unscaledTime`, because scaled time almost stops during the freeze. Keep it short: 0.04 to 0.08 s. If the game has a pause menu (lesson 5-2), make sure the two don't fight over `timeScale`.
+</details>
+
+### 2. A charged heavy attack
+
+Holding the attack button for half a second, then releasing, does a heavy attack that ignores the combo.
+
+<details>
+<summary>Show a solution</summary>
+
+Track how long the button has been held, and start the heavy attack on release instead of the first combo step:
+
+```csharp
+[SerializeField] MeleeAttack heavy = new MeleeAttack { stateName = "Heavy", damage = 60f, hitStart = 0.45f, hitEnd = 0.6f, comboFrom = 99f, duration = 1.3f, lunge = 0.8f };
+float heldSince = -1f;
+
+// at the top of Update, before the rest:
+if (!IsAttacking && attackAction.WasPressedThisFrame()) heldSince = Time.time;
+if (heldSince > 0f && attackAction.WasReleasedThisFrame())
+{
+    bool charged = Time.time - heldSince >= 0.5f;
+    heldSince = -1f;
+    if (charged) { StartHeavy(); return; }
+}
+```
+
+`StartHeavy` works like `StartAttack` but plays `heavy`. Because the normal press is buffered, check the charge before the combo starts: start the first combo step on *release* when the press was short. Showing a glow on the blade while charging tells the player it's working.
+</details>
+
+### 3. An enemy that blocks
+
+Give an enemy a `BlockZone` and have it raise its guard when the player starts a swing nearby.
+
+<details>
+<summary>Show a solution</summary>
+
+```csharp
+public class EnemyGuard : MonoBehaviour
+{
+    [SerializeField] BlockZone blockZone;
+    [SerializeField] MeleeAttacker player;
+    [SerializeField] float range = 3f;
+    [SerializeField, Range(0f, 1f)] float chance = 0.5f;
+    [SerializeField] float holdSeconds = 0.6f;
+    float lowerAt;
+    int lastStep = -1;
+
+    void Update()
+    {
+        bool near = Vector3.Distance(player.transform.position, transform.position) <= range;
+        if (near && player.ComboStep != lastStep && player.ComboStep >= 0 && Random.value < chance)
+        {
+            blockZone.SetRaised(true);
+            lowerAt = Time.time + holdSeconds;
+        }
+        lastStep = player.ComboStep;
+        if (blockZone.IsRaised && Time.time >= lowerAt) blockZone.SetRaised(false);
+    }
+}
+```
+
+The enemy decides once per player attack, at its start. Lower `chance` for easy enemies. Because it raises the block as the swing begins, the player's hit window lands after the enemy's parry window has passed, so enemies block but don't parry. The AI lessons in World 4 turn this into proper decisions.
+</details>

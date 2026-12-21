@@ -1,0 +1,565 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Recoil, spread and aiming down sights"
+world: c
+module: c4
+meta: about 90 minutes · after lesson 3-2 · 3 scripts · 5-question quiz · 3 exercises
+lede: "You'll give the rifle a feel: bullets that spread wider when you run or hold the trigger down, a camera that kicks up and sideways in a fixed pattern players can learn to control, and aiming down sights that brings the gun's sights to the centre of the screen, zooms in and steadies the shot. These three systems are most of what makes one shooter feel different from another."
+video: W0AZ-owxCog
+videoNote: "A short procedural recoil tutorial: the camera kicks on each shot and springs back. The CameraRecoil script here uses the same kick-and-recover idea, driven by a pattern."
+more:
+  - Z9oPB828Mh4
+buildsOn:
+  - gun-shooting
+next:
+  href: lessons/ammo-switching/
+  label: "Next: ammo, reloading and weapon data"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Where bullets go, and where you're looking
+
+<Fig name="c4-recoil" wide caption="<b>Left:</b> spread is a cone of possible bullet directions around the crosshair. It's tight when aiming, wider when firing from the hip, wider still when moving, and it grows with each shot in a burst. <b>Right:</b> recoil moves the view itself, shot by shot, in a pattern that's the same every time, so skilled players can learn to pull against it." />
+
+Two different things make a gun hard to control, and it helps to keep them apart:
+
+- **Spread** is randomness. Each bullet leaves in a slightly different direction inside a cone. The player can't control it, only reduce it: stand still, aim down the sights, fire in short bursts.
+- **Recoil** is movement. Each shot kicks the view up (and a little sideways). It's predictable, so players can learn to drag the mouse down against it. That's a skill, and good players are rewarded for it.
+
+A third system, **aiming down sights** (ADS), trades speed for accuracy: the gun comes up to the eye, the view zooms in and both spread and recoil shrink.
+
+This lesson is written for the first-person player from lesson 2-2, holding the weapons from lessons 3-1 and 3-2. The ideas apply to third person too; see the note at the end.
+
+## <span class="sec-tag">Step 1</span>Spread and a Fired event in the gun
+
+The gun needs two additions: a spread cone applied to each shot, and an event announcing each shot so other scripts (recoil, the crosshair, sounds) can react. Here are the parts that change:
+
+```csharp
+[Header("Spread (degrees, half-angle of the cone)")]
+[SerializeField] float hipSpread = 2f;
+[SerializeField] float aimSpread = 0.3f;
+[SerializeField] float spreadPerMetrePerSecond = 0.35f;   // moving makes it worse
+[SerializeField] float bloomPerShot = 0.5f;               // each shot in a burst adds this
+[SerializeField] float maxBloom = 4f;
+[SerializeField] float bloomRecoveryPerSecond = 6f;
+
+public event Action<Gun> Fired;
+public float CurrentSpread { get; private set; }
+public int ShotsInBurst { get; private set; }              // for recoil patterns
+```
+
+And in `Shoot`, after finding the direction from the muzzle to the aim point, it's turned by a random amount inside the cone:
+
+```csharp
+Vector2 jitter = UnityEngine.Random.insideUnitCircle * Mathf.Tan(CurrentSpread * Mathf.Deg2Rad);
+direction = (Quaternion.LookRotation(direction) * new Vector3(jitter.x, jitter.y, 1f)).normalized;
+```
+
+<details>
+<summary>Show the whole updated Gun.cs</summary>
+
+<Script file="Gun.cs" on="each weapon prefab, next to Weapon">
+```csharp
+using System;
+using System.Collections;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+[RequireComponent(typeof(Weapon))]
+public class Gun : MonoBehaviour
+{
+    [Header("Damage")]
+    [SerializeField] float damage = 25f;
+    [SerializeField] float range = 200f;
+    [SerializeField] float falloffStart = 20f;
+    [SerializeField] float falloffEnd = 60f;
+    [SerializeField, Range(0f, 1f)] float minDamageMultiplier = 0.4f;
+    [SerializeField] float impactForce = 4f;
+
+    [Header("Firing")]
+    [SerializeField] float roundsPerMinute = 600f;
+    [SerializeField] bool automatic = true;
+
+    [Header("Spread (degrees, half-angle of the cone)")]
+    [SerializeField] float hipSpread = 2f;
+    [SerializeField] float aimSpread = 0.3f;
+    [SerializeField] float spreadPerMetrePerSecond = 0.35f;
+    [SerializeField] float bloomPerShot = 0.5f;
+    [SerializeField] float maxBloom = 4f;
+    [SerializeField] float bloomRecoveryPerSecond = 6f;
+
+    [Header("Ammo")]
+    [SerializeField] int magazineSize = 30;
+    [SerializeField] int startingReserve = 120;
+    [SerializeField] float reloadSeconds = 1.6f;
+
+    [Header("What can be hit")]
+    [Tooltip("Leave out the Player layer so you never shoot yourself.")]
+    [SerializeField] LayerMask hitMask = ~0;
+
+    [Header("Effects")]
+    [SerializeField] ParticleSystem muzzleFlash;
+    [SerializeField] GameObject impactPrefab;
+    [SerializeField] Tracer tracerPrefab;
+    [SerializeField] AudioSource audioSource;
+    [SerializeField] AudioClip shotClip, reloadClip, emptyClip;
+
+    public int AmmoInMagazine { get; private set; }
+    public int ReserveAmmo { get; private set; }
+    public int MagazineSize => magazineSize;
+    public bool IsReloading { get; private set; }
+    public float CurrentSpread { get; private set; }
+    public int ShotsInBurst { get; private set; }
+
+    public event Action<Gun> AmmoChanged;
+    public event Action<RaycastHit> HitSomething;
+    public event Action<Gun> Fired;
+
+    Weapon weapon;
+    WeaponHolder holder;
+    CharacterController ownerController;
+    Camera aimCamera;
+    InputAction attackAction, reloadAction;
+    float nextShotTime;
+    float bloom;
+    float lastShotTime = -999f;
+
+    void Awake()
+    {
+        weapon = GetComponent<Weapon>();
+        AmmoInMagazine = magazineSize;
+        ReserveAmmo = startingReserve;
+    }
+
+    void Start()
+    {
+        aimCamera = Camera.main;
+        holder = GetComponentInParent<WeaponHolder>();
+        ownerController = GetComponentInParent<CharacterController>();
+        attackAction = InputSystem.actions.FindAction("Attack");
+        reloadAction = InputSystem.actions.FindAction("Reload");
+    }
+
+    void OnEnable()
+    {
+        AmmoChanged?.Invoke(this);
+    }
+
+    void OnDisable()
+    {
+        StopAllCoroutines();
+        IsReloading = false;
+    }
+
+    void Update()
+    {
+        UpdateSpread();
+        if (IsReloading) return;
+
+        if (reloadAction != null && reloadAction.WasPressedThisFrame() && CanReload())
+        {
+            StartCoroutine(Reload());
+            return;
+        }
+
+        bool trigger = automatic ? attackAction.IsPressed() : attackAction.WasPressedThisFrame();
+        if (!trigger || Time.time < nextShotTime) return;
+
+        if (AmmoInMagazine <= 0)
+        {
+            if (attackAction.WasPressedThisFrame() && emptyClip != null) audioSource.PlayOneShot(emptyClip);
+            if (CanReload()) StartCoroutine(Reload());
+            return;
+        }
+
+        nextShotTime = Time.time + 60f / roundsPerMinute;
+        Shoot();
+    }
+
+    void UpdateSpread()
+    {
+        // Bloom recovers while not firing; the burst count resets after a short pause.
+        bloom = Mathf.MoveTowards(bloom, 0f, bloomRecoveryPerSecond * Time.deltaTime);
+        if (Time.time - lastShotTime > 0.25f) ShotsInBurst = 0;
+
+        bool aiming = holder != null && holder.IsAiming;
+        float moving = ownerController != null ? new Vector3(ownerController.velocity.x, 0f, ownerController.velocity.z).magnitude : 0f;
+        float baseSpread = aiming ? aimSpread : hipSpread;
+        float movePenalty = moving * spreadPerMetrePerSecond * (aiming ? 0.5f : 1f);
+        CurrentSpread = baseSpread + movePenalty + bloom;
+    }
+
+    void Shoot()
+    {
+        AmmoInMagazine--;
+        ShotsInBurst++;
+        lastShotTime = Time.time;
+        AmmoChanged?.Invoke(this);
+        if (muzzleFlash != null) muzzleFlash.Play();
+        if (shotClip != null) audioSource.PlayOneShot(shotClip);
+
+        // 1. What is under the crosshair?
+        Ray aimRay = aimCamera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+        Vector3 aimPoint = Physics.Raycast(aimRay, out RaycastHit aimHit, range, hitMask, QueryTriggerInteraction.Ignore)
+            ? aimHit.point
+            : aimRay.GetPoint(range);
+
+        // 2. From the muzzle toward it, turned by a random amount inside the spread cone.
+        Vector3 origin = weapon.Muzzle.position;
+        Vector3 direction = (aimPoint - origin).normalized;
+        Vector2 jitter = UnityEngine.Random.insideUnitCircle * Mathf.Tan(CurrentSpread * Mathf.Deg2Rad);
+        direction = (Quaternion.LookRotation(direction) * new Vector3(jitter.x, jitter.y, 1f)).normalized;
+        Vector3 end = origin + direction * range;
+
+        if (Physics.Raycast(origin, direction, out RaycastHit hit, range, hitMask, QueryTriggerInteraction.Ignore))
+        {
+            end = hit.point;
+            ApplyHit(hit, direction);
+        }
+
+        if (tracerPrefab != null) Instantiate(tracerPrefab).Show(origin, end);
+
+        // 3. This shot makes the next one less accurate, and tells listeners (recoil).
+        bloom = Mathf.Min(maxBloom, bloom + bloomPerShot);
+        Fired?.Invoke(this);
+    }
+
+    void ApplyHit(RaycastHit hit, Vector3 direction)
+    {
+        float amount = damage * FalloffMultiplier(hit.distance);
+        IDamageable target = hit.collider.GetComponentInParent<IDamageable>();
+        if (target != null) target.TakeDamage(new DamageInfo(amount, hit.point, direction, transform.root.gameObject));
+        if (hit.rigidbody != null) hit.rigidbody.AddForceAtPosition(direction * impactForce, hit.point, ForceMode.Impulse);
+        if (impactPrefab != null)
+        {
+            GameObject fx = Instantiate(impactPrefab, hit.point + hit.normal * 0.01f, Quaternion.LookRotation(hit.normal));
+            Destroy(fx, 2f);
+        }
+        HitSomething?.Invoke(hit);
+    }
+
+    float FalloffMultiplier(float distance)
+    {
+        if (distance <= falloffStart) return 1f;
+        return Mathf.Lerp(1f, minDamageMultiplier, Mathf.InverseLerp(falloffStart, falloffEnd, distance));
+    }
+
+    bool CanReload() => AmmoInMagazine < magazineSize && ReserveAmmo > 0;
+
+    IEnumerator Reload()
+    {
+        IsReloading = true;
+        if (reloadClip != null) audioSource.PlayOneShot(reloadClip);
+        yield return new WaitForSeconds(reloadSeconds);
+
+        int taken = Mathf.Min(magazineSize - AmmoInMagazine, ReserveAmmo);
+        AmmoInMagazine += taken;
+        ReserveAmmo -= taken;
+        IsReloading = false;
+        AmmoChanged?.Invoke(this);
+    }
+}
+```
+</Script>
+
+</details>
+
+Replace your `Gun.cs` with it. Nothing else changes: the gun still fires from the muzzle at the crosshair, but now with a cone that depends on what you're doing.
+
+## <span class="sec-tag">Step 2</span>Camera recoil
+
+Recoil needs a place to rotate the view without fighting the mouse-look script. The first-person controller from lesson 2-2 sets the pitch of `CameraHolder` every frame, so add one more object between it and the camera:
+
+<Steps title="Add a recoil pivot">
+
+1. Select the **Main Camera** under `CameraHolder`. Create an empty child of `CameraHolder` called `RecoilPivot` at local `0, 0, 0`, and drag the Main Camera under it (keeping its local position and rotation zero).
+2. Add the script below to `RecoilPivot`, and drag the player's **WeaponHolder** into it.
+
+</Steps>
+
+<Script file="CameraRecoil.cs" on="RecoilPivot, between the CameraHolder and the camera">
+```csharp
+using UnityEngine;
+
+public class CameraRecoil : MonoBehaviour
+{
+    [SerializeField] WeaponHolder weapons;
+
+    [Tooltip("Kick per shot, in degrees: x = sideways (right is +), y = up. The last entry repeats.")]
+    [SerializeField] Vector2[] pattern =
+    {
+        new Vector2(0f, 1.2f), new Vector2(0.1f, 1.2f), new Vector2(-0.2f, 1.1f), new Vector2(-0.4f, 1f),
+        new Vector2(-0.5f, 0.9f), new Vector2(-0.3f, 0.8f), new Vector2(0.3f, 0.7f), new Vector2(0.6f, 0.6f),
+        new Vector2(0.5f, 0.5f), new Vector2(-0.4f, 0.4f),
+    };
+    [Tooltip("Random extra per shot, so it isn't robotic.")]
+    [SerializeField] float randomness = 0.1f;
+    [SerializeField, Range(0f, 1f)] float aimingMultiplier = 0.6f;
+    [Tooltip("How fast the view snaps to the kicked position.")]
+    [SerializeField] float snappiness = 25f;
+    [Tooltip("How fast the kick wears off, in degrees per second.")]
+    [SerializeField] float returnSpeed = 6f;
+
+    Vector2 target;      // where recoil wants the view (pitch up, yaw right), in degrees
+    Vector2 current;
+    Gun gun;
+
+    void OnEnable()
+    {
+        weapons.WeaponChanged += OnWeaponChanged;
+        if (weapons.Current != null) OnWeaponChanged(weapons.Current);
+    }
+
+    void OnDisable()
+    {
+        weapons.WeaponChanged -= OnWeaponChanged;
+        if (gun != null) gun.Fired -= OnFired;
+    }
+
+    void OnWeaponChanged(Weapon weapon)
+    {
+        if (gun != null) gun.Fired -= OnFired;
+        gun = weapon.GetComponent<Gun>();          // may be null: a launcher has no Gun
+        if (gun != null) gun.Fired += OnFired;
+    }
+
+    void OnFired(Gun firedGun)
+    {
+        int index = Mathf.Min(firedGun.ShotsInBurst - 1, pattern.Length - 1);
+        Vector2 kick = pattern[Mathf.Max(0, index)] + Random.insideUnitCircle * randomness;
+        if (weapons.IsAiming) kick *= aimingMultiplier;
+        target += kick;
+    }
+
+    void LateUpdate()
+    {
+        // The kick fades away, and the view follows it quickly but not instantly.
+        target = Vector2.MoveTowards(target, Vector2.zero, returnSpeed * Time.deltaTime);
+        current = Vector2.Lerp(current, target, 1f - Mathf.Exp(-snappiness * Time.deltaTime));
+        transform.localRotation = Quaternion.Euler(-current.y, current.x, 0f);   // negative x pitch is up
+    }
+}
+```
+</Script>
+
+Play and hold the trigger against a wall. The view climbs and wanders left, then right; the impacts follow the view. Now try again, pulling the mouse down and a little right as you fire: the shots stay in a tight group. Let go, and the view eases back to where you started.
+
+## <span class="sec-tag">Step 3</span>Aiming down sights
+
+<Steps title="Give each weapon a sight point">
+
+1. Open each weapon prefab. Add an empty child named exactly `Sight`, placed where your eye would look along the gun: just behind the rear sight, on the line of the barrel. Its rotation should match the weapon's (Z along the barrel).
+2. In the first-person setup from lesson 3-1, the weapons hang from `ViewSocket` under the camera. Select `ViewSocket` and add the script below to it, with **Weapons** set to the player's `WeaponHolder` and **View Camera** set to the Main Camera.
+
+</Steps>
+
+<Script file="AimDownSights.cs" on="ViewSocket, under the first-person camera">
+```csharp
+using UnityEngine;
+
+public class AimDownSights : MonoBehaviour
+{
+    [SerializeField] WeaponHolder weapons;
+    [SerializeField] Camera viewCamera;
+    [SerializeField] float hipFieldOfView = 70f;
+    [SerializeField] float aimFieldOfView = 50f;
+    [Tooltip("Seconds to raise the gun to the eye.")]
+    [SerializeField] float aimTime = 0.18f;
+    [Tooltip("How far in front of the camera the sight sits when aiming, in metres.")]
+    [SerializeField] float sightDistance = 0.18f;
+
+    public float AimAmount { get; private set; }     // 0 hip .. 1 fully aimed
+    // Multiply mouse-look by this so aiming feels steady at the zoomed field of view.
+    public float SensitivityMultiplier => Mathf.Lerp(1f, aimFieldOfView / hipFieldOfView, AimAmount);
+
+    Vector3 hipLocalPosition;
+    Vector3 velocity;
+    Transform sight;
+
+    void Awake()
+    {
+        hipLocalPosition = transform.localPosition;
+    }
+
+    void OnEnable()  { weapons.WeaponChanged += OnWeaponChanged; }
+    void OnDisable() { weapons.WeaponChanged -= OnWeaponChanged; }
+
+    void Start()
+    {
+        if (weapons.Current != null) OnWeaponChanged(weapons.Current);
+    }
+
+    void OnWeaponChanged(Weapon weapon)
+    {
+        sight = weapon.transform.Find("Sight");
+    }
+
+    void LateUpdate()
+    {
+        bool aiming = weapons.IsAiming && sight != null;
+        AimAmount = Mathf.MoveTowards(AimAmount, aiming ? 1f : 0f, Time.deltaTime / aimTime);
+        float t = Mathf.SmoothStep(0f, 1f, AimAmount);
+
+        // Where must this object be for the sight to sit on the screen's centre line?
+        Vector3 aimLocalPosition = hipLocalPosition;
+        if (sight != null)
+        {
+            Vector3 sightGoal = viewCamera.transform.position + viewCamera.transform.forward * sightDistance;
+            Vector3 worldOffset = sightGoal - sight.position;
+            aimLocalPosition = transform.localPosition + transform.parent.InverseTransformVector(worldOffset);
+        }
+
+        Vector3 wanted = Vector3.Lerp(hipLocalPosition, aimLocalPosition, t);
+        transform.localPosition = Vector3.SmoothDamp(transform.localPosition, wanted, ref velocity, 0.03f);
+
+        viewCamera.fieldOfView = Mathf.Lerp(hipFieldOfView, aimFieldOfView, t);
+    }
+}
+```
+</Script>
+
+Fill in the fields and play. Hold the **Aim** action (right mouse button, from lesson 3-1): the gun rises so you look straight down its sights, the view zooms, the crosshair's job is done by the sights, and the spread tightens to the aimed value. Let go and it drops back to the hip.
+
+To make aiming feel steady, multiply the mouse-look input in your first-person controller by `SensitivityMultiplier`. Exercise 1 shows where.
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### A random direction inside a cone
+
+`Random.insideUnitCircle` picks a point inside a circle of radius 1, evenly. Multiplying by `tan(spread)` scales it so that, one unit ahead, it's the right size for the cone's angle. `new Vector3(x, y, 1)` is that point one unit in front, in a space whose forward is the aim direction, and `Quaternion.LookRotation(direction) * …` turns that space to face the real aim. Normalising gives the shot's direction. The full name `UnityEngine.Random` is used because `Gun.cs` also has `using System;`, which has its own `Random`.
+
+### Bloom
+
+Each shot adds `bloomPerShot` to the spread, up to `maxBloom`, and it recovers at `bloomRecoveryPerSecond` whenever you're not firing. Hold the trigger and the cone opens; tap in bursts and it stays tight. That one rule teaches players good habits without a tutorial.
+
+### The recoil pattern
+
+`ShotsInBurst` counts shots since the trigger was last released (or since a short pause). Recoil uses it to pick the next kick from `pattern`, so the tenth shot of every spray kicks the same way. The kick is added to a **target** angle, which wears off over time; the actual view angle follows the target quickly with exponential smoothing (`1 - exp(-k·dt)`), which behaves the same at any frame rate.
+
+### Why a separate pivot
+
+The mouse-look script owns `CameraHolder`'s rotation and sets it every frame. If recoil rotated the same object, one would overwrite the other. A child pivot means the two rotations simply combine: look rotation from the parent, recoil offset from the child. The same idea (a separate transform per effect) is how head bob, weapon sway and camera shake are usually stacked.
+
+### Aiming the sight
+
+`AimDownSights` doesn't store a hand-made "aimed position" per weapon. Each frame, it measures where the `Sight` point is and where it *should* be (a few centimetres in front of the camera, on its centre line), and moves its own object by that difference, converted into its parent's local space with `InverseTransformVector`. Because it's measured, any weapon with a `Sight` child lines up exactly, and switching weapons needs no extra setup.
+
+### Field of view and sensitivity
+
+Zooming is just a smaller `fieldOfView`. But mouse movement turns the view by the same angle as before, which looks much faster when zoomed in. Scaling the look sensitivity by the ratio of the two fields of view keeps the movement on screen feeling the same. Most shooters offer this as an option, often called *zoom sensitivity*.
+
+<Callout kind="core" title="Third person">
+In third person, spread works unchanged. For recoil, rotate the player's aim (the camera's orbit) instead of a pivot: with a Cinemachine camera driven by an Input Axis Controller, add the kick to its look axes, or move the aim target from lesson 3-1 up and back down. For aiming, switch to a closer over-the-shoulder Cinemachine camera with a lower field of view by priority (lesson 1-8), and blend the aim rig in, as lesson 3-1 already does.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Recoil does nothing | `CameraRecoil` is on the same object the look script rotates | Put it on a separate child pivot |
+| The view jumps back instantly after firing | `returnSpeed` far too high | Lower it so the kick wears off over a second or so |
+| Bullets ignore recoil and hit the old spot | The aim ray uses a camera that isn't under the pivot | Make sure the camera used for aiming is the child of `RecoilPivot` |
+| Aiming shows the gun off-centre | The `Sight` point isn't on the barrel's line, or is named differently | Name it exactly `Sight`; place it on the line through the sights |
+| The gun jitters while aiming | Walking animations or sway move the sight | Reduce bob and sway while `AimAmount` is high (exercise 2) |
+| Spread never shrinks | The holder isn't found, so `IsAiming` is never seen | The weapon must be a child of the object with `WeaponHolder` |
+| `Random` is ambiguous | Both `System` and `UnityEngine` have one | Write `UnityEngine.Random` |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What is the difference between spread and recoil?', o:['They are the same thing','Spread randomises each bullet\'s direction; recoil moves the view in a predictable way','Spread only affects shotguns','Recoil is random and spread is fixed'], a:1, w:'Players cannot control spread, only reduce it. Recoil is predictable, so it can be learned and countered.'},
+  {q:'Why does bloom grow with each shot and recover over time?', o:['To use more ammo','To reward short controlled bursts over holding the trigger','To make reloading faster','It is required by the Input System'], a:1, w:'Long sprays become inaccurate; short bursts stay tight, which teaches good habits.'},
+  {q:'Why does CameraRecoil rotate a separate RecoilPivot instead of the CameraHolder?', o:['Pivots are faster','The look script sets CameraHolder every frame and would overwrite recoil','Cameras cannot be rotated','Recoil must be applied in world space'], a:1, w:'Two scripts writing the same rotation fight. A child pivot lets look and recoil combine.'},
+  {q:'How does AimDownSights know where to put each weapon?', o:['Each weapon stores a hand-made aimed position','It measures the Sight point and moves by the difference to the screen centre line','It uses the Animator','It always uses the same position'], a:1, w:'Measuring where the sight is versus where it should be lines up any weapon with a Sight child.'},
+  {q:'Why scale mouse sensitivity while aiming?', o:['To make aiming harder','A smaller field of view makes the same turn look faster on screen, so sensitivity is reduced to match','The Input System requires it','To save performance'], a:1, w:'Scaling by the field-of-view ratio keeps the on-screen movement feeling the same when zoomed in.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Steady aim
+
+Use `AimDownSights.SensitivityMultiplier` in the first-person controller from lesson 2-2.
+
+<details>
+<summary>Show a solution</summary>
+
+Give the controller an optional reference and scale the look input where it's read:
+
+```csharp
+[SerializeField] AimDownSights ads;   // optional
+
+// where the look input is turned into yaw and pitch:
+Vector2 look = lookAction.ReadValue<Vector2>() * mouseSensitivity;
+if (ads != null) look *= ads.SensitivityMultiplier;
+```
+
+With a 70° hip view and 50° aimed, the multiplier at full aim is about 0.71.
+</details>
+
+### 2. A crosshair that shows the spread
+
+Draw four lines around the screen's centre whose distance from it matches `Gun.CurrentSpread`, and hide them while aiming.
+
+<details>
+<summary>Show a solution</summary>
+
+Convert the angle to pixels: at the screen's vertical field of view, `tan(spread) / tan(fov / 2)` is the fraction of half the screen height.
+
+```csharp
+public class SpreadCrosshair : MonoBehaviour
+{
+    [SerializeField] WeaponHolder weapons;
+    [SerializeField] Camera viewCamera;
+
+    void OnGUI()
+    {
+        Gun gun = weapons.Current != null ? weapons.Current.GetComponent<Gun>() : null;
+        if (gun == null || weapons.IsAiming) return;
+
+        float fraction = Mathf.Tan(gun.CurrentSpread * Mathf.Deg2Rad) / Mathf.Tan(viewCamera.fieldOfView * 0.5f * Mathf.Deg2Rad);
+        float gap = 4f + fraction * Screen.height * 0.5f;
+        Vector2 c = new Vector2(Screen.width / 2f, Screen.height / 2f);
+        GUI.Box(new Rect(c.x - 1, c.y - gap - 10, 2, 10), GUIContent.none);   // top
+        GUI.Box(new Rect(c.x - 1, c.y + gap, 2, 10), GUIContent.none);        // bottom
+        GUI.Box(new Rect(c.x - gap - 10, c.y - 1, 10, 2), GUIContent.none);   // left
+        GUI.Box(new Rect(c.x + gap, c.y - 1, 10, 2), GUIContent.none);        // right
+    }
+}
+```
+
+The lines now spread apart as you run or spray, which tells players exactly when they're accurate. Lesson 5-3 rebuilds this with real UI.
+</details>
+
+### 3. A sniper scope
+
+Make a sniper rifle whose aiming zooms to 15° and shows a black scope overlay instead of the gun.
+
+<details>
+<summary>Show a solution</summary>
+
+Give `AimDownSights` a per-weapon override by reading a small component from the current weapon:
+
+```csharp
+public class ScopeSettings : MonoBehaviour
+{
+    public float aimFieldOfView = 15f;
+    public GameObject overlay;          // a full-screen UI image with a round hole
+}
+
+// in AimDownSights.OnWeaponChanged:
+scope = weapon.GetComponent<ScopeSettings>();
+
+// in LateUpdate:
+float aimFov = scope != null ? scope.aimFieldOfView : aimFieldOfView;
+viewCamera.fieldOfView = Mathf.Lerp(hipFieldOfView, aimFov, t);
+bool scoped = scope != null && AimAmount > 0.95f;
+if (scope != null && scope.overlay != null) scope.overlay.SetActive(scoped);
+weapons.Current.gameObject.SetActive(!scoped);   // hide the gun model behind the overlay
+```
+
+Hiding the weapon's GameObject also switches off its `Gun`, so keep the scope overlay as a separate render toggle instead: switch off the weapon's renderers (`GetComponentsInChildren<Renderer>()`) rather than the whole object. Lower `SensitivityMultiplier` follows automatically from the smaller field of view.
+</details>

@@ -1,0 +1,874 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Ammo, reloading and weapon switching"
+world: c
+module: c5
+meta: about 90 minutes · after lesson 3-4 · 8 scripts · 5-question quiz · 3 exercises
+lede: "So far every number about the rifle lives inside Gun.cs. You'll move them into data assets, so a rifle, a pistol and a shotgun are three files you tune in the Inspector rather than three scripts. Then you'll give the player a pocket of ammo shared between guns, reloads that take ammo from it, fire modes (single, burst, automatic), number keys and the scroll wheel to switch, and pickups that top the pocket up."
+video: bqNW08Tac0Y
+videoNote: "Dave builds many kinds of gun from one script with settings for spread, burst and pellets. This lesson goes one step further and moves those settings into ScriptableObject assets."
+more:
+  - cqHNo8um59U
+buildsOn:
+  - recoil-aiming
+next:
+  href: lessons/hit-effects/
+  label: "Next: hit effects, impacts, decals and sound"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Data, guns and a pocket of ammo
+
+<Fig name="c5-ammo" wide caption="Each weapon's numbers live in a <b>WeaponData</b> asset. The <b>Gun</b> on the weapon prefab reads them and keeps its own magazine. Spare rounds live on the player in an <b>AmmoInventory</b>, counted per <b>AmmoType</b>, so a reload takes from there and a pickup adds to it." />
+
+Three ideas carry this lesson:
+
+- **Data is not behaviour.** How a gun fires is code; *how fast, how hard and how many* is data. Putting data in a **ScriptableObject** asset means one `Gun.cs` serves every weapon, a designer can tune a weapon without opening code, and changing an asset during Play Mode keeps the change.
+- **Ammo belongs to the player, not the gun.** A rifle and a carbine can share rifle rounds. A pickup tops up the pocket, not a particular gun. The magazine is the only ammo that stays with the gun.
+- **Switching is a state change.** Swapping weapons cancels a reload, waits a moment while the new gun is raised, and remembers the last weapon for a quick swap.
+
+## <span class="sec-tag">Step 1</span>Ammo types and weapon data
+
+<Script file="AmmoType.cs" on="nothing: it makes an asset type">
+```csharp
+using UnityEngine;
+
+[CreateAssetMenu(fileName = "NewAmmo", menuName = "Play Mode/Ammo Type")]
+public class AmmoType : ScriptableObject
+{
+    public string displayName = "Rifle rounds";
+    [Tooltip("The most the player can carry.")]
+    [Min(0)] public int maxCarry = 210;
+}
+```
+</Script>
+
+<Script file="WeaponData.cs" on="nothing: it makes an asset type">
+```csharp
+using UnityEngine;
+
+public enum FireMode { Semi, Burst, Auto }
+
+[CreateAssetMenu(fileName = "NewWeapon", menuName = "Play Mode/Weapon Data")]
+public class WeaponData : ScriptableObject
+{
+    [Header("Shown to the player")]
+    public string displayName = "Rifle";
+    public Sprite icon;
+
+    [Header("Firing")]
+    [Tooltip("The modes this weapon can switch between. The first is the starting mode.")]
+    public FireMode[] fireModes = { FireMode.Auto, FireMode.Semi };
+    public float roundsPerMinute = 600f;
+    [Min(1)] public int burstCount = 3;
+    [Tooltip("Pause after a burst before the next one can start.")]
+    public float burstCooldown = 0.25f;
+    [Tooltip("More than 1 for a shotgun. Each pellet does the damage below.")]
+    [Min(1)] public int pelletsPerShot = 1;
+
+    [Header("Damage (per pellet)")]
+    public float damage = 25f;
+    public float range = 200f;
+    public float falloffStart = 20f;
+    public float falloffEnd = 60f;
+    [Range(0f, 1f)] public float minDamageMultiplier = 0.4f;
+    public float impactForce = 4f;
+
+    [Header("Spread (degrees, half-angle of the cone)")]
+    public float hipSpread = 2f;
+    public float aimSpread = 0.3f;
+    public float spreadPerMetrePerSecond = 0.35f;
+    public float bloomPerShot = 0.5f;
+    public float maxBloom = 4f;
+    public float bloomRecoveryPerSecond = 6f;
+
+    [Header("Ammo")]
+    public AmmoType ammoType;
+    [Min(1)] public int magazineSize = 30;
+    [Tooltip("Reload with rounds still in the magazine.")]
+    public float reloadSeconds = 1.6f;
+    [Tooltip("Reload from empty: usually longer, the bolt has to be worked too.")]
+    public float emptyReloadSeconds = 2.1f;
+    [Tooltip("Time to raise the weapon after switching to it.")]
+    public float equipSeconds = 0.35f;
+
+    void OnValidate()
+    {
+        // Runs in the editor whenever a value changes: keep the asset sensible.
+        if (fireModes == null || fireModes.Length == 0) fireModes = new[] { FireMode.Semi };
+        falloffEnd = Mathf.Max(falloffEnd, falloffStart);
+        emptyReloadSeconds = Mathf.Max(emptyReloadSeconds, reloadSeconds);
+    }
+}
+```
+</Script>
+
+<Steps title="Make the assets">
+
+1. Make a folder `Assets/Data/Weapons`. In it, **right-click → Create → Play Mode → Ammo Type** three times: `RifleRounds` (max 210), `PistolRounds` (max 96) and `Shells` (max 32).
+2. **Right-click → Create → Play Mode → Weapon Data** three times, and fill them in from the table below. Set each one's **Ammo Type**.
+
+</Steps>
+
+| | Rifle | Pistol | Shotgun |
+|---|---|---|---|
+| Fire modes | Auto, Burst, Semi | Semi | Semi |
+| Rounds per minute | 600 | 400 | 70 |
+| Pellets per shot | 1 | 1 | 8 |
+| Damage | 25 | 30 | 12 |
+| Falloff start / end | 20 / 60 | 12 / 40 | 6 / 20 |
+| Hip / aim spread | 2 / 0.3 | 1.5 / 0.4 | 6 / 4 |
+| Ammo type | RifleRounds | PistolRounds | Shells |
+| Magazine | 30 | 12 | 6 |
+| Reload / empty reload | 1.6 / 2.1 | 1.2 / 1.5 | 2.4 / 2.8 |
+| Equip seconds | 0.35 | 0.2 | 0.45 |
+
+The shotgun fires 8 pellets of 12 damage in a 6° cone: up to 96 close up, little at range because the pellets spread apart. That's what makes it feel like a shotgun, and it's all data.
+
+## <span class="sec-tag">Step 2</span>The player's ammo pocket
+
+<Script file="AmmoInventory.cs" on="the player">
+```csharp
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+public class AmmoInventory : MonoBehaviour
+{
+    [Serializable]
+    public struct Stock
+    {
+        public AmmoType type;
+        public int amount;
+    }
+
+    [SerializeField] Stock[] startingAmmo;
+
+    public event Action<AmmoType, int> Changed;
+
+    readonly Dictionary<AmmoType, int> counts = new Dictionary<AmmoType, int>();
+
+    void Awake()
+    {
+        foreach (Stock stock in startingAmmo)
+        {
+            if (stock.type != null) counts[stock.type] = Mathf.Clamp(stock.amount, 0, stock.type.maxCarry);
+        }
+    }
+
+    public int Get(AmmoType type)
+    {
+        return type != null && counts.TryGetValue(type, out int count) ? count : 0;
+    }
+
+    /// Adds up to the type's maximum. Returns how many were actually added.
+    public int Add(AmmoType type, int amount)
+    {
+        if (type == null || amount <= 0) return 0;
+        int have = Get(type);
+        int added = Mathf.Min(amount, type.maxCarry - have);
+        if (added <= 0) return 0;
+
+        counts[type] = have + added;
+        Changed?.Invoke(type, have + added);
+        return added;
+    }
+
+    /// Takes up to `wanted`. Returns how many were actually taken.
+    public int Take(AmmoType type, int wanted)
+    {
+        int have = Get(type);
+        int taken = Mathf.Min(have, Mathf.Max(0, wanted));
+        if (taken == 0) return 0;
+
+        counts[type] = have - taken;
+        Changed?.Invoke(type, have - taken);
+        return taken;
+    }
+}
+```
+</Script>
+
+Add it to the player and fill **Starting Ammo** with, for example, 90 rifle rounds, 36 pistol rounds and 12 shells.
+
+## <span class="sec-tag">Step 3</span>Gun.cs reads its data
+
+The gun loses its long list of numbers and gains one field, **Data**. The visual and sound parts stay on the prefab, because they belong to that particular model. What's new:
+
+- **Fire modes.** `Semi` fires once per press, `Auto` while held, `Burst` fires `burstCount` shots per press from a coroutine. A **FireMode** action cycles through the modes the asset allows.
+- **Pellets.** Each shot fires `pelletsPerShot` rays, each with its own random spread.
+- **Ammo from the pocket.** A reload takes from `AmmoInventory` only when it finishes, so a reload cut short by switching costs nothing. A gun with no inventory above it (an enemy's, say) has unlimited reserve.
+- **Two reload times**, and an **equip delay** before a freshly drawn gun can fire.
+
+<details>
+<summary>Show the whole Gun.cs (replaces the one from lesson 3-4)</summary>
+
+<Script file="Gun.cs" on="each weapon prefab, next to Weapon">
+```csharp
+using System;
+using System.Collections;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+[RequireComponent(typeof(Weapon))]
+public class Gun : MonoBehaviour
+{
+    [SerializeField] WeaponData data;
+
+    [Header("What can be hit")]
+    [Tooltip("Leave out the Player layer so you never shoot yourself.")]
+    [SerializeField] LayerMask hitMask = ~0;
+
+    [Header("Effects (they belong to this model)")]
+    [SerializeField] ParticleSystem muzzleFlash;
+    [SerializeField] GameObject impactPrefab;
+    [SerializeField] Tracer tracerPrefab;
+    [SerializeField] AudioSource audioSource;
+    [SerializeField] AudioClip shotClip, reloadClip, emptyClip, equipClip;
+
+    public WeaponData Data => data;
+    public int AmmoInMagazine { get; private set; }
+    public int MagazineSize => data.magazineSize;
+    public int ReserveAmmo => ammo != null ? ammo.Get(data.ammoType) : 0;
+    public bool UnlimitedReserve => ammo == null;
+    public bool IsReloading { get; private set; }
+    public bool IsReady => Time.time >= readyTime && !IsReloading;
+    public FireMode CurrentFireMode => data.fireModes[fireModeIndex];
+    public float CurrentSpread { get; private set; }
+    public int ShotsInBurst { get; private set; }
+
+    public event Action<Gun> AmmoChanged;
+    public event Action<Gun> FireModeChanged;
+    public event Action<RaycastHit> HitSomething;
+    public event Action<Gun> Fired;
+
+    Weapon weapon;
+    WeaponHolder holder;
+    CharacterController ownerController;
+    AmmoInventory ammo;
+    Camera aimCamera;
+    InputAction attackAction, reloadAction, fireModeAction;
+    float nextShotTime, readyTime, bloom;
+    float lastShotTime = -999f;
+    int fireModeIndex;
+    bool bursting;
+
+    void Awake()
+    {
+        weapon = GetComponent<Weapon>();
+        AmmoInMagazine = data.magazineSize;
+    }
+
+    void Start()
+    {
+        aimCamera = Camera.main;
+        holder = GetComponentInParent<WeaponHolder>();
+        ownerController = GetComponentInParent<CharacterController>();
+        ammo = GetComponentInParent<AmmoInventory>();
+        if (ammo != null) ammo.Changed += OnPocketChanged;
+
+        attackAction = InputSystem.actions.FindAction("Attack");
+        reloadAction = InputSystem.actions.FindAction("Reload");
+        fireModeAction = InputSystem.actions.FindAction("FireMode");   // add it, see below
+        AmmoChanged?.Invoke(this);
+    }
+
+    void OnDestroy()
+    {
+        if (ammo != null) ammo.Changed -= OnPocketChanged;
+    }
+
+    void OnPocketChanged(AmmoType type, int count)
+    {
+        if (type == data.ammoType) AmmoChanged?.Invoke(this);
+    }
+
+    void OnEnable()
+    {
+        // Just drawn: the weapon can't fire until it has been raised.
+        readyTime = Time.time + data.equipSeconds;
+        if (equipClip != null && audioSource != null) audioSource.PlayOneShot(equipClip);
+        AmmoChanged?.Invoke(this);
+    }
+
+    void OnDisable()
+    {
+        // Switched away: a reload or burst in progress is cancelled.
+        StopAllCoroutines();
+        IsReloading = false;
+        bursting = false;
+    }
+
+    void Update()
+    {
+        UpdateSpread();
+        if (Time.time < readyTime || IsReloading || bursting) return;
+
+        if (fireModeAction != null && fireModeAction.WasPressedThisFrame() && data.fireModes.Length > 1)
+        {
+            fireModeIndex = (fireModeIndex + 1) % data.fireModes.Length;
+            FireModeChanged?.Invoke(this);
+        }
+
+        if (reloadAction != null && reloadAction.WasPressedThisFrame() && CanReload())
+        {
+            StartCoroutine(Reload());
+            return;
+        }
+
+        FireMode mode = CurrentFireMode;
+        bool trigger = mode == FireMode.Auto ? attackAction.IsPressed() : attackAction.WasPressedThisFrame();
+        if (!trigger || Time.time < nextShotTime) return;
+
+        if (AmmoInMagazine <= 0)
+        {
+            if (attackAction.WasPressedThisFrame() && emptyClip != null) audioSource.PlayOneShot(emptyClip);
+            if (CanReload()) StartCoroutine(Reload());
+            return;
+        }
+
+        if (mode == FireMode.Burst)
+        {
+            StartCoroutine(Burst());
+        }
+        else
+        {
+            nextShotTime = Time.time + 60f / data.roundsPerMinute;
+            Shoot();
+        }
+    }
+
+    IEnumerator Burst()
+    {
+        bursting = true;
+        var gap = new WaitForSeconds(60f / data.roundsPerMinute);
+        for (int i = 0; i < data.burstCount && AmmoInMagazine > 0; i++)
+        {
+            Shoot();
+            yield return gap;
+        }
+        nextShotTime = Time.time + data.burstCooldown;
+        bursting = false;
+    }
+
+    void UpdateSpread()
+    {
+        bloom = Mathf.MoveTowards(bloom, 0f, data.bloomRecoveryPerSecond * Time.deltaTime);
+        if (Time.time - lastShotTime > 0.25f) ShotsInBurst = 0;
+
+        bool aiming = holder != null && holder.IsAiming;
+        float moving = ownerController != null ? new Vector3(ownerController.velocity.x, 0f, ownerController.velocity.z).magnitude : 0f;
+        float baseSpread = aiming ? data.aimSpread : data.hipSpread;
+        float movePenalty = moving * data.spreadPerMetrePerSecond * (aiming ? 0.5f : 1f);
+        CurrentSpread = baseSpread + movePenalty + bloom;
+    }
+
+    void Shoot()
+    {
+        AmmoInMagazine--;
+        ShotsInBurst++;
+        lastShotTime = Time.time;
+        AmmoChanged?.Invoke(this);
+        if (muzzleFlash != null) muzzleFlash.Play();
+        if (shotClip != null) audioSource.PlayOneShot(shotClip);
+
+        Ray aimRay = aimCamera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+        Vector3 aimPoint = Physics.Raycast(aimRay, out RaycastHit aimHit, data.range, hitMask, QueryTriggerInteraction.Ignore)
+            ? aimHit.point
+            : aimRay.GetPoint(data.range);
+
+        Vector3 origin = weapon.Muzzle.position;
+        Quaternion aim = Quaternion.LookRotation((aimPoint - origin).normalized);
+        float coneSize = Mathf.Tan(CurrentSpread * Mathf.Deg2Rad);
+
+        // One ray per pellet, each with its own random spread.
+        for (int p = 0; p < data.pelletsPerShot; p++)
+        {
+            Vector2 jitter = UnityEngine.Random.insideUnitCircle * coneSize;
+            Vector3 direction = (aim * new Vector3(jitter.x, jitter.y, 1f)).normalized;
+            Vector3 end = origin + direction * data.range;
+
+            if (Physics.Raycast(origin, direction, out RaycastHit hit, data.range, hitMask, QueryTriggerInteraction.Ignore))
+            {
+                end = hit.point;
+                ApplyHit(hit, direction);
+            }
+            if (tracerPrefab != null) Instantiate(tracerPrefab).Show(origin, end);
+        }
+
+        bloom = Mathf.Min(data.maxBloom, bloom + data.bloomPerShot);
+        Fired?.Invoke(this);
+    }
+
+    void ApplyHit(RaycastHit hit, Vector3 direction)
+    {
+        float amount = data.damage * FalloffMultiplier(hit.distance);
+        IDamageable target = hit.collider.GetComponentInParent<IDamageable>();
+        if (target != null) target.TakeDamage(new DamageInfo(amount, hit.point, direction, transform.root.gameObject));
+        if (hit.rigidbody != null) hit.rigidbody.AddForceAtPosition(direction * data.impactForce, hit.point, ForceMode.Impulse);
+        if (impactPrefab != null)
+        {
+            GameObject fx = Instantiate(impactPrefab, hit.point + hit.normal * 0.01f, Quaternion.LookRotation(hit.normal));
+            Destroy(fx, 2f);
+        }
+        HitSomething?.Invoke(hit);
+    }
+
+    float FalloffMultiplier(float distance)
+    {
+        if (distance <= data.falloffStart) return 1f;
+        return Mathf.Lerp(1f, data.minDamageMultiplier, Mathf.InverseLerp(data.falloffStart, data.falloffEnd, distance));
+    }
+
+    bool CanReload()
+    {
+        return AmmoInMagazine < data.magazineSize && (UnlimitedReserve || ReserveAmmo > 0);
+    }
+
+    IEnumerator Reload()
+    {
+        IsReloading = true;
+        AmmoChanged?.Invoke(this);
+        if (reloadClip != null) audioSource.PlayOneShot(reloadClip);
+        yield return new WaitForSeconds(AmmoInMagazine > 0 ? data.reloadSeconds : data.emptyReloadSeconds);
+
+        // Only now is ammo taken: a reload cancelled by switching costs nothing.
+        int needed = data.magazineSize - AmmoInMagazine;
+        int taken = UnlimitedReserve ? needed : ammo.Take(data.ammoType, needed);
+        AmmoInMagazine += taken;
+        IsReloading = false;
+        AmmoChanged?.Invoke(this);
+    }
+}
+```
+</Script>
+
+</details>
+
+<Steps title="Wire up the guns">
+
+1. Replace `Gun.cs` with the version above. The `Gun` component on each weapon prefab now shows **Data** at the top: set the rifle's to `Rifle`, the pistol's to `Pistol`.
+2. Make a shotgun: duplicate the rifle prefab, swap the model if you have one, rename it `Shotgun` and set its **Data** to `Shotgun`. Add it to the `WeaponHolder`'s **Weapon Prefabs** as the third entry.
+3. In `InputSystem_Actions`, add a **Button** action `FireMode` to the **Player** map, bound to **B [Keyboard]** and **D-Pad Up [Gamepad]**.
+4. `CameraRecoil` and `AimDownSights` from lesson 3-4 keep working unchanged, because the gun still has `Fired`, `ShotsInBurst` and `CurrentSpread`.
+
+</Steps>
+
+## <span class="sec-tag">Step 4</span>Switching with keys and the wheel
+
+The holder from lesson 3-1 already equips weapons and cycles with **Next** and **Previous**. Slots need two more facts from it: how many weapons there are and which one is held. Here is the holder with those two properties added, and with every rig made optional so the same script serves first person:
+
+<details>
+<summary>Show the updated WeaponHolder.cs</summary>
+
+<Script file="WeaponHolder.cs" on="the player">
+```csharp
+using System;
+using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.Animations.Rigging;
+
+public class WeaponHolder : MonoBehaviour
+{
+    [Header("Weapons")]
+    [SerializeField] Weapon[] weaponPrefabs;
+    [SerializeField] Transform socket;          // WeaponSocket under the right hand
+    [SerializeField] Transform leftHandTarget;  // the Two Bone IK target, a child of the socket
+
+    [Header("Rigs")]
+    [SerializeField] Rig handsRig;
+    [SerializeField] Rig aimRig;
+    [SerializeField] Transform aimTarget;
+    [SerializeField] float rigBlendSpeed = 8f;
+    [SerializeField] float aimDistance = 50f;
+
+    [Header("Animation")]
+    [SerializeField] Animator animator;
+
+    public event Action<Weapon> WeaponChanged;
+    public Weapon Current => currentIndex >= 0 ? spawned[currentIndex] : null;
+    public bool IsAiming { get; private set; }
+    public int Count => spawned.Length;
+    public int CurrentIndex => currentIndex;
+
+    Weapon[] spawned;
+    int currentIndex = -1;
+    InputAction nextAction, previousAction, aimAction;
+    Transform cam;
+
+    void Awake()
+    {
+        cam = Camera.main.transform;
+        // Spawn every weapon once and keep them hidden; switching is then instant.
+        spawned = new Weapon[weaponPrefabs.Length];
+        for (int i = 0; i < weaponPrefabs.Length; i++)
+        {
+            spawned[i] = Instantiate(weaponPrefabs[i], socket);
+            spawned[i].transform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
+            spawned[i].gameObject.SetActive(false);
+        }
+    }
+
+    void Start()
+    {
+        nextAction = InputSystem.actions.FindAction("Next");
+        previousAction = InputSystem.actions.FindAction("Previous");
+        aimAction = InputSystem.actions.FindAction("Aim");   // add it to the Player map, see below
+        if (spawned.Length > 0) Equip(0);
+    }
+
+    void Update()
+    {
+        if (spawned.Length > 1)
+        {
+            if (nextAction.WasPressedThisFrame()) Equip((currentIndex + 1) % spawned.Length);
+            if (previousAction.WasPressedThisFrame()) Equip((currentIndex - 1 + spawned.Length) % spawned.Length);
+        }
+
+        IsAiming = aimAction != null && aimAction.IsPressed();
+
+        // Put the aim target where the camera looks.
+        if (aimTarget != null) aimTarget.position = cam.position + cam.forward * aimDistance;
+
+        // Fade the rigs toward where they should be.
+        float handsWanted = Current != null && Current.TwoHanded ? 1f : 0f;
+        float aimWanted = IsAiming ? 1f : 0f;
+        // First person has no rigs, so each one is optional.
+        if (handsRig != null) handsRig.weight = Mathf.MoveTowards(handsRig.weight, handsWanted, rigBlendSpeed * Time.deltaTime);
+        if (aimRig != null) aimRig.weight = Mathf.MoveTowards(aimRig.weight, aimWanted, rigBlendSpeed * Time.deltaTime);
+    }
+
+    public void Equip(int index)
+    {
+        if (index == currentIndex || index < 0 || index >= spawned.Length) return;
+
+        if (Current != null) Current.gameObject.SetActive(false);
+        currentIndex = index;
+        Weapon w = Current;
+        w.gameObject.SetActive(true);
+
+        // Both the target and the grip are children of the socket, so copying the
+        // grip's pose once keeps them together for as long as this gun is held.
+        if (leftHandTarget != null && w.LeftHandGrip != null)
+            leftHandTarget.SetPositionAndRotation(w.LeftHandGrip.position, w.LeftHandGrip.rotation);
+
+        // Switch the holding pose: one Animator layer per pose, only one at full weight.
+        if (animator != null)
+        {
+            for (int layer = 1; layer < 3; layer++)
+            {
+                animator.SetLayerWeight(layer, layer == w.HoldPose + 1 ? 1f : 0f);
+            }
+        }
+
+        WeaponChanged?.Invoke(w);
+    }
+}
+```
+</Script>
+
+</details>
+
+<Script file="WeaponSlots.cs" on="the player, next to WeaponHolder">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class WeaponSlots : MonoBehaviour
+{
+    [SerializeField] WeaponHolder weapons;
+    [Tooltip("A notched wheel sends several steps at once; this stops one flick skipping weapons.")]
+    [SerializeField] float scrollCooldown = 0.12f;
+
+    int currentIndex = -1;
+    int lastIndex = -1;
+    float nextScrollTime;
+
+    void OnEnable()  { weapons.WeaponChanged += OnWeaponChanged; }
+    void OnDisable() { weapons.WeaponChanged -= OnWeaponChanged; }
+
+    void OnWeaponChanged(Weapon weapon)
+    {
+        lastIndex = currentIndex;
+        currentIndex = weapons.CurrentIndex;
+    }
+
+    void Update()
+    {
+        Keyboard keyboard = Keyboard.current;
+        if (keyboard != null)
+        {
+            // Keys 1 to 9 pick a slot directly.
+            for (int i = 0; i < Mathf.Min(9, weapons.Count); i++)
+            {
+                if (keyboard[Key.Digit1 + i].wasPressedThisFrame) weapons.Equip(i);
+            }
+
+            // Q swaps back to the weapon held before this one.
+            if (keyboard.qKey.wasPressedThisFrame && lastIndex >= 0) weapons.Equip(lastIndex);
+        }
+
+        Mouse mouse = Mouse.current;
+        if (mouse != null && weapons.Count > 1 && Time.time >= nextScrollTime)
+        {
+            float scroll = mouse.scroll.ReadValue().y;
+            if (Mathf.Abs(scroll) > 0.01f)
+            {
+                int step = scroll > 0f ? -1 : 1;   // wheel up = previous, as in most shooters
+                weapons.Equip((weapons.CurrentIndex + step + weapons.Count) % weapons.Count);
+                nextScrollTime = Time.time + scrollCooldown;
+            }
+        }
+    }
+}
+```
+</Script>
+
+<Steps title="Add the slots">
+
+1. Replace `WeaponHolder.cs` with the version above and add `WeaponSlots` to the player, with **Weapons** set to its `WeaponHolder`.
+2. In `InputSystem_Actions`, the template binds **Previous** and **Next** to the keyboard keys **1** and **2**. Delete those two keyboard bindings (keep the gamepad ones), or pressing 1 would both pick slot 1 and step back one weapon.
+
+</Steps>
+
+Play: 1, 2 and 3 pick the rifle, pistol and shotgun; the wheel steps through them; Q flips between the last two. Switch in the middle of a reload and back: the magazine is unchanged and the pocket still has every round.
+
+## <span class="sec-tag">Step 5</span>Pickups and a readout
+
+<Script file="AmmoPickup.cs" on="an ammo box with a trigger collider">
+```csharp
+using UnityEngine;
+
+public class AmmoPickup : MonoBehaviour
+{
+    [SerializeField] AmmoType type;
+    [SerializeField] int amount = 30;
+    [SerializeField] AudioClip pickupClip;
+
+    void OnTriggerEnter(Collider other)
+    {
+        AmmoInventory pocket = other.GetComponentInParent<AmmoInventory>();
+        if (pocket == null) return;
+
+        int added = pocket.Add(type, amount);
+        if (added <= 0) return;                 // already full: leave the box for later
+
+        if (pickupClip != null) AudioSource.PlayClipAtPoint(pickupClip, transform.position);
+        amount -= added;
+        if (amount <= 0) Destroy(gameObject);   // a box can be taken in parts
+    }
+}
+```
+</Script>
+
+<Script file="AmmoHud.cs" on="a TextMeshPro text in a screen-space Canvas">
+```csharp
+using TMPro;
+using UnityEngine;
+
+public class AmmoHud : MonoBehaviour
+{
+    [SerializeField] WeaponHolder weapons;
+    [SerializeField] TMP_Text label;
+
+    Gun gun;
+
+    void OnEnable()
+    {
+        weapons.WeaponChanged += OnWeaponChanged;
+        if (weapons.Current != null) OnWeaponChanged(weapons.Current);
+    }
+
+    void OnDisable()
+    {
+        weapons.WeaponChanged -= OnWeaponChanged;
+        Unhook();
+    }
+
+    void OnWeaponChanged(Weapon weapon)
+    {
+        Unhook();
+        gun = weapon.GetComponent<Gun>();
+        if (gun != null)
+        {
+            gun.AmmoChanged += Refresh;
+            gun.FireModeChanged += Refresh;
+        }
+        Refresh(gun);
+    }
+
+    void Unhook()
+    {
+        if (gun == null) return;
+        gun.AmmoChanged -= Refresh;
+        gun.FireModeChanged -= Refresh;
+    }
+
+    void Refresh(Gun g)
+    {
+        if (g == null) { label.text = ""; return; }
+        string reserve = g.UnlimitedReserve ? "--" : g.ReserveAmmo.ToString();
+        string state = g.IsReloading ? "  reloading" : "";
+        label.text = $"{g.Data.displayName}  {g.CurrentFireMode}\n{g.AmmoInMagazine} / {reserve}{state}";
+    }
+}
+```
+</Script>
+
+<Steps title="Try them">
+
+1. Make a small cube `RifleAmmoBox`, tick its collider's **Is Trigger**, add `AmmoPickup` with **Type** `RifleRounds` and **Amount** 30. Make it a prefab and place a few.
+2. **GameObject → UI → Text - TextMeshPro** (import the TMP essentials if asked). Anchor it to the bottom right, add `AmmoHud` to it, and drag in the player's `WeaponHolder` and the text itself.
+
+</Steps>
+
+The readout updates only when something changes: a shot, a reload, a pickup, a mode change or a switch. Nothing polls in `Update`. World 5 builds a proper HUD on the same events.
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### ScriptableObject assets
+
+A `ScriptableObject` is a class whose instances are saved as files in the project, like materials. `[CreateAssetMenu]` adds it to the **Create** menu. Every gun that points at `Rifle.asset` reads the *same* object, so editing the asset changes all of them at once, and an edit made in Play Mode is still there afterwards (unlike a component's values). Because they're shared, assets should hold settings, never state: the magazine count lives on the `Gun`, not in `WeaponData`.
+
+### OnValidate
+
+Unity calls `OnValidate` in the editor whenever a value changes in the Inspector. It's the place to keep data sensible: here it stops an empty mode list (which would make `CurrentFireMode` throw) and a falloff that ends before it starts.
+
+### A dictionary keyed by asset
+
+`AmmoInventory` counts rounds in a `Dictionary<AmmoType, int>`. Using the asset itself as the key, not its name, means typos can't create a phantom ammo type and renaming an asset breaks nothing. `TryGetValue` returns 0 for a type the player has never had.
+
+### Add and Take report what really happened
+
+Both methods return the amount that actually moved. A pickup uses that to leave the rest in the box; a reload uses it to fill only as far as the pocket allows. Code that assumes "I asked for 30, so I got 30" is the classic source of duplicated or vanishing ammo.
+
+### Burst as a coroutine
+
+A burst is a few shots spread over time, so it's a coroutine: shoot, wait one shot's gap, repeat. The `bursting` flag stops `Update` from starting another burst, reloading or changing mode halfway through, and `OnDisable` stops the coroutine if the player switches weapons mid-burst.
+
+### Switching cancels cleanly
+
+`WeaponHolder.Equip` deactivates the old weapon, which calls its `OnDisable`, which stops its coroutines. Because the reload takes ammo only at the end, cancelling it leaves everything as it was. The new weapon's `OnEnable` sets `readyTime`, so it can't fire the instant it appears.
+
+### Key.Digit1 + i
+
+`Key` is an enum, and its digit keys are numbered in order from `Digit1` to `Digit9`, so adding `i` steps through them. `keyboard[key]` returns that key's control. It's a compact way to support 1–9 without nine `if` lines.
+
+<Callout kind="unity" title="When to read input directly">
+WeaponSlots reads the keyboard and mouse directly rather than through actions, because slot numbers are a keyboard idea and the gamepad already has Next and Previous. For a game that lets players rebind slot keys, make actions `Slot1`, `Slot2` … instead, as lesson 1-7 does for other controls.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| `NullReferenceException` in `Gun.Awake` | A gun prefab has no **Data** set | Set **Data** on every weapon prefab |
+| Changing an asset's values in Play Mode didn't reset afterwards | Assets are files, so Play Mode edits stay | This is useful for tuning; undo by hand or keep a copy |
+| Reload does nothing | The pocket has none of that type, or **Ammo Type** isn't set on the asset | Check the asset's **Ammo Type** and the starting ammo |
+| Key 1 switches twice | The template's **Previous** is still bound to 1 | Delete the keyboard bindings of Previous and Next |
+| One wheel flick skips several weapons | The wheel sent several steps in a row | Raise **Scroll Cooldown** |
+| The pistol fires once per click but the rifle won't fire in Burst | `FireMode` action missing, so you're stuck in the first mode | Add the `FireMode` action, or put Burst first in the list |
+| Every gun shows the same magazine count | Magazine stored in the asset | Keep state on the `Gun`; assets hold settings only |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why move weapon numbers into a ScriptableObject asset?', o:['It makes the game run faster','One Gun script serves every weapon, and each weapon is tuned by editing an asset','ScriptableObjects can fire bullets','The Inspector cannot show numbers otherwise'], a:1, w:'Behaviour stays in one script; each weapon\'s data is a file you tune without touching code.'},
+  {q:'Why does the magazine count live on the Gun and not in WeaponData?', o:['Assets cannot hold integers','Every gun using the asset would share one magazine, because they read the same object','It is faster','WeaponData is read-only'], a:1, w:'Assets are shared. State that differs per gun must live on the component.'},
+  {q:'A reload is cancelled by switching weapons halfway. What happens to the ammo?', o:['The rounds are lost','Nothing: ammo is only taken from the pocket when the reload finishes','The magazine is filled anyway','The game throws an error'], a:1, w:'Taking ammo at the end makes cancelling free and safe.'},
+  {q:'Why do AmmoInventory.Add and Take return a number?', o:['For debugging only','So callers know how much really moved, for example to leave the rest of a box behind','Because C# requires it','To count frames'], a:1, w:'Asking for 30 does not mean getting 30. Returning the real amount prevents duplicated or vanishing ammo.'},
+  {q:'How does the shotgun asset make the same Gun.cs behave like a shotgun?', o:['A special Shotgun.cs','Several pellets per shot, low damage each, wide spread and a small magazine','A different Input System','It uses projectiles'], a:1, w:'All of the shotgun\'s character comes from its data: 8 pellets of 12 in a wide cone.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Recoil from the asset
+
+Move the recoil pattern into `WeaponData` so each gun kicks differently.
+
+<details>
+<summary>Show a solution</summary>
+
+Add to `WeaponData`:
+
+```csharp
+[Header("Recoil")]
+public Vector2[] recoilPattern = { new Vector2(0f, 1f) };
+```
+
+In `CameraRecoil.OnFired`, prefer the gun's pattern when it has one:
+
+```csharp
+Vector2[] steps = firedGun.Data.recoilPattern != null && firedGun.Data.recoilPattern.Length > 0
+    ? firedGun.Data.recoilPattern
+    : pattern;
+int index = Mathf.Clamp(firedGun.ShotsInBurst - 1, 0, steps.Length - 1);
+Vector2 kick = steps[index] + Random.insideUnitCircle * randomness;
+```
+
+Give the pistol one big kick (`0, 2.5`) and the shotgun two (`0, 4`), and the rifle keeps its learnable climb.
+</details>
+
+### 2. Shells one at a time
+
+Make the shotgun load one shell at a time, so the player can stop the reload by firing as soon as one is in.
+
+<details>
+<summary>Show a solution</summary>
+
+Add `public bool loadsOneAtATime;` and `public float secondsPerRound = 0.5f;` to `WeaponData`, tick it on the shotgun, and give `Gun` a second reload coroutine:
+
+```csharp
+IEnumerator ReloadOneAtATime()
+{
+    IsReloading = true;
+    AmmoChanged?.Invoke(this);
+    while (AmmoInMagazine < data.magazineSize && (UnlimitedReserve || ReserveAmmo > 0))
+    {
+        yield return new WaitForSeconds(data.secondsPerRound);
+        int taken = UnlimitedReserve ? 1 : ammo.Take(data.ammoType, 1);
+        AmmoInMagazine += taken;
+        AmmoChanged?.Invoke(this);
+        if (attackAction.IsPressed() && AmmoInMagazine > 0) break;   // fire interrupts
+    }
+    IsReloading = false;
+    AmmoChanged?.Invoke(this);
+}
+```
+
+Start it instead of `Reload()` when `data.loadsOneAtATime` is ticked.
+</details>
+
+### 3. A weapon pickup
+
+Make a pickup that gives the player a weapon they don't have yet.
+
+<details>
+<summary>Show a solution</summary>
+
+Give `WeaponHolder` a method that spawns one more weapon and equips it:
+
+```csharp
+public bool Has(string displayName)
+{
+    foreach (Weapon w in spawned) if (w.DisplayName == displayName) return true;
+    return false;
+}
+
+public void Give(Weapon prefab)
+{
+    Weapon w = Instantiate(prefab, socket);
+    w.transform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
+    w.gameObject.SetActive(false);
+    Array.Resize(ref spawned, spawned.Length + 1);
+    spawned[spawned.Length - 1] = w;
+    Equip(spawned.Length - 1);
+}
+```
+
+The pickup calls `holder.Give(prefab)` when the player doesn't already have it, and otherwise adds a magazine's worth of that gun's ammo with `AmmoInventory.Add`.
+</details>

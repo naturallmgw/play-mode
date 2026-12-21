@@ -1,0 +1,648 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Hit effects: impacts, decals, sound and shake"
+world: c
+module: c6
+meta: about 90 minutes · after lesson 3-5 · 8 scripts · 5-question quiz · 3 exercises
+lede: "A shot that changes nothing on screen feels like a miss even when it hits. You'll make every hit answer back: splinters from wood, sparks and a ping from metal, a hole left behind, a marker and a click when you hit someone, a brief light at the muzzle, and a shake when you get hurt. All of it comes from a pool of reused objects, so a long firefight costs no more than a short one."
+video: UQ2Xu0QABGo
+videoNote: "A bullet hole tutorial that goes further on how the decal itself looks. This lesson's decals are simple quads; the video's technique slots into the same Decal prefab."
+more:
+  - rf7gHVixmmc
+buildsOn:
+  - ammo-switching
+next:
+  href: lessons/melee/
+  label: "Next: melee combat"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>What was hit decides the answer
+
+<Fig name="c6-hits" wide caption="The gun already reports every hit through its <b>HitSomething</b> event. A <b>Surface</b> component on the thing that was hit names its <b>SurfaceType</b> asset, which says which impact effect, decal and sounds to use. Every effect comes from a pool: copies are switched off and reused instead of being created and destroyed." />
+
+Two problems hide behind "add some sparks":
+
+- **Variety.** Wood, metal, concrete and people should each react differently. That's data again: one `SurfaceType` asset per material, and a small `Surface` component that says which one an object is made of.
+- **Cost.** A rifle at 600 rounds a minute makes ten impacts a second. `Instantiate` and `Destroy` for each one creates garbage the engine has to clean up, which shows as stutters. A **pool** keeps finished effects switched off and hands them out again.
+
+Nothing in `Gun.cs` changes in this lesson. Everything listens to the events it already has.
+
+## <span class="sec-tag">Step 1</span>A pool for effects
+
+Every effect prefab gets a `PooledEffect` component. It plays the prefab's particles and a random sound, and when it's finished it returns itself to the pool.
+
+<Script file="PooledEffect.cs" on="every effect prefab: impacts, decals">
+```csharp
+using UnityEngine;
+
+public class PooledEffect : MonoBehaviour
+{
+    [Tooltip("Seconds before it returns to the pool. 0 = when all its particles have died.")]
+    [SerializeField] float lifetime = 2f;
+    [Tooltip("Most copies alive at once. Past this, the oldest is reused. 0 = no limit.")]
+    [SerializeField] int maxActive;
+    [Tooltip("One is picked at random each time. Needs an AudioSource on the prefab.")]
+    [SerializeField] AudioClip[] clips;
+    [SerializeField] Vector2 pitchRange = new Vector2(0.92f, 1.08f);
+
+    public int MaxActive => maxActive;
+    public PooledEffect Prefab { get; set; }      // which pool this copy belongs to
+
+    ParticleSystem[] particles;
+    AudioSource source;
+    float releaseTime;
+
+    void Awake()
+    {
+        particles = GetComponentsInChildren<ParticleSystem>(true);
+        source = GetComponent<AudioSource>();
+    }
+
+    public void Play()
+    {
+        foreach (ParticleSystem ps in particles)
+        {
+            ps.Clear(false);
+            ps.Play(false);
+        }
+        if (source != null && clips != null && clips.Length > 0)
+        {
+            source.pitch = Random.Range(pitchRange.x, pitchRange.y);
+            source.PlayOneShot(clips[Random.Range(0, clips.Length)]);
+        }
+        releaseTime = lifetime > 0f ? Time.time + lifetime : float.PositiveInfinity;
+    }
+
+    void Update()
+    {
+        bool finished = lifetime > 0f ? Time.time >= releaseTime : !AnyParticlesAlive();
+        if (finished) EffectPool.Release(this);
+    }
+
+    bool AnyParticlesAlive()
+    {
+        foreach (ParticleSystem ps in particles)
+        {
+            if (ps.IsAlive(false)) return true;
+        }
+        return false;
+    }
+
+    void OnDestroy()
+    {
+        // Destroyed with whatever it was stuck to (a crate, a door): forget it.
+        EffectPool.Forget(this);
+    }
+}
+```
+</Script>
+
+<Script file="EffectPool.cs" on="nothing: a static class any script can call">
+```csharp
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.Pool;
+
+public static class EffectPool
+{
+    static readonly Dictionary<PooledEffect, ObjectPool<PooledEffect>> pools = new Dictionary<PooledEffect, ObjectPool<PooledEffect>>();
+    static readonly Dictionary<PooledEffect, List<PooledEffect>> alive = new Dictionary<PooledEffect, List<PooledEffect>>();
+    static Transform root;
+
+    // With "Enter Play Mode Options" turned on, statics survive between plays; start clean.
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    static void ResetStatics()
+    {
+        pools.Clear();
+        alive.Clear();
+        root = null;
+    }
+
+    static Transform Root
+    {
+        get
+        {
+            if (root == null)
+            {
+                root = new GameObject("Pooled Effects").transform;
+                Object.DontDestroyOnLoad(root.gameObject);   // idle copies survive scene changes
+            }
+            return root;
+        }
+    }
+
+    public static PooledEffect Spawn(PooledEffect prefab, Vector3 position, Quaternion rotation, Transform stickTo = null)
+    {
+        if (prefab == null) return null;
+
+        if (!pools.TryGetValue(prefab, out ObjectPool<PooledEffect> pool))
+        {
+            pool = new ObjectPool<PooledEffect>(
+                createFunc: () =>
+                {
+                    PooledEffect copy = Object.Instantiate(prefab, Root);
+                    copy.Prefab = prefab;
+                    return copy;
+                },
+                actionOnGet: copy => copy.gameObject.SetActive(true),
+                actionOnRelease: copy =>
+                {
+                    copy.gameObject.SetActive(false);
+                    copy.transform.SetParent(Root, false);
+                },
+                actionOnDestroy: copy => { if (copy != null) Object.Destroy(copy.gameObject); },
+                collectionCheck: false,
+                defaultCapacity: 8,
+                maxSize: 128);
+            pools[prefab] = pool;
+            alive[prefab] = new List<PooledEffect>();
+        }
+
+        List<PooledEffect> list = alive[prefab];
+        PooledEffect effect;
+        if (prefab.MaxActive > 0 && list.Count >= prefab.MaxActive)
+        {
+            effect = list[0];            // at the cap: reuse the oldest
+            list.RemoveAt(0);
+        }
+        else
+        {
+            effect = pool.Get();
+        }
+
+        effect.transform.SetParent(stickTo != null ? stickTo : Root, true);
+        effect.transform.SetPositionAndRotation(position, rotation);
+        list.Add(effect);
+        effect.Play();
+        return effect;
+    }
+
+    public static void Release(PooledEffect effect)
+    {
+        if (effect == null || !effect.gameObject.activeSelf) return;
+        if (effect.Prefab == null || !pools.TryGetValue(effect.Prefab, out ObjectPool<PooledEffect> pool))
+        {
+            Object.Destroy(effect.gameObject);   // not from a pool: just remove it
+            return;
+        }
+        alive[effect.Prefab].Remove(effect);
+        pool.Release(effect);
+    }
+
+    public static void Forget(PooledEffect effect)
+    {
+        if (effect.Prefab != null && alive.TryGetValue(effect.Prefab, out List<PooledEffect> list)) list.Remove(effect);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 2</span>Surfaces
+
+<Script file="SurfaceType.cs" on="nothing: it makes an asset type">
+```csharp
+using UnityEngine;
+
+[CreateAssetMenu(fileName = "NewSurface", menuName = "Play Mode/Surface Type")]
+public class SurfaceType : ScriptableObject
+{
+    [Tooltip("Particles and sound, played where the shot lands.")]
+    public PooledEffect impactEffect;
+    [Tooltip("The hole left behind. Leave empty for surfaces that keep no mark.")]
+    public PooledEffect decal;
+    [Tooltip("Random size of the hole, in metres.")]
+    public Vector2 decalSize = new Vector2(0.08f, 0.12f);
+}
+```
+</Script>
+
+<Script file="Surface.cs" on="anything that should react as a particular material">
+```csharp
+using UnityEngine;
+
+public class Surface : MonoBehaviour
+{
+    [SerializeField] SurfaceType type;
+    public SurfaceType Type => type;
+}
+```
+</Script>
+
+<Script file="ImpactEffects.cs" on="the player">
+```csharp
+using UnityEngine;
+
+public class ImpactEffects : MonoBehaviour
+{
+    [SerializeField] WeaponHolder weapons;
+    [Tooltip("Used when what was hit has no Surface component.")]
+    [SerializeField] SurfaceType defaultSurface;
+
+    Gun gun;
+
+    void OnEnable()
+    {
+        weapons.WeaponChanged += OnWeaponChanged;
+        if (weapons.Current != null) OnWeaponChanged(weapons.Current);
+    }
+
+    void OnDisable()
+    {
+        weapons.WeaponChanged -= OnWeaponChanged;
+        if (gun != null) gun.HitSomething -= OnHit;
+    }
+
+    void OnWeaponChanged(Weapon weapon)
+    {
+        if (gun != null) gun.HitSomething -= OnHit;
+        gun = weapon.GetComponent<Gun>();
+        if (gun != null) gun.HitSomething += OnHit;
+    }
+
+    void OnHit(RaycastHit hit)
+    {
+        Play(hit.collider, hit.point, hit.normal, defaultSurface);
+    }
+
+    // Static, so projectiles, grenades and melee can use the same effects.
+    public static void Play(Collider collider, Vector3 point, Vector3 normal, SurfaceType fallback)
+    {
+        Surface surface = collider.GetComponentInParent<Surface>();
+        SurfaceType type = surface != null ? surface.Type : fallback;
+        if (type == null) return;
+
+        // Particles fly out along the normal: point the effect's Z axis away from the surface.
+        EffectPool.Spawn(type.impactEffect, point + normal * 0.01f, Quaternion.LookRotation(normal));
+
+        if (type.decal == null) return;
+
+        // A Quad's visible face looks down its -Z, so face it back into the surface,
+        // and spin it randomly so a row of holes doesn't look stamped.
+        Quaternion rotation = Quaternion.LookRotation(-normal) * Quaternion.Euler(0f, 0f, Random.Range(0f, 360f));
+
+        // Stick holes to things that move (doors, crates) so they move too.
+        Transform stickTo = collider.attachedRigidbody != null ? collider.attachedRigidbody.transform : null;
+        PooledEffect decal = EffectPool.Spawn(type.decal, point + normal * 0.005f, rotation, stickTo);
+
+        float size = Random.Range(type.decalSize.x, type.decalSize.y);
+        Vector3 parentScale = stickTo != null ? stickTo.lossyScale : Vector3.one;
+        decal.transform.localScale = new Vector3(size / parentScale.x, size / parentScale.y, size / parentScale.z);
+    }
+}
+```
+</Script>
+
+<Steps title="Make the effects">
+
+1. **Sparks.** **GameObject → Effects → Particle System**, name it `Impact_Metal`. In the main module: **Duration** 0.3, untick **Looping**, **Start Lifetime** 0.2–0.4, **Start Speed** 4–8, **Start Size** 0.02–0.04, **Start Color** pale yellow, **Gravity Modifier** 1, **Simulation Space** World. **Emission**: rate 0, one burst of 15. **Shape**: Cone, angle 35. **Renderer**: Stretched Billboard. **Trails** optional.
+2. Add an **AudioSource**: untick **Play On Awake**, **Spatial Blend** 1 (fully 3D), **Min Distance** 1, **Max Distance** 40. Add `PooledEffect` with **Lifetime** 0 and two or three metal hit sounds in **Clips**. Make it a prefab and delete it from the scene.
+3. Duplicate the prefab for `Impact_Wood` (brown, slower, larger flakes, gravity 1.5), `Impact_Concrete` (grey dust puffs: speed 1–2, size 0.1–0.3, a little upward motion, no gravity) and `Impact_Flesh` (dark red, small, fast). Give each its own sounds.
+4. **Decal.** **GameObject → 3D Object → Quad**, name it `Decal_Hole`, and **remove its Mesh Collider** (or bullets hit their own holes). Make a material with **Universal Render Pipeline/Unlit**, **Surface Type** Transparent, a bullet-hole texture with a transparent background (or a soft dark circle from any paint app). Add `PooledEffect` with **Lifetime** 30 and **Max Active** 100. Prefab it. Make a lighter `Decal_Dent` for metal the same way.
+5. In `Assets/Data/Surfaces`, create four **Surface Type** assets, `Wood`, `Metal`, `Concrete` and `Flesh`, and fill them in. `Flesh` has no decal.
+6. Add `ImpactEffects` to the player, with **Weapons** set and **Default Surface** `Concrete`. Clear the **Impact Prefab** field on each `Gun`, or both the old and the new effects will play.
+7. Put a `Surface` component on some crates (`Wood`), a barrel (`Metal`) and the enemies' root (`Flesh`).
+
+</Steps>
+
+Play and fire at each. Then hold the trigger against a wall for a whole magazine and watch the Hierarchy: under **Pooled Effects** a handful of copies appear and are reused, never more than you need.
+
+## <span class="sec-tag">Step 3</span>Hit markers, a muzzle light and shake
+
+<Script file="HitMarker.cs" on="the player">
+```csharp
+using UnityEngine;
+
+public class HitMarker : MonoBehaviour
+{
+    [SerializeField] WeaponHolder weapons;
+    [Tooltip("A 2D AudioSource (Spatial Blend 0): this is feedback for the player, not a sound in the world.")]
+    [SerializeField] AudioSource feedbackAudio;
+    [SerializeField] AudioClip hitClip, killClip;
+    [SerializeField] float showSeconds = 0.15f;
+
+    Gun gun;
+    float hideTime;
+    bool wasKill;
+
+    void OnEnable()
+    {
+        weapons.WeaponChanged += OnWeaponChanged;
+        if (weapons.Current != null) OnWeaponChanged(weapons.Current);
+    }
+
+    void OnDisable()
+    {
+        weapons.WeaponChanged -= OnWeaponChanged;
+        if (gun != null) gun.HitSomething -= OnHit;
+    }
+
+    void OnWeaponChanged(Weapon weapon)
+    {
+        if (gun != null) gun.HitSomething -= OnHit;
+        gun = weapon.GetComponent<Gun>();
+        if (gun != null) gun.HitSomething += OnHit;
+    }
+
+    void OnHit(RaycastHit hit)
+    {
+        // Only things with health count as a hit; walls don't.
+        Health health = hit.collider.GetComponentInParent<Health>();
+        if (health == null) return;
+
+        // HitSomething is raised after the damage, so IsDead already tells us about this shot.
+        wasKill = health.IsDead;
+        hideTime = Time.time + showSeconds;
+        AudioClip clip = wasKill && killClip != null ? killClip : hitClip;
+        if (clip != null && feedbackAudio != null) feedbackAudio.PlayOneShot(clip);
+    }
+
+    void OnGUI()
+    {
+        if (Time.time >= hideTime) return;
+
+        Vector2 centre = new Vector2(Screen.width / 2f, Screen.height / 2f);
+        Matrix4x4 saved = GUI.matrix;
+        GUI.color = wasKill ? new Color(1f, 0.25f, 0.2f) : Color.white;
+
+        // Four short strokes at 45°, 135°, 225° and 315° make an X around the crosshair.
+        for (int i = 0; i < 4; i++)
+        {
+            GUI.matrix = saved;
+            GUIUtility.RotateAroundPivot(45f + 90f * i, centre);
+            GUI.DrawTexture(new Rect(centre.x - 1f, centre.y - 16f, 2f, 9f), Texture2D.whiteTexture);
+        }
+
+        GUI.matrix = saved;
+        GUI.color = Color.white;
+    }
+}
+```
+</Script>
+
+<Script file="MuzzleLight.cs" on="each weapon prefab, next to Gun">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(Gun))]
+public class MuzzleLight : MonoBehaviour
+{
+    [Tooltip("A Point Light at the muzzle, range about 4.")]
+    [SerializeField] Light flashLight;
+    [SerializeField] float onSeconds = 0.04f;
+    [SerializeField] Vector2 intensityRange = new Vector2(2f, 4f);
+
+    Gun gun;
+    float offTime;
+
+    void Awake()
+    {
+        gun = GetComponent<Gun>();
+        flashLight.enabled = false;
+    }
+
+    void OnEnable()  { gun.Fired += OnFired; }
+
+    void OnDisable()
+    {
+        gun.Fired -= OnFired;
+        flashLight.enabled = false;
+    }
+
+    void OnFired(Gun firedGun)
+    {
+        flashLight.intensity = Random.Range(intensityRange.x, intensityRange.y);
+        flashLight.enabled = true;
+        offTime = Time.time + onSeconds;
+    }
+
+    void Update()
+    {
+        if (flashLight.enabled && Time.time >= offTime) flashLight.enabled = false;
+    }
+}
+```
+</Script>
+
+<Script file="CameraShake.cs" on="ShakePivot, between RecoilPivot and the camera">
+```csharp
+using UnityEngine;
+
+public class CameraShake : MonoBehaviour
+{
+    public static CameraShake Main { get; private set; }
+
+    [SerializeField] Health playerHealth;
+    [Tooltip("Degrees of shake at full trauma.")]
+    [SerializeField] float maxAngle = 5f;
+    [SerializeField] float frequency = 20f;
+    [SerializeField] float traumaDecayPerSecond = 1.5f;
+    [SerializeField] float traumaPerDamage = 0.012f;
+
+    float trauma;
+    float seed;
+
+    void Awake()
+    {
+        seed = Random.value * 100f;
+    }
+
+    void OnEnable()
+    {
+        Main = this;
+        if (playerHealth != null) playerHealth.Damaged += OnDamaged;
+    }
+
+    void OnDisable()
+    {
+        if (Main == this) Main = null;
+        if (playerHealth != null) playerHealth.Damaged -= OnDamaged;
+    }
+
+    void OnDamaged(DamageInfo info)
+    {
+        AddTrauma(info.Amount * traumaPerDamage);
+    }
+
+    public void AddTrauma(float amount)
+    {
+        trauma = Mathf.Clamp01(trauma + amount);
+    }
+
+    // For explosions: stronger the closer the camera is.
+    public static void AddTraumaAt(Vector3 position, float amount, float radius)
+    {
+        if (Main == null) return;
+        float distance = Vector3.Distance(Main.transform.position, position);
+        Main.AddTrauma(amount * (1f - Mathf.Clamp01(distance / radius)));
+    }
+
+    void LateUpdate()
+    {
+        trauma = Mathf.MoveTowards(trauma, 0f, traumaDecayPerSecond * Time.deltaTime);
+        float shake = trauma * trauma;                 // small knocks barely show, big ones really do
+        float t = Time.time * frequency;
+
+        // Perlin noise wanders smoothly between 0 and 1; centre it on 0.
+        float pitch = maxAngle * shake * (Mathf.PerlinNoise(seed, t) * 2f - 1f);
+        float yaw = maxAngle * shake * (Mathf.PerlinNoise(seed + 1f, t) * 2f - 1f);
+        float roll = maxAngle * 0.5f * shake * (Mathf.PerlinNoise(seed + 2f, t) * 2f - 1f);
+        transform.localRotation = Quaternion.Euler(pitch, yaw, roll);
+    }
+}
+```
+</Script>
+
+<Steps title="Wire them up">
+
+1. **Hit marker.** Add an **AudioSource** to the player with **Spatial Blend** 0 and **Play On Awake** off. Add `HitMarker`, set **Weapons**, the audio source and two short clicks (a sharper one for kills).
+2. **Muzzle light.** In each weapon prefab, add a **Point Light** child at the muzzle (**Range** 4, warm orange, **Shadows** none). Add `MuzzleLight` to the weapon and drag the light in.
+3. **Shake.** Under `RecoilPivot`, add an empty `ShakePivot` at local zero and move the Main Camera under it. Add `CameraShake` to `ShakePivot` with **Player Health** set to the player's `Health`.
+
+</Steps>
+
+## <span class="sec-tag">Line by line</span>How each part works
+
+### Why pool at all
+
+`Instantiate` allocates memory and sets up components; `Destroy` leaves memory for the garbage collector, which runs every so often and can freeze a frame for a few milliseconds. Ten impacts a second for a whole level adds up. A pool does that work once per copy and then only switches copies on and off. Unity's `ObjectPool<T>` handles the bookkeeping: `Get` hands out an idle copy or calls `createFunc`, and `Release` calls `actionOnRelease` and keeps it for next time.
+
+### One pool per prefab
+
+`EffectPool` keeps a dictionary from each prefab to its pool, created the first time that prefab is spawned. Any script can call `EffectPool.Spawn(prefab, …)` without setting anything up. Each copy remembers its `Prefab`, so `Release` knows which pool it goes back to.
+
+### The cap reuses the oldest
+
+Decals live 30 seconds, but a long fight could still leave thousands. `maxActive` caps them: at the cap, the oldest live copy is moved to the new spot instead of making another. Players never notice one old hole disappearing, but they do notice the game slowing down.
+
+### Sticking to moving things
+
+A hole in a door should swing with the door. Decals are parented to the hit collider's Rigidbody (the moving part), and only then. Static walls keep their holes under the pool's own object, which avoids two problems: scaled walls stretching the decal, and decals being destroyed with every wall when a level unloads. When a moving crate is destroyed, its holes go with it, and `OnDestroy` makes sure the pool forgets them.
+
+### LookRotation and which way things face
+
+`Quaternion.LookRotation(normal)` turns an object so its +Z axis points along the surface normal, away from the wall. Particle systems emit along +Z, so the sparks fly outward. A Quad is the opposite: its visible face looks along −Z. So the decal uses `LookRotation(-normal)`, which makes its visible side face out of the wall. Getting this backwards is the classic "my decals are invisible" bug.
+
+### 3D sound vs feedback sound
+
+An impact's sound belongs to the world: with **Spatial Blend** 1 it gets quieter with distance and comes from the left or right speaker depending on where it is. A hit marker's click is information for the player, so it's 2D (**Spatial Blend** 0): always the same volume, always centred. Random pitch on impacts stops repeated sounds from feeling mechanical.
+
+### Trauma-based shake
+
+`CameraShake` doesn't shake by a fixed amount; it keeps a **trauma** value from 0 to 1 that hits add to and time drains. The shake is proportional to trauma *squared*, so a small hit is a twitch and a big one is a jolt. Perlin noise instead of `Random` makes the motion smooth and continuous rather than a jittery buzz. It's a third pivot for the same reason recoil had its own: look, recoil and shake each own one transform, and they combine.
+
+<Callout kind="unity" title="URP Decal Projectors">
+URP has a real decal system that projects a texture onto whatever is behind it, wrapping around corners. Turn it on by adding the **Decal** renderer feature to your URP Renderer asset, then use a **URP Decal Projector** in place of the Quad. It projects along its +Z axis, so `LookRotation(-normal)` is still right. Projectors look better on curved surfaces and cost more; quads are fine for flat walls.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Decals are invisible | The Quad faces into the wall | Use `LookRotation(-normal)`, as in `ImpactEffects` |
+| Decals flicker | They sit exactly on the surface (z-fighting) | Keep the small offset along the normal |
+| Shots hit their own bullet holes | The decal Quad still has its Mesh Collider | Remove the collider from the decal prefab |
+| Both old and new effects play | The `Gun`'s **Impact Prefab** is still set | Clear it on each gun |
+| Effects play once and never again | The prefab's particles have **Stop Action** Destroy or Disable | Set **Stop Action** to None; the pool switches it off |
+| A sound plays at the player instead of the impact | **Spatial Blend** is 0 on the impact's AudioSource | Set it to 1 |
+| The Hierarchy fills with copies | `lifetime` and particles never finish (a looping system) | Untick **Looping**, or set a **Lifetime** |
+| Hit marker shows when hitting walls | Walls have a `Health` | Expected only for things that can be hurt; remove it from walls |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why use a pool for impact effects instead of Instantiate and Destroy?', o:['Pools look better','Creating and destroying many objects causes garbage collection pauses; a pool reuses a few copies','Destroy does not work on particles','Instantiate cannot set a rotation'], a:1, w:'Reusing switched-off copies avoids the allocation and cleanup that cause stutters.'},
+  {q:'How does the game know wood from metal?', o:['By the object\'s name','A Surface component names a SurfaceType asset; objects without one use a default','By the material\'s colour','By the layer only'], a:1, w:'Data again: a small component points at an asset that lists the effect, decal and sounds.'},
+  {q:'Why does the decal use LookRotation(-normal) but the particles use LookRotation(normal)?', o:['It is random','Particles emit along +Z, but a Quad\'s visible face looks along -Z','Decals must be upside down','Normals point into walls'], a:1, w:'Each needs its own front to face away from the wall, and their fronts are on opposite axes.'},
+  {q:'Why is the hit marker\'s click a 2D sound?', o:['2D sounds are cheaper','It is feedback for the player, so it should always be clear and centred, not fade with distance','3D sound does not work in first person','Only 2D sounds can play one-shots'], a:1, w:'World sounds are 3D; information for the player is 2D.'},
+  {q:'Why is the shake based on trauma squared?', o:['To save CPU','Small hits make a tiny twitch while big hits make a strong jolt, which feels right','Squaring removes negative numbers only','Perlin noise needs it'], a:1, w:'Squaring keeps light trauma subtle and makes heavy trauma dramatic.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Projectiles and grenades join in
+
+Make the projectiles and grenades from lesson 3-3 use the same impacts and shake.
+
+<details>
+<summary>Show a solution</summary>
+
+In `Projectile`, where it handles a hit from its SphereCast, add a `[SerializeField] SurfaceType defaultSurface;` field and call:
+
+```csharp
+ImpactEffects.Play(hit.collider, hit.point, hit.normal, defaultSurface);
+```
+
+In `Grenade`, when it explodes:
+
+```csharp
+CameraShake.AddTraumaAt(transform.position, 0.9f, 25f);
+```
+
+A grenade 5 m away adds 0.72 trauma (0.9 × 0.8), which squared is a strong jolt; from 20 m it's 0.18, which squared is a faint tremor.
+</details>
+
+### 2. Shell casings
+
+Eject a brass casing to the right with every shot, using the pool.
+
+<details>
+<summary>Show a solution</summary>
+
+Make a small capsule `Casing` with a **Rigidbody** and a tiny collider on a `Debris` layer that doesn't collide with the player, and a `PooledEffect` with **Lifetime** 3 and **Max Active** 40. Then:
+
+```csharp
+[RequireComponent(typeof(Gun))]
+public class CasingEjector : MonoBehaviour
+{
+    [SerializeField] PooledEffect casingPrefab;
+    [SerializeField] Transform ejectPort;   // a child on the right side of the gun
+
+    void OnEnable()  { GetComponent<Gun>().Fired += Eject; }
+    void OnDisable() { GetComponent<Gun>().Fired -= Eject; }
+
+    void Eject(Gun gun)
+    {
+        PooledEffect casing = EffectPool.Spawn(casingPrefab, ejectPort.position, ejectPort.rotation);
+        Rigidbody body = casing.GetComponent<Rigidbody>();
+        body.linearVelocity = ejectPort.right * Random.Range(1.5f, 2.5f) + ejectPort.up * 1f;
+        body.angularVelocity = Random.insideUnitSphere * 20f;
+    }
+}
+```
+
+Reset the velocity on spawn every time: a pooled Rigidbody keeps whatever speed it had when it was released.
+</details>
+
+### 3. Damage numbers
+
+Show the damage dealt as a number that floats up from the hit point.
+
+<details>
+<summary>Show a solution</summary>
+
+Make a prefab with a **TextMeshPro** (the 3D one, not UI) and `PooledEffect` (**Lifetime** 0.8), plus this script:
+
+```csharp
+public class FloatingNumber : MonoBehaviour
+{
+    [SerializeField] TMPro.TMP_Text text;
+    float age;
+
+    public void Show(float amount) { text.text = Mathf.RoundToInt(amount).ToString(); age = 0f; }
+
+    void Update()
+    {
+        age += Time.deltaTime;
+        transform.position += Vector3.up * (1.2f * Time.deltaTime);
+        transform.rotation = Camera.main.transform.rotation;   // always face the camera
+    }
+}
+```
+
+Health's `Damaged` event carries the amount and point. Subscribe from a small `DamageNumbers` script on each enemy and spawn one: `EffectPool.Spawn(prefab, info.Point, Quaternion.identity).GetComponent<FloatingNumber>().Show(info.Amount);`
+</details>

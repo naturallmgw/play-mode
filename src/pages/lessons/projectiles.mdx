@@ -1,0 +1,571 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Projectiles, rockets and grenades"
+world: c
+module: c3
+meta: about 90 minutes · after lesson 3-2 · 5 scripts · 5-question quiz · 3 exercises
+lede: "You'll add weapons whose shots travel through the world: a rocket launcher whose rockets fly fast and explode, and grenades you throw with a dotted arc showing where they'll land, which bounce, roll and go off after a fuse. You'll write one explosion that damages everything around it less with distance and not at all behind cover, and learn how to stop fast projectiles from passing through walls."
+video: e2c00JsIe44
+videoNote: "SpeedTutor builds a grenade with a throwing arc drawn by a Line Renderer, then an explosion with force. This lesson does both, and adds damage with falloff and cover."
+more:
+  - p8e4Kpl9b28
+buildsOn:
+  - gun-shooting
+next:
+  href: lessons/recoil-aiming/
+  label: "Next: recoil, spread and aiming down sights"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Shots that take time
+
+<Fig name="c3-projectiles" wide caption="<b>Left:</b> a fast projectile can jump past a thin wall between two physics steps, so each step sweeps a sphere along the path it just travelled. <b>Middle:</b> a thrown object's path is a parabola you can calculate in advance and draw as dots. <b>Right:</b> an explosion hurts less with distance, and not at all through solid cover." />
+
+The rifle in lesson 3-2 is **hitscan**: the moment you pull the trigger, a ray finds what's hit. That's right for bullets, which are too fast to see. Rockets, arrows, grenades and slow energy bolts are **projectiles**: real objects that fly for a while. Players can see them, dodge them, lob them over walls and bounce them round corners, which makes them feel completely different to use.
+
+Everything here reuses `Damage.cs` (`DamageInfo` and `IDamageable`) and `Health` from lessons 2-7 and 3-2, so rockets and grenades hurt targets, crates and enemies with no changes to them.
+
+## <span class="sec-tag">Step 1</span>One explosion for everything
+
+Rockets, grenades and exploding barrels all need the same thing, so it goes in one static helper that any script can call:
+
+<Script file="Blast.cs" on="nothing: a static helper">
+```csharp
+using System.Collections.Generic;
+using UnityEngine;
+
+public static class Blast
+{
+    static readonly Collider[] hits = new Collider[128];
+    static readonly HashSet<IDamageable> damaged = new HashSet<IDamageable>();
+    static readonly HashSet<Rigidbody> pushed = new HashSet<Rigidbody>();
+
+    // Damage and push everything within radius. Damage falls off with distance,
+    // and anything with level geometry between it and the centre is safe.
+    public static void Detonate(Vector3 centre, float radius, float maxDamage, float force,
+                                GameObject source, int affectsMask, int coverMask)
+    {
+        damaged.Clear();
+        pushed.Clear();
+        int count = Physics.OverlapSphereNonAlloc(centre, radius, hits, affectsMask, QueryTriggerInteraction.Ignore);
+
+        for (int i = 0; i < count; i++)
+        {
+            Collider col = hits[i];
+            Vector3 closest = col.ClosestPoint(centre);
+            if (IsBehindCover(centre, closest, col, coverMask)) continue;
+
+            float distance = Vector3.Distance(centre, closest);
+            float falloff = 1f - Mathf.Clamp01(distance / radius);   // 1 at the centre, 0 at the edge
+            Vector3 direction = (closest - centre).sqrMagnitude > 0.0001f ? (closest - centre).normalized : Vector3.up;
+
+            IDamageable target = col.GetComponentInParent<IDamageable>();
+            if (target != null && damaged.Add(target))     // each thing is hurt once, however many colliders it has
+            {
+                target.TakeDamage(new DamageInfo(maxDamage * falloff, closest, direction, source));
+            }
+
+            Rigidbody rb = col.attachedRigidbody;
+            if (rb != null && !rb.isKinematic && pushed.Add(rb))
+            {
+                rb.AddExplosionForce(force, centre, radius, 1f, ForceMode.Impulse);
+            }
+        }
+    }
+
+    static bool IsBehindCover(Vector3 centre, Vector3 point, Collider target, int coverMask)
+    {
+        // Is there something solid between the blast and this collider, other than the collider itself?
+        if (!Physics.Linecast(centre, point, out RaycastHit hit, coverMask, QueryTriggerInteraction.Ignore)) return false;
+        if (hit.collider == target) return false;
+        if (target.attachedRigidbody != null && hit.collider.attachedRigidbody == target.attachedRigidbody) return false;
+        return true;
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 2</span>A rocket
+
+The rocket has a Rigidbody so physics flies it (with or without gravity), but **no collider**. Instead, every physics step it sweeps a sphere along the path it just travelled, so it can't skip through anything, however fast.
+
+<Script file="Projectile.cs" on="a Rocket prefab, with a Rigidbody and no collider">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(Rigidbody))]
+public class Projectile : MonoBehaviour
+{
+    [SerializeField] float speed = 35f;
+    [SerializeField] bool useGravity = false;
+    [SerializeField] float radius = 0.1f;
+    [SerializeField] float lifetime = 6f;
+    [SerializeField] LayerMask hitMask = ~0;
+
+    [Header("On impact")]
+    [SerializeField] float directDamage = 20f;
+    [SerializeField] bool explodes = true;
+    [SerializeField] float blastRadius = 4f;
+    [SerializeField] float blastDamage = 90f;
+    [SerializeField] float blastForce = 12f;
+    [SerializeField] LayerMask coverMask = 1;          // level geometry
+    [SerializeField] GameObject explosionEffect;
+    [SerializeField] TrailRenderer trail;
+
+    Rigidbody body;
+    GameObject owner;
+    Vector3 lastPosition;
+    float dieAt;
+    bool done;
+
+    void Awake()
+    {
+        body = GetComponent<Rigidbody>();
+        body.interpolation = RigidbodyInterpolation.Interpolate;
+    }
+
+    public void Launch(Vector3 direction, GameObject shooter)
+    {
+        owner = shooter;
+        transform.rotation = Quaternion.LookRotation(direction);
+        body.useGravity = useGravity;
+        body.linearVelocity = direction.normalized * speed;
+        lastPosition = body.position;
+        dieAt = Time.time + lifetime;
+    }
+
+    void FixedUpdate()
+    {
+        if (done) return;
+
+        Vector3 position = body.position;
+        Vector3 step = position - lastPosition;
+        float length = step.magnitude;
+
+        if (length > 0f && Physics.SphereCast(lastPosition, radius, step / length, out RaycastHit hit, length, hitMask, QueryTriggerInteraction.Ignore)
+            && !IsOwner(hit.collider))
+        {
+            Impact(hit.point, hit.normal, hit.collider, step / length);
+            return;
+        }
+        lastPosition = position;
+
+        // Point along the flight path, so arcing shots nose down.
+        if (body.linearVelocity.sqrMagnitude > 0.1f) body.MoveRotation(Quaternion.LookRotation(body.linearVelocity));
+
+        if (Time.time >= dieAt) Impact(position, -transform.forward, null, transform.forward);
+    }
+
+    bool IsOwner(Collider c) => owner != null && c.transform.root == owner.transform.root;
+
+    void Impact(Vector3 point, Vector3 normal, Collider hitCollider, Vector3 direction)
+    {
+        done = true;
+
+        // Whatever we hit directly takes the direct damage.
+        if (hitCollider != null && directDamage > 0f)
+        {
+            IDamageable target = hitCollider.GetComponentInParent<IDamageable>();
+            target?.TakeDamage(new DamageInfo(directDamage, point, direction, owner));
+        }
+
+        if (explodes)
+        {
+            // Explode a little in front of the surface, so the wall itself doesn't count as cover.
+            Vector3 centre = point + normal * 0.2f;
+            Blast.Detonate(centre, blastRadius, blastDamage, blastForce, owner, ~0, coverMask);
+            if (explosionEffect != null) Destroy(Instantiate(explosionEffect, centre, Quaternion.LookRotation(normal)), 3f);
+        }
+
+        // Let the trail fade out instead of vanishing.
+        if (trail != null)
+        {
+            trail.transform.SetParent(null);
+            trail.emitting = false;
+            Destroy(trail.gameObject, trail.time);
+        }
+        Destroy(gameObject);
+    }
+}
+```
+</Script>
+
+A launcher fires them from the weapon's muzzle toward whatever is under the crosshair, the same two-step aim as the rifle:
+
+<Script file="ProjectileLauncher.cs" on="a launcher weapon prefab, next to Weapon">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+[RequireComponent(typeof(Weapon))]
+public class ProjectileLauncher : MonoBehaviour
+{
+    [SerializeField] Projectile projectilePrefab;
+    [SerializeField] float secondsBetweenShots = 1f;
+    [SerializeField] int ammo = 8;
+    [SerializeField] float aimRange = 200f;
+    [SerializeField] LayerMask aimMask = ~0;           // leave out the Player layer
+    [SerializeField] AudioSource audioSource;
+    [SerializeField] AudioClip fireClip;
+
+    public int Ammo => ammo;
+
+    Weapon weapon;
+    Camera aimCamera;
+    InputAction attackAction;
+    float nextShot;
+
+    void Awake() { weapon = GetComponent<Weapon>(); }
+
+    void Start()
+    {
+        aimCamera = Camera.main;
+        attackAction = InputSystem.actions.FindAction("Player/Attack", true);
+    }
+
+    void Update()
+    {
+        if (!attackAction.WasPressedThisFrame() || Time.time < nextShot || ammo <= 0) return;
+        nextShot = Time.time + secondsBetweenShots;
+        ammo--;
+
+        Ray aimRay = aimCamera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+        Vector3 aimPoint = Physics.Raycast(aimRay, out RaycastHit hit, aimRange, aimMask, QueryTriggerInteraction.Ignore)
+            ? hit.point : aimRay.GetPoint(aimRange);
+
+        Vector3 origin = weapon.Muzzle.position;
+        Projectile p = Instantiate(projectilePrefab, origin, Quaternion.identity);
+        p.Launch(aimPoint - origin, transform.root.gameObject);
+
+        if (fireClip != null) audioSource.PlayOneShot(fireClip);
+    }
+}
+```
+</Script>
+
+<Steps title="Make the rocket and the launcher">
+
+1. **Rocket prefab:** an empty `Rocket` with a **Rigidbody** (**Mass** 1, **Collision Detection** *Continuous*). Give it a child capsule for looks, rotated to lie along Z, and **remove the child's collider**. Add a child **Trail Renderer** (**Time** 0.4, width 0.15 → 0) and drag it into the script's **Trail**. Add **Projectile**; set **Hit Mask** to everything except *Player*; set **Cover Mask** to your level layer (*Default*). Save it as a prefab.
+2. **Explosion effect:** for now, any short particle burst (orange, a quick sphere of sparks) saved as a prefab. Lesson 3-6 makes proper effects.
+3. **Launcher:** duplicate your pistol prefab from lesson 3-1 (it already has a **Weapon** with a grip and muzzle), rename it `Launcher`, swap the model for a fat tube, remove **Gun** and add **ProjectileLauncher** with the rocket prefab.
+4. Add the launcher to the **WeaponHolder**'s list and play. Switch to it and fire at crates and targets: rockets streak to the crosshair and blow things apart.
+
+</Steps>
+
+## <span class="sec-tag">Step 3</span>Grenades
+
+<Script file="Grenade.cs" on="a Grenade prefab: a small sphere with a collider and Rigidbody">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(Rigidbody))]
+public class Grenade : MonoBehaviour
+{
+    [SerializeField] float fuseSeconds = 2.5f;
+    [SerializeField] float blastRadius = 6f;
+    [SerializeField] float blastDamage = 100f;
+    [SerializeField] float blastForce = 10f;
+    [SerializeField] LayerMask coverMask = 1;
+    [SerializeField] GameObject explosionEffect;
+    [SerializeField] AudioSource bounceSound;
+
+    GameObject owner;
+    float explodeAt = float.PositiveInfinity;
+
+    public void Throw(Vector3 velocity, GameObject thrower)
+    {
+        owner = thrower;
+        Rigidbody body = GetComponent<Rigidbody>();
+        body.linearVelocity = velocity;
+        body.angularVelocity = Random.insideUnitSphere * 10f;    // a little tumble looks right
+        explodeAt = Time.time + fuseSeconds;
+    }
+
+    void Update()
+    {
+        if (Time.time < explodeAt) return;
+
+        Blast.Detonate(transform.position + Vector3.up * 0.1f, blastRadius, blastDamage, blastForce, owner, ~0, coverMask);
+        if (explosionEffect != null) Destroy(Instantiate(explosionEffect, transform.position, Quaternion.identity), 3f);
+        Destroy(gameObject);
+    }
+
+    void OnCollisionEnter(Collision collision)
+    {
+        if (bounceSound != null && collision.relativeVelocity.magnitude > 1.5f) bounceSound.Play();
+    }
+}
+```
+</Script>
+
+<Script file="GrenadeThrower.cs" on="the Player">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class GrenadeThrower : MonoBehaviour
+{
+    [SerializeField] Grenade grenadePrefab;
+    [SerializeField] Transform hand;                  // where grenades leave from
+    [SerializeField] Transform cameraTransform;
+    [SerializeField] float throwSpeed = 15f;
+    [Tooltip("Extra upward aim, so a throw at eye level still arcs.")]
+    [SerializeField, Range(0f, 1f)] float upwardBias = 0.25f;
+    [SerializeField] int grenades = 3;
+    [SerializeField] float cooldown = 1f;
+
+    [Header("Arc preview")]
+    [SerializeField] LineRenderer arc;
+    [SerializeField] Transform landingMarker;
+    [SerializeField] LayerMask arcMask = 1;
+    [SerializeField] int maxPoints = 60;
+    [SerializeField] float timeStep = 0.05f;
+
+    public int Grenades => grenades;
+
+    InputAction throwAction;
+    Vector3[] points;
+    float nextThrow;
+    bool aiming;
+
+    void Awake()
+    {
+        points = new Vector3[maxPoints];
+        if (cameraTransform == null && Camera.main != null) cameraTransform = Camera.main.transform;
+        ShowArc(false);
+    }
+
+    void Start()
+    {
+        throwAction = InputSystem.actions.FindAction("Player/Throw", true);
+    }
+
+    void Update()
+    {
+        bool canThrow = grenades > 0 && Time.time >= nextThrow;
+
+        if (throwAction.IsPressed() && canThrow)
+        {
+            aiming = true;
+            DrawArc(hand.position, ThrowVelocity());
+        }
+        else if (aiming)
+        {
+            aiming = false;
+            ShowArc(false);
+            if (canThrow && throwAction.WasReleasedThisFrame()) Throw();
+        }
+    }
+
+    Vector3 ThrowVelocity()
+    {
+        Vector3 direction = (cameraTransform.forward + Vector3.up * upwardBias).normalized;
+        return direction * throwSpeed;
+    }
+
+    void Throw()
+    {
+        grenades--;
+        nextThrow = Time.time + cooldown;
+        Grenade g = Instantiate(grenadePrefab, hand.position, Random.rotation);
+        g.Throw(ThrowVelocity(), gameObject);
+    }
+
+    void DrawArc(Vector3 start, Vector3 velocity)
+    {
+        Vector3 gravity = Physics.gravity;
+        points[0] = start;
+        int count = 1;
+        bool landed = false;
+
+        for (int i = 1; i < maxPoints; i++)
+        {
+            float t = i * timeStep;
+            Vector3 next = start + velocity * t + 0.5f * gravity * (t * t);   // where it will be at time t
+
+            // Did the path between the last dot and this one hit something?
+            if (Physics.Linecast(points[count - 1], next, out RaycastHit hit, arcMask, QueryTriggerInteraction.Ignore))
+            {
+                points[count++] = hit.point;
+                landingMarker.SetPositionAndRotation(hit.point + hit.normal * 0.02f, Quaternion.LookRotation(hit.normal));
+                landed = true;
+                break;
+            }
+            points[count++] = next;
+        }
+
+        arc.positionCount = count;
+        for (int i = 0; i < count; i++) arc.SetPosition(i, points[i]);
+        arc.enabled = true;
+        landingMarker.gameObject.SetActive(landed);
+    }
+
+    void ShowArc(bool show)
+    {
+        if (arc != null) arc.enabled = show;
+        if (landingMarker != null) landingMarker.gameObject.SetActive(show);
+    }
+}
+```
+</Script>
+
+<Steps title="Set up grenade throwing">
+
+1. **Grenade prefab:** a **Sphere** scaled 0.12 with a **Sphere Collider** and a **Rigidbody** (**Mass** 0.4, **Collision Detection** *Continuous*). Give its collider a Physics Material with **Bounciness** 0.3 and **Friction** 0.6, so it bounces a little and rolls to a stop. Add **Grenade**.
+2. Open the input actions asset, add an action **Throw** (Button) to the *Player* map, and bind **G** and a gamepad button you're not using. Save the asset.
+3. On the player, add an empty `ThrowPoint` near the right shoulder and drag it into **Hand**.
+4. Add a child **Line Renderer** `Arc` (**Width** 0.04, a bright unlit material, **Use World Space** ticked) and a flat ring or disc `LandingMarker` (remove its collider). Drag both in.
+5. Set **Arc Mask** to your level layers (not *Player*). Play, hold **G**: the dotted arc shows exactly where the grenade will land, with the ring on the spot. Let go to throw.
+
+</Steps>
+
+## <span class="sec-tag">Line by line</span>The physics behind it
+
+### Sweeping instead of colliding
+
+A physics step is 0.02 s. A rocket at 35 m/s moves 0.7 m per step, and a bullet-speed projectile at 300 m/s moves 6 m. Anything thinner than that can fall between two steps: one step the projectile is in front, the next it's behind, and a normal collider never overlaps it. **Continuous collision detection** helps for Rigidbody-against-collider hits, but a sweep is simpler and exact: cast a sphere from last step's position to this step's along the path, and the first thing in the way is the hit. Because we detect hits ourselves, the rocket needs no collider, so it can never bump into its own launcher.
+
+### Ignoring the shooter
+
+Rockets start at the muzzle, often inside or touching the player's own colliders. `IsOwner` compares the hit's root object with the shooter's, and ignores it. Another common approach is a layer for "player projectiles" that the collision matrix keeps from touching the *Player* layer.
+
+### Drawing the arc
+
+Ignoring air resistance, a thrown object's position after `t` seconds is `start + velocity × t + ½ × gravity × t²`. The thrower evaluates that every 0.05 s to get a row of dots, and checks with a `Linecast` between neighbouring dots where the path first hits the world. Because the grenade really is thrown with exactly that velocity (and gravity, and no damping), it lands where the ring says, until it bounces. Unity's physics integrates in steps, so long throws may differ by a few centimetres; for game purposes that's exact.
+
+### Explosion falloff and cover
+
+`Collider.ClosestPoint` gives the nearest point of a collider to the blast. Distance is measured to that point, not to the object's centre, so a big crate touching the blast takes full damage even though its middle is a metre away. Damage scales linearly from full at the centre to zero at the edge. A `Linecast` from the centre to that point, against *level geometry only*, decides cover: if a wall is in the way, no damage and no push. Using `coverMask` for that check (not everything) stops other crates or enemies counting as cover.
+
+### Hurting things once
+
+A character might have ten colliders (one per limb), and `OverlapSphere` finds all of them. Without care, it would take the blast ten times. The `HashSet<IDamageable>` remembers who's been hurt this explosion; `Add` returns false for a repeat. The same goes for Rigidbodies and the push.
+
+<Callout kind="core" title="Why Blast is a static class">
+`Blast.Detonate` needs no state of its own between explosions, so it doesn't need to be a component on an object. A `static class` can't be instantiated or attached to anything; you just call its methods. Its arrays and sets are shared and reused, which avoids garbage. Keep statics like this for pure helpers; anything with settings designers tune belongs on a component or a ScriptableObject (lesson 3-5).
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Rockets explode in your face | The sweep hit your own collider | Check `IsOwner`; keep the *Player* layer out of **Hit Mask** |
+| Rockets pass through thin walls | The rocket has a collider and relies on it | Remove the collider; let the sweep do the hit detection |
+| Explosions don't hurt things in the open | **Cover Mask** includes the targets' layer | Use level layers only for cover |
+| Explosions hurt through walls | **Cover Mask** doesn't include the walls' layer | Add it |
+| Grenades land short of the arc | The prefab has **Linear Damping**, or the hand position used for the arc differs from where it spawns | Damping 0; spawn at exactly `hand.position` |
+| The arc goes through the player | **Arc Mask** misses walls, or includes the player and stops at once | Level layers only |
+| Things take damage many times from one blast | Counting each collider | Keep the `HashSet` of damaged targets |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why does the rocket sweep a sphere from its last position to its current one each step?', o:['To make it fly straight','So it cannot pass through thin objects between physics steps','To slow it down','To draw its trail'], a:1, w:'Fast objects can jump past thin colliders between steps. Sweeping the path it just travelled catches every hit.'},
+  {q:'A grenade is thrown with velocity v. Where is it after t seconds, ignoring bounces and air?', o:['start + v·t','start + v·t + ½·g·t²','start + g·t','start + v + g'], a:1, w:'Constant velocity plus constant acceleration from gravity gives the parabola start + v·t + ½·g·t².'},
+  {q:'Why does Blast measure distance with Collider.ClosestPoint rather than the object\'s position?', o:['It is faster','So big objects touching the blast take full damage even if their centre is far away','Positions are always zero','ClosestPoint ignores walls'], a:1, w:'Distance to the nearest point of the collider reflects how close the object really is to the explosion.'},
+  {q:'A soldier with eight limb colliders is next to a grenade. How does Blast avoid hurting him eight times?', o:['It only damages the first collider','It remembers each IDamageable in a HashSet and skips repeats','It divides the damage by eight','Limb colliders are triggers'], a:1, w:'HashSet.Add returns false if the target is already there, so each IDamageable is hurt once.'},
+  {q:'Which mask should the cover check use?', o:['Everything','The level geometry only','The Player layer only','The same mask as the damage'], a:1, w:'Only walls and solid level pieces should block a blast. Using everything would let a crate shield a crate.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Exploding barrels
+
+Make a red barrel with **Health** (Max 40) that explodes when its health runs out, which can set off other barrels nearby: a chain reaction.
+
+<details>
+<summary>Show a solution</summary>
+
+Listen to `Died` and detonate. A short delay makes chains readable instead of instant:
+
+```csharp
+[RequireComponent(typeof(Health))]
+public class ExplosiveBarrel : MonoBehaviour
+{
+    [SerializeField] float radius = 5f, damage = 80f, force = 12f, delay = 0.15f;
+    [SerializeField] LayerMask coverMask = 1;
+    [SerializeField] GameObject explosionEffect;
+    Health health;
+
+    void Awake() { health = GetComponent<Health>(); }
+    void OnEnable()  { health.Died += OnDied; }
+    void OnDisable() { health.Died -= OnDied; }
+
+    void OnDied(Health h) { Invoke(nameof(Explode), delay); }
+
+    void Explode()
+    {
+        Blast.Detonate(transform.position + Vector3.up * 0.5f, radius, damage, force, gameObject, ~0, coverMask);
+        if (explosionEffect != null) Destroy(Instantiate(explosionEffect, transform.position, Quaternion.identity), 3f);
+        Destroy(gameObject);
+    }
+}
+```
+
+The dying barrel's own `Health` is already dead, so the blast can't hurt it again; other barrels in range take damage and, if it's enough, start their own countdown. `Invoke(nameof(Explode), delay)` calls the method after a delay without a coroutine.
+</details>
+
+### 2. Cook the grenade
+
+Let the player hold the throw button to "cook" the grenade: its fuse starts when they start aiming, so they can make it explode right on landing. Show the remaining time.
+
+<details>
+<summary>Show a solution</summary>
+
+Record when aiming started and pass the time left to the grenade:
+
+```csharp
+// GrenadeThrower
+float cookStart;
+// when aiming starts (the first frame IsPressed is true and aiming was false): cookStart = Time.time;
+// in Throw():
+g.Throw(ThrowVelocity(), gameObject, Time.time - cookStart);
+
+// Grenade: add a parameter
+public void Throw(Vector3 velocity, GameObject thrower, float alreadyCooked)
+{
+    // ...as before, then:
+    explodeAt = Time.time + Mathf.Max(0.05f, fuseSeconds - alreadyCooked);
+}
+```
+
+If the player holds too long, explode the grenade in their hand: when `Time.time - cookStart > fuseSeconds` while aiming, spawn it at the hand and call `Throw` with zero velocity. Harsh, but that's the game.
+</details>
+
+### 3. Homing rocket
+
+Make a rocket that steers toward the nearest object with **Health** in front of it, turning at most 90° per second.
+
+<details>
+<summary>Show a solution</summary>
+
+Pick a target at launch, then turn the velocity toward it each step with `Vector3.RotateTowards`, which turns a direction by at most an angle (in radians):
+
+```csharp
+[SerializeField] float turnDegreesPerSecond = 90f;
+Transform target;
+
+// in Launch, after setting velocity:
+float best = 30f;   // only targets within 30° of the launch direction
+foreach (Health h in FindObjectsByType<Health>(FindObjectsSortMode.None))
+{
+    if (h.transform.root == shooter.transform.root || h.IsDead) continue;
+    float angle = Vector3.Angle(direction, h.transform.position - transform.position);
+    if (angle < best) { best = angle; target = h.transform; }
+}
+
+// in FixedUpdate, before the sweep:
+if (target != null)
+{
+    Vector3 wanted = (target.position + Vector3.up - body.position).normalized;
+    Vector3 dir = Vector3.RotateTowards(body.linearVelocity.normalized, wanted, turnDegreesPerSecond * Mathf.Deg2Rad * Time.fixedDeltaTime, 0f);
+    body.linearVelocity = dir * speed;
+}
+```
+
+A limited turn rate is what makes homing fair: dodge sideways at the last moment and the rocket can't turn tightly enough to follow.
+</details>
