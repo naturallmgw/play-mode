@@ -1,0 +1,16 @@
+---
+// A C# script students make in Unity. Put one ```csharp fence inside.
+//   <Script file="ThirdPersonMover.cs" on="Player">
+//   ```csharp
+//   ...
+//   ```
+//   </Script>
+// file: the file name to create in Assets/Scripts. on: which GameObject it goes on (optional).
+// tools/check.py compiles every Script of a lesson together against tools/stubs/Unity.cs.
+// check="skip" leaves a Script out of that check (for deliberately broken examples).
+const { file, on } = Astro.props;
+---
+<div class="script">
+  <div class="script-h"><span class="sf"><span class="cs-ico" aria-hidden="true">#</span>{file}</span>{on && <span class="son">attach to <b>{on}</b></span>}</div>
+  <slot />
+</div>

@@ -1,0 +1,552 @@
+// Hand-written stand-ins for the parts of Unity's API that the lessons use.
+// tools/check.py compiles each lesson's scripts against this file, so a typo, a missing
+// semicolon or a wrong type in a lesson fails the check. The signatures follow Unity 6's
+// documented API; bodies are empty because nothing here ever runs.
+// This is not Unity: a script that compiles here can still misbehave in the real engine.
+#pragma warning disable CS0067, CS0649, CS0414, CS8618, CS0108, CS0114, CS1998
+using System;
+using System.Collections;
+using System.Collections.Generic;
+
+namespace UnityEngine
+{
+    public class Object
+    {
+        public string name { get; set; }
+        public static T Instantiate<T>(T original) where T : Object => throw null;
+        public static T Instantiate<T>(T original, Transform parent) where T : Object => throw null;
+        public static T Instantiate<T>(T original, Vector3 position, Quaternion rotation) where T : Object => throw null;
+        public static T Instantiate<T>(T original, Vector3 position, Quaternion rotation, Transform parent) where T : Object => throw null;
+        public static void Destroy(Object obj) { }
+        public static void Destroy(Object obj, float t) { }
+        public static void DontDestroyOnLoad(Object target) { }
+        public static T FindFirstObjectByType<T>() where T : Object => throw null;
+        public static T FindAnyObjectByType<T>() where T : Object => throw null;
+        public static T[] FindObjectsByType<T>(FindObjectsSortMode mode) where T : Object => throw null;
+        public static implicit operator bool(Object exists) => true;
+        public int GetInstanceID() => 0;
+    }
+    public enum FindObjectsSortMode { None, InstanceID }
+
+    public class Component : Object
+    {
+        public Transform transform => throw null;
+        public GameObject gameObject => throw null;
+        public string tag { get; set; }
+        public T GetComponent<T>() => throw null;
+        public bool TryGetComponent<T>(out T component) => throw null;
+        public T GetComponentInChildren<T>() => throw null;
+        public T GetComponentInChildren<T>(bool includeInactive) => throw null;
+        public T GetComponentInParent<T>() => throw null;
+        public T[] GetComponentsInChildren<T>() => throw null;
+        public T[] GetComponentsInChildren<T>(bool includeInactive) => throw null;
+        public bool CompareTag(string tag) => true;
+    }
+    public class Behaviour : Component { public bool enabled { get; set; } public bool isActiveAndEnabled => true; }
+    public class MonoBehaviour : Behaviour
+    {
+        public Coroutine StartCoroutine(IEnumerator routine) => throw null;
+        public void StopCoroutine(Coroutine routine) { }
+        public void StopAllCoroutines() { }
+        public void Invoke(string methodName, float time) { }
+        public void CancelInvoke() { }
+        public static void print(object message) { }
+        public System.Threading.CancellationToken destroyCancellationToken => default;
+    }
+    public sealed class Coroutine { }
+    public class YieldInstruction { }
+    public sealed class WaitForSeconds : YieldInstruction { public WaitForSeconds(float seconds) { } }
+    public sealed class WaitForSecondsRealtime : CustomYieldInstruction { public WaitForSecondsRealtime(float time) { } public override bool keepWaiting => false; }
+    public sealed class WaitForFixedUpdate : YieldInstruction { }
+    public sealed class WaitForEndOfFrame : YieldInstruction { }
+    public abstract class CustomYieldInstruction : IEnumerator { public abstract bool keepWaiting { get; } public object Current => null; public bool MoveNext() => keepWaiting; public void Reset() { } }
+    public sealed class WaitUntil : CustomYieldInstruction { public WaitUntil(Func<bool> predicate) { } public override bool keepWaiting => false; }
+    public class AsyncOperation : YieldInstruction { public bool isDone => true; public float progress => 1; public bool allowSceneActivation { get; set; } public event Action<AsyncOperation> completed; }
+
+    public sealed class GameObject : Object
+    {
+        public GameObject() { }
+        public GameObject(string name) { }
+        public Transform transform => throw null;
+        public int layer { get; set; }
+        public string tag { get; set; }
+        public bool activeSelf => true;
+        public bool activeInHierarchy => true;
+        public void SetActive(bool value) { }
+        public T GetComponent<T>() => throw null;
+        public bool TryGetComponent<T>(out T component) => throw null;
+        public T GetComponentInChildren<T>() => throw null;
+        public T GetComponentInParent<T>() => throw null;
+        public T AddComponent<T>() where T : Component => throw null;
+        public bool CompareTag(string tag) => true;
+        public static GameObject FindWithTag(string tag) => throw null;
+        public static GameObject Find(string name) => throw null;
+    }
+
+    public class Transform : Component, IEnumerable
+    {
+        public Vector3 position { get; set; }
+        public Vector3 localPosition { get; set; }
+        public Quaternion rotation { get; set; }
+        public Quaternion localRotation { get; set; }
+        public Vector3 eulerAngles { get; set; }
+        public Vector3 localEulerAngles { get; set; }
+        public Vector3 localScale { get; set; }
+        public Vector3 lossyScale => default;
+        public Vector3 forward { get; set; }
+        public Vector3 right { get; set; }
+        public Vector3 up { get; set; }
+        public Transform parent { get; set; }
+        public Transform root => throw null;
+        public int childCount => 0;
+        public Transform GetChild(int index) => throw null;
+        public Transform Find(string n) => throw null;
+        public void SetParent(Transform p) { }
+        public void SetParent(Transform p, bool worldPositionStays) { }
+        public void SetPositionAndRotation(Vector3 position, Quaternion rotation) { }
+        public void SetLocalPositionAndRotation(Vector3 localPosition, Quaternion localRotation) { }
+        public void Rotate(Vector3 eulers) { }
+        public void Rotate(float xAngle, float yAngle, float zAngle) { }
+        public void Rotate(float xAngle, float yAngle, float zAngle, Space relativeTo) { }
+        public void Rotate(Vector3 axis, float angle) { }
+        public void Rotate(Vector3 eulers, Space relativeTo) { }
+        public void Translate(Vector3 translation) { }
+        public void Translate(Vector3 translation, Space relativeTo) { }
+        public void LookAt(Transform target) { }
+        public void LookAt(Vector3 worldPosition) { }
+        public Vector3 TransformDirection(Vector3 direction) => default;
+        public Vector3 TransformPoint(Vector3 position) => default;
+        public Vector3 InverseTransformPoint(Vector3 position) => default;
+        public Vector3 InverseTransformDirection(Vector3 direction) => default;
+        public bool IsChildOf(Transform p) => false;
+        public IEnumerator GetEnumerator() => throw null;
+    }
+    public enum Space { World, Self }
+
+    public struct Vector2
+    {
+        public float x, y;
+        public Vector2(float x, float y) { this.x = x; this.y = y; }
+        public static Vector2 zero => default; public static Vector2 one => default; public static Vector2 up => default; public static Vector2 right => default;
+        public float magnitude => 0; public float sqrMagnitude => 0; public Vector2 normalized => default;
+        public static Vector2 operator +(Vector2 a, Vector2 b) => default; public static Vector2 operator -(Vector2 a, Vector2 b) => default;
+        public static Vector2 operator *(Vector2 a, float d) => default; public static Vector2 operator *(float d, Vector2 a) => default; public static Vector2 operator /(Vector2 a, float d) => default;
+        public static Vector2 operator -(Vector2 a) => default;
+        public static bool operator ==(Vector2 a, Vector2 b) => true; public static bool operator !=(Vector2 a, Vector2 b) => false;
+        public override bool Equals(object o) => true; public override int GetHashCode() => 0;
+        public static implicit operator Vector3(Vector2 v) => default; public static implicit operator Vector2(Vector3 v) => default;
+        public static Vector2 ClampMagnitude(Vector2 v, float max) => default;
+        public static Vector2 Lerp(Vector2 a, Vector2 b, float t) => default;
+        public static Vector2 MoveTowards(Vector2 current, Vector2 target, float maxDistanceDelta) => default;
+        public static Vector2 SmoothDamp(Vector2 current, Vector2 target, ref Vector2 currentVelocity, float smoothTime) => default;
+    }
+    public struct Vector3
+    {
+        public float x, y, z;
+        public Vector3(float x, float y, float z) { this.x = x; this.y = y; this.z = z; }
+        public Vector3(float x, float y) { this.x = x; this.y = y; z = 0; }
+        public static Vector3 zero => default; public static Vector3 one => default;
+        public static Vector3 up => default; public static Vector3 down => default; public static Vector3 forward => default;
+        public static Vector3 back => default; public static Vector3 right => default; public static Vector3 left => default;
+        public float magnitude => 0; public float sqrMagnitude => 0; public Vector3 normalized => default;
+        public float this[int i] { get => 0; set { } }
+        public static Vector3 operator +(Vector3 a, Vector3 b) => default; public static Vector3 operator -(Vector3 a, Vector3 b) => default;
+        public static Vector3 operator *(Vector3 a, float d) => default; public static Vector3 operator *(float d, Vector3 a) => default;
+        public static Vector3 operator /(Vector3 a, float d) => default; public static Vector3 operator -(Vector3 a) => default;
+        public static bool operator ==(Vector3 a, Vector3 b) => true; public static bool operator !=(Vector3 a, Vector3 b) => false;
+        public override bool Equals(object o) => true; public override int GetHashCode() => 0;
+        public static float Distance(Vector3 a, Vector3 b) => 0;
+        public static float Dot(Vector3 a, Vector3 b) => 0;
+        public static Vector3 Cross(Vector3 a, Vector3 b) => default;
+        public static float Angle(Vector3 from, Vector3 to) => 0;
+        public static float SignedAngle(Vector3 from, Vector3 to, Vector3 axis) => 0;
+        public static Vector3 Lerp(Vector3 a, Vector3 b, float t) => default;
+        public static Vector3 Slerp(Vector3 a, Vector3 b, float t) => default;
+        public static Vector3 MoveTowards(Vector3 current, Vector3 target, float maxDistanceDelta) => default;
+        public static Vector3 SmoothDamp(Vector3 current, Vector3 target, ref Vector3 currentVelocity, float smoothTime) => default;
+        public static Vector3 ProjectOnPlane(Vector3 vector, Vector3 planeNormal) => default;
+        public static Vector3 ClampMagnitude(Vector3 vector, float maxLength) => default;
+        public static Vector3 Scale(Vector3 a, Vector3 b) => default;
+        public static Vector3 Reflect(Vector3 inDirection, Vector3 inNormal) => default;
+        public void Normalize() { }
+    }
+    public struct Quaternion
+    {
+        public float x, y, z, w;
+        public static Quaternion identity => default;
+        public Vector3 eulerAngles { get; set; }
+        public static Quaternion Euler(float x, float y, float z) => default;
+        public static Quaternion Euler(Vector3 euler) => default;
+        public static Quaternion LookRotation(Vector3 forward) => default;
+        public static Quaternion LookRotation(Vector3 forward, Vector3 upwards) => default;
+        public static Quaternion AngleAxis(float angle, Vector3 axis) => default;
+        public static Quaternion Slerp(Quaternion a, Quaternion b, float t) => default;
+        public static Quaternion Lerp(Quaternion a, Quaternion b, float t) => default;
+        public static Quaternion RotateTowards(Quaternion from, Quaternion to, float maxDegreesDelta) => default;
+        public static Quaternion Inverse(Quaternion rotation) => default;
+        public static float Angle(Quaternion a, Quaternion b) => 0;
+        public static Quaternion operator *(Quaternion a, Quaternion b) => default;
+        public static Vector3 operator *(Quaternion rotation, Vector3 point) => default;
+    }
+    public struct Color
+    {
+        public float r, g, b, a;
+        public Color(float r, float g, float b) { this.r = r; this.g = g; this.b = b; a = 1; }
+        public Color(float r, float g, float b, float a) { this.r = r; this.g = g; this.b = b; this.a = a; }
+        public static Color red => default; public static Color green => default; public static Color blue => default; public static Color yellow => default;
+        public static Color white => default; public static Color black => default; public static Color cyan => default; public static Color clear => default; public static Color gray => default;
+        public static Color Lerp(Color a, Color b, float t) => default;
+    }
+    public struct Rect { public float x, y, width, height; public Rect(float x, float y, float w, float h) { this.x = x; this.y = y; width = w; height = h; } }
+    public struct LayerMask
+    {
+        public int value { get; set; }
+        public static implicit operator int(LayerMask mask) => 0;
+        public static implicit operator LayerMask(int intVal) => default;
+        public static int GetMask(params string[] layerNames) => 0;
+        public static int NameToLayer(string layerName) => 0;
+    }
+    public struct Ray { public Ray(Vector3 origin, Vector3 direction) { this.origin = origin; this.direction = direction; } public Vector3 origin; public Vector3 direction; public Vector3 GetPoint(float distance) => default; }
+    public struct RaycastHit
+    {
+        public Vector3 point => default; public Vector3 normal => default; public float distance => 0;
+        public Collider collider => throw null; public Transform transform => throw null; public Rigidbody rigidbody => throw null;
+    }
+    public struct Bounds { public Vector3 center; public Vector3 size; public Vector3 extents; }
+
+    public static class Mathf
+    {
+        public const float PI = 3.14159265f; public const float Infinity = float.PositiveInfinity; public const float Deg2Rad = PI / 180f; public const float Rad2Deg = 180f / PI;
+        public static float Sin(float f) => 0; public static float Cos(float f) => 0; public static float Atan2(float y, float x) => 0;
+        public static float Sqrt(float f) => 0; public static float Abs(float f) => 0; public static int Abs(int v) => 0;
+        public static float Min(float a, float b) => 0; public static int Min(int a, int b) => 0; public static float Max(float a, float b) => 0; public static int Max(int a, int b) => 0;
+        public static float Clamp(float value, float min, float max) => 0; public static int Clamp(int value, int min, int max) => 0; public static float Clamp01(float value) => 0;
+        public static float Lerp(float a, float b, float t) => 0; public static float LerpAngle(float a, float b, float t) => 0; public static float InverseLerp(float a, float b, float value) => 0;
+        public static float MoveTowards(float current, float target, float maxDelta) => 0;
+        public static float SmoothDamp(float current, float target, ref float currentVelocity, float smoothTime) => 0;
+        public static float SmoothDampAngle(float current, float target, ref float currentVelocity, float smoothTime) => 0;
+        public static float Repeat(float t, float length) => 0; public static float PingPong(float t, float length) => 0;
+        public static float Sign(float f) => 0; public static float Pow(float f, float p) => 0; public static float Exp(float p) => 0; public static float Log10(float f) => 0;
+        public static int RoundToInt(float f) => 0; public static int FloorToInt(float f) => 0; public static int CeilToInt(float f) => 0;
+        public static bool Approximately(float a, float b) => true;
+        public static float DeltaAngle(float current, float target) => 0;
+        public static float PerlinNoise(float x, float y) => 0;
+    }
+    public static class Random
+    {
+        public static float Range(float minInclusive, float maxInclusive) => 0;
+        public static int Range(int minInclusive, int maxExclusive) => 0;
+        public static float value => 0;
+        public static Vector3 insideUnitSphere => default;
+        public static Vector2 insideUnitCircle => default;
+        public static Vector3 onUnitSphere => default;
+    }
+    public static class Time
+    {
+        public static float deltaTime => 0; public static float fixedDeltaTime { get; set; } public static float unscaledDeltaTime => 0;
+        public static float time => 0; public static float unscaledTime => 0; public static float timeScale { get; set; } public static int frameCount => 0;
+    }
+    public static class Debug
+    {
+        public static void Log(object message) { } public static void Log(object message, Object context) { }
+        public static void LogWarning(object message) { } public static void LogWarning(object message, Object context) { }
+        public static void LogError(object message) { } public static void LogError(object message, Object context) { }
+        public static void DrawRay(Vector3 start, Vector3 dir, Color color, float duration) { } public static void DrawRay(Vector3 start, Vector3 dir, Color color) { }
+        public static void DrawLine(Vector3 start, Vector3 end, Color color, float duration) { } public static void DrawLine(Vector3 start, Vector3 end, Color color) { }
+        public static void Assert(bool condition) { }
+    }
+    public static class Gizmos
+    {
+        public static Color color { get; set; }
+        public static void DrawWireSphere(Vector3 center, float radius) { } public static void DrawSphere(Vector3 center, float radius) { }
+        public static void DrawLine(Vector3 from, Vector3 to) { } public static void DrawRay(Vector3 from, Vector3 direction) { }
+        public static void DrawWireCube(Vector3 center, Vector3 size) { }
+    }
+    public static class Application
+    {
+        public static void Quit() { } public static bool isEditor => false; public static bool isPlaying => true;
+        public static string persistentDataPath => ""; public static int targetFrameRate { get; set; }
+        public static RuntimePlatform platform => default; public static string version => "";
+    }
+    public enum RuntimePlatform { WindowsPlayer, OSXPlayer, LinuxPlayer, Android, IPhonePlayer, WebGLPlayer, WindowsEditor }
+    public static class Cursor { public static CursorLockMode lockState { get; set; } public static bool visible { get; set; } }
+    public enum CursorLockMode { None, Locked, Confined }
+    public static class PlayerPrefs
+    {
+        public static void SetFloat(string key, float value) { } public static float GetFloat(string key, float defaultValue) => 0;
+        public static void SetInt(string key, int value) { } public static int GetInt(string key, int defaultValue) => 0;
+        public static void SetString(string key, string value) { } public static string GetString(string key, string defaultValue) => "";
+        public static bool HasKey(string key) => false; public static void DeleteKey(string key) { } public static void Save() { }
+    }
+    public static class Screen { public static int width => 0; public static int height => 0; public static bool fullScreen { get; set; } public static Resolution[] resolutions => null; public static void SetResolution(int w, int h, FullScreenMode mode) { } public static Resolution currentResolution => default; }
+    public struct Resolution { public int width; public int height; public RefreshRate refreshRateRatio; }
+    public struct RefreshRate { public double value => 0; }
+    public enum FullScreenMode { ExclusiveFullScreen, FullScreenWindow, MaximizedWindow, Windowed }
+    public static class QualitySettings { public static int GetQualityLevel() => 0; public static void SetQualityLevel(int index) { } public static string[] names => null; }
+
+    public class Collider : Component { public bool isTrigger { get; set; } public bool enabled { get; set; } public Bounds bounds => default; public Rigidbody attachedRigidbody => throw null; }
+    public class CapsuleCollider : Collider { public float height { get; set; } public float radius { get; set; } public Vector3 center { get; set; } }
+    public class BoxCollider : Collider { public Vector3 size { get; set; } public Vector3 center { get; set; } }
+    public class SphereCollider : Collider { public float radius { get; set; } }
+    public class Collision { public Collider collider => throw null; public GameObject gameObject => throw null; public Vector3 relativeVelocity => default; public ContactPoint GetContact(int i) => default; }
+    public struct ContactPoint { public Vector3 point => default; public Vector3 normal => default; }
+    public enum CollisionFlags { None = 0, Sides = 1, Above = 2, Below = 4 }
+    public class CharacterController : Collider
+    {
+        public CollisionFlags Move(Vector3 motion) => default;
+        public bool isGrounded => true; public Vector3 velocity => default;
+        public float height { get; set; } public float radius { get; set; } public Vector3 center { get; set; }
+        public float stepOffset { get; set; } public float slopeLimit { get; set; } public float skinWidth { get; set; }
+    }
+    public class ControllerColliderHit { public Collider collider => throw null; public Vector3 normal => default; public Vector3 moveDirection => default; public Rigidbody rigidbody => throw null; }
+    public enum ForceMode { Force, Acceleration, Impulse, VelocityChange }
+    public enum RigidbodyInterpolation { None, Interpolate, Extrapolate }
+    public class Rigidbody : Component
+    {
+        public Vector3 linearVelocity { get; set; } public Vector3 angularVelocity { get; set; }
+        public float mass { get; set; } public float linearDamping { get; set; } public bool isKinematic { get; set; } public bool useGravity { get; set; }
+        public Vector3 position { get; set; } public Quaternion rotation { get; set; }
+        public RigidbodyInterpolation interpolation { get; set; }
+        public void AddForce(Vector3 force) { } public void AddForce(Vector3 force, ForceMode mode) { }
+        public void AddForceAtPosition(Vector3 force, Vector3 position, ForceMode mode) { }
+        public void AddExplosionForce(float explosionForce, Vector3 explosionPosition, float explosionRadius) { }
+        public void MovePosition(Vector3 position) { } public void MoveRotation(Quaternion rot) { }
+    }
+    public enum QueryTriggerInteraction { UseGlobal, Ignore, Collide }
+    public static class Physics
+    {
+        public static Vector3 gravity { get; set; }
+        public const int DefaultRaycastLayers = -5;
+        public static bool Raycast(Vector3 origin, Vector3 direction) => false;
+        public static bool Raycast(Vector3 origin, Vector3 direction, float maxDistance) => false;
+        public static bool Raycast(Vector3 origin, Vector3 direction, out RaycastHit hitInfo, float maxDistance) { hitInfo = default; return false; }
+        public static bool Raycast(Vector3 origin, Vector3 direction, out RaycastHit hitInfo, float maxDistance, int layerMask) { hitInfo = default; return false; }
+        public static bool Raycast(Vector3 origin, Vector3 direction, out RaycastHit hitInfo, float maxDistance, int layerMask, QueryTriggerInteraction q) { hitInfo = default; return false; }
+        public static bool Raycast(Ray ray, out RaycastHit hitInfo, float maxDistance) { hitInfo = default; return false; }
+        public static bool Raycast(Ray ray, out RaycastHit hitInfo, float maxDistance, int layerMask) { hitInfo = default; return false; }
+        public static bool Raycast(Ray ray, out RaycastHit hitInfo, float maxDistance, int layerMask, QueryTriggerInteraction q) { hitInfo = default; return false; }
+        public static bool Linecast(Vector3 start, Vector3 end, out RaycastHit hitInfo, int layerMask) { hitInfo = default; return false; }
+        public static bool Linecast(Vector3 start, Vector3 end, out RaycastHit hitInfo, int layerMask, QueryTriggerInteraction q) { hitInfo = default; return false; }
+        public static bool CheckSphere(Vector3 position, float radius, int layerMask) => false;
+        public static bool CheckSphere(Vector3 position, float radius, int layerMask, QueryTriggerInteraction q) => false;
+        public static bool SphereCast(Vector3 origin, float radius, Vector3 direction, out RaycastHit hitInfo, float maxDistance, int layerMask) { hitInfo = default; return false; }
+        public static Collider[] OverlapSphere(Vector3 position, float radius, int layerMask) => null;
+        public static int OverlapSphereNonAlloc(Vector3 position, float radius, Collider[] results, int layerMask) => 0;
+        public static int OverlapSphereNonAlloc(Vector3 position, float radius, Collider[] results, int layerMask, QueryTriggerInteraction q) => 0;
+    }
+
+    public class Camera : Behaviour
+    {
+        public static Camera main => throw null;
+        public float fieldOfView { get; set; } public float nearClipPlane { get; set; }
+        public Ray ScreenPointToRay(Vector3 pos) => default;
+        public Ray ViewportPointToRay(Vector3 pos) => default;
+        public Vector3 WorldToScreenPoint(Vector3 position) => default;
+    }
+    public class Light : Behaviour { public float intensity { get; set; } public Color color { get; set; } }
+    public class Renderer : Component { public bool enabled { get; set; } public Material material { get; set; } }
+    public class MeshRenderer : Renderer { }
+    public class SkinnedMeshRenderer : Renderer { }
+    public class Material : Object { public Color color { get; set; } public void SetColor(string n, Color c) { } public void SetFloat(string n, float v) { } }
+    public class LineRenderer : Renderer
+    {
+        public int positionCount { get; set; } public float startWidth { get; set; } public float endWidth { get; set; }
+        public void SetPosition(int index, Vector3 position) { } public void SetPositions(Vector3[] positions) { }
+    }
+    public class TrailRenderer : Renderer { public void Clear() { } public bool emitting { get; set; } }
+    public class ParticleSystem : Component { public void Play() { } public void Stop() { } public void Emit(int count) { } public bool isPlaying => false; }
+
+    public class AudioClip : Object { public float length => 0; }
+    public class AudioSource : Behaviour
+    {
+        public AudioClip clip { get; set; } public float volume { get; set; } public float pitch { get; set; } public bool loop { get; set; }
+        public bool isPlaying => false; public float spatialBlend { get; set; } public Audio.AudioMixerGroup outputAudioMixerGroup { get; set; }
+        public void Play() { } public void Stop() { } public void Pause() { } public void PlayOneShot(AudioClip clip) { } public void PlayOneShot(AudioClip clip, float volumeScale) { }
+        public static void PlayClipAtPoint(AudioClip clip, Vector3 position) { } public static void PlayClipAtPoint(AudioClip clip, Vector3 position, float volume) { }
+    }
+    public class AudioListener : Behaviour { public static float volume { get; set; } public static bool pause { get; set; } }
+
+    public enum AvatarIKGoal { LeftFoot, RightFoot, LeftHand, RightHand }
+    public enum HumanBodyBones { Hips, Spine, Chest, UpperChest, Neck, Head, LeftShoulder, RightShoulder, LeftUpperArm, RightUpperArm, LeftLowerArm, RightLowerArm, LeftHand, RightHand }
+    public class RuntimeAnimatorController : Object { }
+    public class Avatar : Object { public bool isHuman => true; }
+    public struct AnimatorStateInfo { public bool IsName(string name) => false; public float normalizedTime => 0; public int shortNameHash => 0; public bool IsTag(string tag) => false; }
+    public class Animator : Behaviour
+    {
+        public static int StringToHash(string name) => 0;
+        public void SetFloat(int id, float value) { } public void SetFloat(string name, float value) { }
+        public void SetFloat(int id, float value, float dampTime, float deltaTime) { } public void SetFloat(string name, float value, float dampTime, float deltaTime) { }
+        public float GetFloat(int id) => 0; public float GetFloat(string name) => 0;
+        public void SetBool(int id, bool value) { } public void SetBool(string name, bool value) { }
+        public bool GetBool(int id) => false;
+        public void SetInteger(int id, int value) { } public void SetInteger(string name, int value) { }
+        public void SetTrigger(int id) { } public void SetTrigger(string name) { }
+        public void ResetTrigger(int id) { } public void ResetTrigger(string name) { }
+        public void SetLayerWeight(int layerIndex, float weight) { } public float GetLayerWeight(int layerIndex) => 0; public int GetLayerIndex(string layerName) => 0;
+        public void CrossFade(string stateName, float normalizedTransitionDuration) { } public void CrossFadeInFixedTime(string stateName, float fixedTransitionDuration) { }
+        public void Play(string stateName) { }
+        public AnimatorStateInfo GetCurrentAnimatorStateInfo(int layerIndex) => default;
+        public Transform GetBoneTransform(HumanBodyBones humanBoneId) => throw null;
+        public bool applyRootMotion { get; set; } public Vector3 deltaPosition => default; public Quaternion deltaRotation => default;
+        public RuntimeAnimatorController runtimeAnimatorController { get; set; } public Avatar avatar { get; set; } public float speed { get; set; }
+        public void SetIKPositionWeight(AvatarIKGoal goal, float value) { } public void SetIKRotationWeight(AvatarIKGoal goal, float value) { }
+        public void SetIKPosition(AvatarIKGoal goal, Vector3 goalPosition) { } public void SetIKRotation(AvatarIKGoal goal, Quaternion goalRotation) { }
+        public void SetLookAtWeight(float weight) { } public void SetLookAtPosition(Vector3 lookAtPosition) { }
+    }
+    public sealed class AnimationEvent { public string stringParameter; public float floatParameter; public int intParameter; }
+
+    public class ScriptableObject : Object { public static T CreateInstance<T>() where T : ScriptableObject => throw null; }
+
+    [AttributeUsage(AttributeTargets.Field)] public sealed class SerializeField : Attribute { }
+    [AttributeUsage(AttributeTargets.Field)] public sealed class HideInInspector : Attribute { }
+    [AttributeUsage(AttributeTargets.Field, AllowMultiple = true)] public sealed class HeaderAttribute : Attribute { public HeaderAttribute(string header) { } }
+    [AttributeUsage(AttributeTargets.Field)] public sealed class TooltipAttribute : Attribute { public TooltipAttribute(string tooltip) { } }
+    [AttributeUsage(AttributeTargets.Field)] public sealed class RangeAttribute : Attribute { public RangeAttribute(float min, float max) { } }
+    [AttributeUsage(AttributeTargets.Field)] public sealed class MinAttribute : Attribute { public MinAttribute(float min) { } }
+    [AttributeUsage(AttributeTargets.Field, AllowMultiple = true)] public sealed class SpaceAttribute : Attribute { public SpaceAttribute() { } public SpaceAttribute(float height) { } }
+    [AttributeUsage(AttributeTargets.Field)] public sealed class TextAreaAttribute : Attribute { public TextAreaAttribute() { } }
+    [AttributeUsage(AttributeTargets.Class, AllowMultiple = true)] public sealed class RequireComponent : Attribute { public RequireComponent(Type t) { } public RequireComponent(Type t, Type t2) { } }
+    [AttributeUsage(AttributeTargets.Class)] public sealed class DisallowMultipleComponent : Attribute { }
+    [AttributeUsage(AttributeTargets.Class)] public sealed class AddComponentMenu : Attribute { public AddComponentMenu(string menuName) { } }
+    [AttributeUsage(AttributeTargets.Class)] public sealed class CreateAssetMenuAttribute : Attribute { public string fileName { get; set; } public string menuName { get; set; } public int order { get; set; } }
+    [AttributeUsage(AttributeTargets.Class)] public sealed class DefaultExecutionOrder : Attribute { public DefaultExecutionOrder(int order) { } }
+    [AttributeUsage(AttributeTargets.Method)] public sealed class ContextMenu : Attribute { public ContextMenu(string itemName) { } }
+    public class RectTransform : Transform { public Vector2 anchoredPosition { get; set; } public Vector2 sizeDelta { get; set; } }
+    public class CanvasGroup : Behaviour { public float alpha { get; set; } public bool interactable { get; set; } public bool blocksRaycasts { get; set; } }
+    public class Canvas : Behaviour { }
+    public static class JsonUtility { public static string ToJson(object obj) => ""; public static string ToJson(object obj, bool pretty) => ""; public static T FromJson<T>(string json) => default; }
+}
+
+namespace UnityEngine.Events
+{
+    public class UnityEventBase { public void RemoveAllListeners() { } }
+    public class UnityEvent : UnityEventBase { public void AddListener(UnityEngine.Events.UnityAction call) { } public void RemoveListener(UnityAction call) { } public void Invoke() { } }
+    public class UnityEvent<T0> : UnityEventBase { public void AddListener(UnityAction<T0> call) { } public void RemoveListener(UnityAction<T0> call) { } public void Invoke(T0 arg0) { } }
+    public class UnityEvent<T0, T1> : UnityEventBase { public void AddListener(UnityAction<T0, T1> call) { } public void RemoveListener(UnityAction<T0, T1> call) { } public void Invoke(T0 arg0, T1 arg1) { } }
+    public delegate void UnityAction();
+    public delegate void UnityAction<T0>(T0 arg0);
+    public delegate void UnityAction<T0, T1>(T0 arg0, T1 arg1);
+}
+
+namespace UnityEngine.Audio
+{
+    public class AudioMixer : UnityEngine.Object { public bool SetFloat(string name, float value) => true; public bool GetFloat(string name, out float value) { value = 0; return true; } }
+    public class AudioMixerGroup : UnityEngine.Object { }
+}
+
+namespace UnityEngine.SceneManagement
+{
+    public struct Scene { public string name => ""; public int buildIndex => 0; public bool isLoaded => true; }
+    public enum LoadSceneMode { Single, Additive }
+    public static class SceneManager
+    {
+        public static void LoadScene(string sceneName) { } public static void LoadScene(int sceneBuildIndex) { }
+        public static void LoadScene(string sceneName, LoadSceneMode mode) { }
+        public static UnityEngine.AsyncOperation LoadSceneAsync(string sceneName) => null; public static UnityEngine.AsyncOperation LoadSceneAsync(int sceneBuildIndex) => null;
+        public static UnityEngine.AsyncOperation LoadSceneAsync(string sceneName, LoadSceneMode mode) => null;
+        public static Scene GetActiveScene() => default;
+        public static int sceneCountInBuildSettings => 0;
+    }
+}
+
+namespace UnityEngine.AI
+{
+    public enum ObstacleAvoidanceType { NoObstacleAvoidance, LowQualityObstacleAvoidance, MedQualityObstacleAvoidance, GoodQualityObstacleAvoidance, HighQualityObstacleAvoidance }
+    public enum NavMeshPathStatus { PathComplete, PathPartial, PathInvalid }
+    public class NavMeshPath { public NavMeshPathStatus status => default; public Vector3[] corners => null; }
+    public class NavMeshAgent : Behaviour
+    {
+        public bool SetDestination(Vector3 target) => true;
+        public Vector3 destination { get; set; } public float remainingDistance => 0; public bool pathPending => false; public bool hasPath => false;
+        public float stoppingDistance { get; set; } public float speed { get; set; } public float angularSpeed { get; set; } public float acceleration { get; set; }
+        public bool isStopped { get; set; } public bool updateRotation { get; set; } public bool updatePosition { get; set; } public Vector3 velocity { get; set; } public Vector3 desiredVelocity => default;
+        public bool isOnNavMesh => true; public NavMeshPathStatus pathStatus => default;
+        public void ResetPath() { } public bool Warp(Vector3 newPosition) => true;
+        public bool CalculatePath(Vector3 targetPosition, NavMeshPath path) => true;
+    }
+    public struct NavMeshHit { public Vector3 position => default; public bool hit => false; public float distance => 0; }
+    public static class NavMesh
+    {
+        public const int AllAreas = -1;
+        public static bool SamplePosition(Vector3 sourcePosition, out NavMeshHit hit, float maxDistance, int areaMask) { hit = default; return false; }
+    }
+}
+
+namespace UnityEngine.UI
+{
+    public class Selectable : UnityEngine.Behaviour { public bool interactable { get; set; } public void Select() { } }
+    public class Button : Selectable { public ButtonClickedEvent onClick { get; set; } public class ButtonClickedEvent : UnityEngine.Events.UnityEvent { } }
+    public class Slider : Selectable
+    {
+        public float value { get; set; } public float minValue { get; set; } public float maxValue { get; set; } public bool wholeNumbers { get; set; }
+        public SliderEvent onValueChanged { get; set; } public void SetValueWithoutNotify(float input) { }
+        public class SliderEvent : UnityEngine.Events.UnityEvent<float> { }
+    }
+    public class Toggle : Selectable { public bool isOn { get; set; } public ToggleEvent onValueChanged { get; set; } public void SetIsOnWithoutNotify(bool v) { } public class ToggleEvent : UnityEngine.Events.UnityEvent<bool> { } }
+    public class Image : UnityEngine.Behaviour { public float fillAmount { get; set; } public UnityEngine.Color color { get; set; } }
+}
+
+namespace UnityEngine.EventSystems
+{
+    public class EventSystem : UnityEngine.Behaviour { public static EventSystem current => null; public void SetSelectedGameObject(UnityEngine.GameObject selected) { } public UnityEngine.GameObject currentSelectedGameObject => null; }
+}
+
+namespace TMPro
+{
+    public class TMP_Text : UnityEngine.Behaviour { public string text { get; set; } public UnityEngine.Color color { get; set; } public void SetText(string text) { } }
+    public class TextMeshProUGUI : TMP_Text { }
+    public class TMP_Dropdown : UnityEngine.UI.Selectable
+    {
+        public int value { get; set; } public System.Collections.Generic.List<OptionData> options { get; set; }
+        public void ClearOptions() { } public void AddOptions(System.Collections.Generic.List<string> options) { } public void RefreshShownValue() { } public void SetValueWithoutNotify(int v) { }
+        public DropdownEvent onValueChanged { get; set; }
+        public class OptionData { public string text; }
+        public class DropdownEvent : UnityEngine.Events.UnityEvent<int> { }
+    }
+}
+
+namespace UnityEngine.InputSystem
+{
+    public enum InputActionPhase { Disabled, Waiting, Started, Performed, Canceled }
+    public sealed class InputAction
+    {
+        public string name => "";
+        public TValue ReadValue<TValue>() where TValue : struct => default;
+        public bool IsPressed() => false; public bool WasPressedThisFrame() => false; public bool WasReleasedThisFrame() => false; public bool WasPerformedThisFrame() => false;
+        public bool triggered => false; public bool enabled => true; public InputActionPhase phase => default;
+        public void Enable() { } public void Disable() { }
+        public event Action<CallbackContext> started; public event Action<CallbackContext> performed; public event Action<CallbackContext> canceled;
+        public struct CallbackContext { public TValue ReadValue<TValue>() where TValue : struct => default; public bool performed => false; public bool canceled => false; public bool started => false; public InputAction action => null; }
+    }
+    public class InputActionAsset : UnityEngine.ScriptableObject
+    {
+        public InputAction FindAction(string actionNameOrId, bool throwIfNotFound = false) => null;
+        public InputActionMap FindActionMap(string nameOrId, bool throwIfNotFound = false) => null;
+        public void Enable() { } public void Disable() { }
+    }
+    public sealed class InputActionMap { public InputAction FindAction(string actionNameOrId, bool throwIfNotFound = false) => null; public void Enable() { } public void Disable() { } }
+    public class InputActionReference : UnityEngine.ScriptableObject { public InputAction action => null; }
+    public static class InputSystem { public static InputActionAsset actions { get; set; } }
+    public class PlayerInput : UnityEngine.Behaviour { public InputActionAsset actions { get; set; } public string currentControlScheme => ""; public void SwitchCurrentActionMap(string mapNameOrId) { } }
+    public class InputControl { }
+    public class ButtonControl : InputControl { public bool isPressed => false; public bool wasPressedThisFrame => false; }
+    public class Keyboard { public static Keyboard current => null; public ButtonControl escapeKey => null; public ButtonControl spaceKey => null; }
+    public class Mouse { public static Mouse current => null; public ButtonControl leftButton => null; }
+    public class Gamepad { public static Gamepad current => null; public ButtonControl startButton => null; }
+}
+
+namespace UnityEngine.Animations.Rigging
+{
+    public class Rig : UnityEngine.Behaviour { public float weight { get; set; } }
+    public class RigBuilder : UnityEngine.Behaviour { public void Build() { } }
+    public interface IRigConstraint { float weight { get; set; } }
+    public class TwoBoneIKConstraint : UnityEngine.Behaviour, IRigConstraint { public float weight { get; set; } }
+    public class MultiAimConstraint : UnityEngine.Behaviour, IRigConstraint { public float weight { get; set; } }
+}
+
+namespace Unity.Cinemachine
+{
+    public class CinemachineCamera : UnityEngine.Behaviour { public int Priority { get; set; } public UnityEngine.Transform Follow { get; set; } public UnityEngine.Transform LookAt { get; set; } }
+    public class CinemachineImpulseSource : UnityEngine.Behaviour { public void GenerateImpulse() { } public void GenerateImpulse(float force) { } }
+    public class CinemachineBrain : UnityEngine.Behaviour { }
+}

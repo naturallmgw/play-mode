@@ -1,0 +1,401 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Install Unity and create your first project"
+world: b
+module: b1
+meta: about 50 minutes · no experience needed · 2 scripts · 5-question quiz · 3 exercises
+lede: "You'll install Unity Hub and a Unity 6 editor, create a project with the right template, set up folders and a code editor, then make a capsule you can drive around with the keyboard or a gamepad. Last, you'll put the project under Git so nothing you build later can be lost."
+video: vQY4jsho1nQ
+videoNote: "A clear Unity 6 walkthrough: installing, creating a project, and a first look at every window. Watch the first ten minutes before you start, or follow along."
+more:
+  - hKXsL7XNa9M
+  - AmGSEH7QcDg
+next:
+  href: lessons/third-person-character/
+  label: "Next: a third-person character"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Three programs and one folder
+
+<Fig name="b1-project" wide caption="<b>Top:</b> Unity Hub installs editors and opens projects; the editor is where you build the game; the template decides how a new project starts. <b>Bottom:</b> a project is just a folder. Three of its folders are your work and go into version control; the rest are rebuilt by Unity whenever it needs them." />
+
+Getting started with Unity means getting three things right, and all three are hard to change later:
+
+1. **The editor version.** A project is made with one editor version. You can move it to a newer one, but every jump can change behaviour, so pick a long-term support (LTS) version now and stay on it.
+2. **The template.** It picks the *render pipeline*, the part of Unity that draws everything. For almost every new 3D game today that's the **Universal Render Pipeline (URP)**: it runs on PCs, phones and the web from one project.
+3. **Where your work lives.** A project is a folder. Knowing which parts of it are yours and which are generated is what lets you back it up, share it and use Git safely.
+
+## <span class="sec-tag">Step 1</span>Install Unity Hub and an editor
+
+**Unity Hub** is a small launcher. It downloads editor versions, keeps several side by side, and opens each project in the editor version it was made with. You always start from the Hub.
+
+<Steps title="Install the Hub and a Unity 6 editor">
+
+1. Download Unity Hub from unity.com (look for **Download** and choose the Hub for Windows, macOS or Linux) and install it.
+2. Open the Hub and sign in with a Unity ID. Create one if you don't have one; it's free.
+3. When the Hub asks about a licence, choose **Personal**. It's free for individuals and small studios under a yearly revenue limit; the current limit is on Unity's plans page.
+4. Go to **Installs → Install Editor**. Pick the newest **Unity 6** release with the **LTS** label.
+5. On the modules screen tick **Microsoft Visual Studio Community** (on Windows, if you don't already have a code editor), and the build support for where you want to ship: **Windows Build Support (IL2CPP)**, **Android Build Support** (with its OpenJDK and SDK and NDK tools) and **Web Build Support**. You can add modules later from the cog next to the editor in Installs.
+6. Let it download. An editor with a couple of modules needs several gigabytes, so check your free space first.
+
+</Steps>
+
+<Callout kind="tip" title="Which version, exactly?">
+Unity's version numbers look like `6000.0.32f1` or `6000.3.5f1`. The first part is the release (Unity 6.0, 6.3 and so on), and `f` means a final release. LTS versions get two years of bug fixes, which is why everyone shipping a game uses one. Write the exact version you install in a note in the project; it saves confusion when you open it on another computer.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Create the project
+
+<Steps title="Create a Universal 3D project">
+
+1. In the Hub, open **Projects → New project**.
+2. Check that the editor version at the top is the Unity 6 LTS you just installed.
+3. Choose the **Universal 3D** template. If it shows a download button, press it first.
+4. Under **Project name** write something short with no spaces, like `MyFirstGame`.
+5. Under **Location** pick a folder on a local drive with a short path, such as `D:\UnityProjects`. Avoid folders that sync to the cloud (OneDrive, Dropbox, iCloud): they lock files while Unity is writing them, which causes strange import errors.
+6. Leave the Unity Cloud options off for now. Press **Create project**. The first opening takes a few minutes while Unity imports everything.
+
+</Steps>
+
+The templates you'll see, and when each is right:
+
+| Template | Render pipeline | Choose it for |
+|---|---|---|
+| **Universal 3D** | URP | Nearly every 3D game: PC, consoles, phones and web. This course uses it. |
+| **Universal 2D** | URP with the 2D renderer | Sprite-based games, with 2D lights. World 6 has a 2D module. |
+| **High Definition 3D** | HDRP | Photo-real PC and console games with strong graphics cards. Not for phones or the web. |
+| **3D (Built-In Render Pipeline)** | The old built-in pipeline | Following an old tutorial exactly, or an old asset that needs it. |
+
+<Callout kind="warn" title="Pink materials">
+If you import a model or an asset pack and everything turns bright pink, its materials were made for a different render pipeline. In a URP project, select the materials and use **Window → Rendering → Render Pipeline Converter**, or pick a URP shader such as **Universal Render Pipeline/Lit** on each material.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>A first look around
+
+When the editor opens you'll see five main windows. Lesson 1-2 tours them properly; for now, know what each is for:
+
+- **Hierarchy** (left): every object in the open scene. A new project opens `SampleScene`, which has a camera, a light and a global volume for post-processing.
+- **Scene** view (middle): where you arrange things. Hold the right mouse button and use <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> to fly around; press <kbd>F</kbd> to focus on the selected object.
+- **Game** view (a tab next to Scene): what the camera sees when the game runs.
+- **Inspector** (right): the components of the selected object, and their settings.
+- **Project** window (bottom): the files in your `Assets` folder.
+- **Console** (a tab next to Project): messages, warnings and errors. Keep it visible; every problem shows up here first.
+
+The **Play** button at the top runs the game inside the editor. While it runs you're in **Play mode**: you can change values in the Inspector and watch the effect immediately. When you stop, every change made during Play mode is thrown away.
+
+<Callout kind="unity" title="Make Play mode impossible to miss">
+Open **Edit → Preferences → Colors** (on macOS, **Unity → Settings → Colors**) and set **Playmode tint** to a strong colour, like light blue. The whole editor tints while the game runs, so you'll never spend ten minutes tuning values only to lose them when you stop.
+</Callout>
+
+## <span class="sec-tag">Step 4</span>Tidy the project before it grows
+
+The Universal 3D template fills `Assets` with a few things: a `Scenes` folder, a `Settings` folder with the URP assets, `InputSystem_Actions` (the input setup you'll use in a moment) and a `TutorialInfo` folder with a readme. Delete `TutorialInfo` and the `Readme` asset; you don't need them.
+
+Then give your own work one home, so it never mixes with asset packs you import later:
+
+```text
+Assets/
+  _Game/
+    Scenes/
+    Scripts/
+    Prefabs/
+    Materials/
+    Models/
+    Audio/
+  Settings/                  (URP settings, made by the template)
+  InputSystem_Actions        (made by the template)
+```
+
+The underscore keeps `_Game` at the top of the list. Move `SampleScene` into `_Game/Scenes` and rename it `Playground`. Always move and rename assets **inside the Project window**, never in File Explorer or Finder: Unity has to move the `.meta` file with each asset, or every reference to that asset breaks.
+
+<Callout kind="core" title="What a .meta file is">
+Every file and folder in `Assets` has a twin ending in `.meta`. Unity gives each asset a GUID (a long unique ID) and stores it there, together with the asset's import settings. A scene doesn't say "use `Models/Robot.fbx`"; it says "use the asset with GUID `4f1c...`". That's why renaming inside Unity never breaks anything, and why deleting or losing a `.meta` file shows up as "Missing" references everywhere.
+</Callout>
+
+## <span class="sec-tag">Step 5</span>Connect a code editor
+
+Unity compiles your C# itself, but you write it in a code editor. Any of these works:
+
+| Editor | Set up |
+|---|---|
+| **Visual Studio Community** (Windows) | Install it from the Hub module or with the Game development with Unity workload. |
+| **JetBrains Rider** | Free for non-commercial use. Rider has the deepest Unity support. |
+| **Visual Studio Code** | Install the **Unity** extension from Microsoft in VS Code, and check the **Visual Studio Editor** package is installed in Unity's Package Manager. |
+
+Then in Unity open **Edit → Preferences → External Tools** and pick your editor under **External Script Editor**. Now double-clicking a script opens it there with Unity's API completion working.
+
+<Callout kind="tip" title="Check that completion works">
+Open any script, type `transform.` and wait. If you see a list with `position`, `rotation` and `Translate`, the editor understands Unity. If you see nothing, press **Regenerate project files** under External Tools and reopen the script.
+</Callout>
+
+## <span class="sec-tag">Step 6</span>Build a playground
+
+<Steps title="A floor, a player and a camera">
+
+1. In the Hierarchy, **right-click → 3D Object → Plane**. Name it `Ground`, and in its Transform set Scale to `3, 1, 3` so it's 30 by 30 metres.
+2. **Right-click → 3D Object → Capsule**. Name it `Player` and set its Position to `0, 1, 0`. A capsule is 2 metres tall with its pivot in the middle, so `y = 1` stands it on the ground.
+3. In the Project window open `_Game/Materials`, **right-click → Create → Material**, name it `PlayerBlue`, set **Base Map** to a blue colour, and drag it onto the capsule. Make a grey one for the ground.
+4. Select `Main Camera` and set Position to `0, 6, -10` and Rotation to `25, 0, 0`, so it looks down at the capsule.
+5. Save the scene with <kbd>Ctrl</kbd> + <kbd>S</kbd> (<kbd>Cmd</kbd> + <kbd>S</kbd> on macOS). Get into the habit; Unity doesn't save scenes on its own.
+
+</Steps>
+
+## <span class="sec-tag">Step 7</span>Your first script
+
+Scripts in Unity are C# classes that inherit from `MonoBehaviour`. Unity creates them for you, calls their methods at the right moments, and shows their fields in the Inspector. Start with one that only proves it runs.
+
+<Steps title="Create and attach a script">
+
+1. In `_Game/Scripts`, **right-click → Create → Scripting → MonoBehaviour Script** and name it `Hello`. Name it before pressing Enter: the class name inside must match the file name, or Unity can't attach it.
+2. Double-click it to open your code editor, replace its contents with the code below and save.
+3. Back in Unity, drag `Hello` from the Project window onto `Player` in the Hierarchy.
+4. Press **Play** and look at the Console.
+
+</Steps>
+
+<Script file="Hello.cs" on="Player">
+```csharp
+using UnityEngine;
+
+public class Hello : MonoBehaviour
+{
+    // Shown in the Inspector because it is public. Change it there; the code keeps the default.
+    public string greeting = "Hello from Unity!";
+
+    // Unity calls Start once, just before the first frame this object is active.
+    void Start()
+    {
+        Debug.Log(greeting + " I am " + gameObject.name + " at " + transform.position);
+    }
+
+    // Unity calls Update once every frame. Time.frameCount counts frames since Play.
+    void Update()
+    {
+        if (Time.frameCount % 120 == 0)
+        {
+            Debug.Log("Still running, frame " + Time.frameCount);
+        }
+    }
+}
+```
+</Script>
+
+You should see `Hello from Unity! I am Player at (0.00, 1.00, 0.00)` once, and then a message every 120 frames. Stop Play mode, change **Greeting** in the Inspector, and play again: the Inspector value wins over the one in the code. That's the core idea of Unity scripting: code describes behaviour, and the Inspector tunes each object that uses it.
+
+## <span class="sec-tag">Step 8</span>Make the capsule move
+
+New Unity 6 projects use the **Input System** package, and the template already made an `InputSystem_Actions` asset with a `Player` map containing actions like **Move**, **Look**, **Jump** and **Attack**. Each action is bound to keys, mouse and gamepad at once, and the asset is registered as the project's input, so any script can ask for an action by name.
+
+<Script file="Mover.cs" on="Player">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class Mover : MonoBehaviour
+{
+    [SerializeField] float speed = 5f;       // metres per second
+    [SerializeField] float turnSpeed = 720f; // degrees per second
+
+    InputAction moveAction;
+
+    void Start()
+    {
+        // "Move" reads WASD, the arrow keys and a gamepad's left stick.
+        moveAction = InputSystem.actions.FindAction("Move");
+    }
+
+    void Update()
+    {
+        Vector2 input = moveAction.ReadValue<Vector2>();   // x = left/right, y = forward/back
+        Vector3 direction = new Vector3(input.x, 0f, input.y);
+
+        // Move in world space so the capsule's own rotation does not bend the path.
+        transform.Translate(direction * speed * Time.deltaTime, Space.World);
+
+        // Turn to face where we are going, a little each frame.
+        if (direction.sqrMagnitude > 0.01f)
+        {
+            Quaternion target = Quaternion.LookRotation(direction);
+            transform.rotation = Quaternion.RotateTowards(transform.rotation, target, turnSpeed * Time.deltaTime);
+        }
+    }
+}
+```
+</Script>
+
+Add `Mover` to `Player` (you can remove `Hello`), press Play and drive with <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or a gamepad. Four details in this script will come back in every lesson:
+
+1. **`[SerializeField]`** shows a private field in the Inspector. It's the usual way to expose settings without making them public to every other script.
+2. **`ReadValue<Vector2>()`** gives the stick or keys as a 2D vector. Keys give exact values like `(0, 1)`; a stick gives anything in between.
+3. **`Time.deltaTime`** is the time the last frame took, in seconds. Multiplying by it turns "metres per frame" into "metres per second", so the capsule moves at the same speed at 30 and at 144 frames per second.
+4. **`RotateTowards`** turns by at most `turnSpeed * Time.deltaTime` degrees per frame, so turning is smooth instead of snapping.
+
+<Callout kind="warn" title="InvalidOperationException: You are trying to read Input using the UnityEngine.Input class">
+Older tutorials use `Input.GetAxis("Horizontal")`. That's the old Input Manager, and new Unity 6 projects switch it off. You'll get this error the moment such a line runs. Use the Input System as above. If you must run old code, **Edit → Project Settings → Player → Active Input Handling** can be set to **Both**, but treat that as a stopgap.
+</Callout>
+
+The capsule walks through walls for now, because `Translate` just sets a position and ignores physics. Lesson 2-1 replaces it with a `CharacterController`, which collides properly, and moves relative to the camera.
+
+## <span class="sec-tag">Step 9</span>Put the project under Git
+
+You'll break things while you learn. Version control means you can always go back. Git is free and works with GitHub, GitLab and others.
+
+Unity's defaults are already right for Git: **Edit → Project Settings → Editor** shows **Asset Serialization: Force Text** (scenes and prefabs saved as readable text) and **Version Control Mode: Visible Meta Files**. Leave them that way.
+
+Create a file called `.gitignore` in the project folder, next to `Assets`, with this inside:
+
+```text
+# Generated by Unity: rebuilt automatically, never commit
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+
+# Generated by code editors
+.vs/
+.vscode/
+.idea/
+*.csproj
+*.sln
+*.user
+*.pidb
+*.booproj
+*.suo
+
+# Operating system files
+.DS_Store
+Thumbs.db
+```
+
+Then, in a terminal opened in the project folder:
+
+```shell
+git init
+git add .
+git commit -m "Empty Unity 6 project with a player that moves"
+```
+
+Check what you committed with `git status` and `git log --stat`: you should see `Assets`, `Packages` and `ProjectSettings`, and no `Library`. For big binary files like high-resolution textures, audio and video, add **Git LFS** later (`git lfs install`, then `git lfs track "*.psd"` and so on), so the repository stays fast.
+
+<Callout kind="tip" title="Commit often">
+Commit whenever something works: "player moves", "camera follows", "enemy shoots". Small commits make it easy to find the change that broke something. Unity also has its own version control (Unity Version Control, once called Plastic SCM); it's a fine choice too, but Git is what most tutorials and jobs use.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>The usual first-day problems
+
+| What you see | Why | What to do |
+|---|---|---|
+| "All compiler errors have to be fixed before you can enter playmode!" | A script somewhere has an error, so Unity can't build any of them. | Open the Console, double-click the first red error, fix it, save. |
+| "The associated script can not be loaded" on a component | The class name and file name don't match, or the script doesn't compile. | Rename the class to match the file exactly, including capitals. |
+| "Can't add script component because the script class cannot be found" | Same as above, or the script is still compiling. | Wait for the spinner in the bottom right to stop; fix any errors. |
+| Everything is pink | Materials made for another render pipeline. | Use the Render Pipeline Converter or switch the shader to a URP one. |
+| Changes vanish after stopping the game | They were made in Play mode. | Use a Playmode tint. To keep a component's values, right-click its header while playing, **Copy Component**, then after stopping **Paste Component Values**. |
+| The project opens in Safe Mode | Compile errors at start-up, often after changing versions. | Fix the errors shown, then leave Safe Mode. |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Which folders of a Unity project belong in version control?', o:['Assets, Library and ProjectSettings','Assets, Packages and ProjectSettings','Only Assets','Everything, including Temp and Logs'], a:1, w:'Assets is your work, Packages/manifest.json lists your packages, and ProjectSettings holds every setting. Library, Temp and Logs are rebuilt by Unity.'},
+  {q:'You renamed a model file in File Explorer and now the scene shows "Missing" for it. What happened?', o:['The model file got corrupted','Unity can only load models with their original name','The .meta file with its GUID was not renamed with it, so Unity gave the file a new GUID','File Explorer changed the file format'], a:2, w:'Scenes point to assets by the GUID stored in the .meta file. Renaming outside Unity separates the two, so Unity sees a new asset with a new GUID. Always move and rename inside the Project window.'},
+  {q:'Why does Mover multiply the movement by Time.deltaTime?', o:['To make the movement smoother on slow computers','To turn a per-frame step into a per-second speed, so speed does not depend on frame rate','Because Translate requires it','To slow movement down while the game is paused'], a:1, w:'Update runs once per frame, and frame rates differ between computers and moments. Multiplying by the frame time makes speed mean metres per second.'},
+  {q:'A new Unity 6 project throws InvalidOperationException on a line using Input.GetAxis. Why?', o:['GetAxis needs a gamepad','The project uses the Input System package and the old Input Manager is switched off','Input.GetAxis only works in Start','The Player has no Rigidbody'], a:1, w:'Unity 6 templates use the Input System. Read actions from InputSystem.actions (or an InputActionReference) instead of the old Input class.'},
+  {q:'Which template suits a game meant for PC, Android and the web?', o:['High Definition 3D','3D (Built-In Render Pipeline)','Universal 3D','Any of them, it makes no difference'], a:2, w:'URP runs on every platform from one project. HDRP targets high-end PCs and consoles only, and the built-in pipeline is the older system.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A spinning pickup
+
+Add a cube, scale it to `0.5, 0.5, 0.5`, and write a `Spinner` script that turns it around the world's up axis at a speed you set in the Inspector, and makes it bob up and down by 0.25 m.
+
+<details>
+<summary>Show a solution</summary>
+
+`Mathf.Sin` gives a smooth wave between -1 and 1. Remember the starting height in `Start` so the bob is around it.
+
+<Script file="Spinner.cs" on="a cube">
+```csharp
+using UnityEngine;
+
+public class Spinner : MonoBehaviour
+{
+    [SerializeField] float degreesPerSecond = 90f;
+    [SerializeField] float bobHeight = 0.25f;
+    [SerializeField] float bobSpeed = 2f;
+
+    float startY;
+
+    void Start()
+    {
+        startY = transform.position.y;
+    }
+
+    void Update()
+    {
+        transform.Rotate(0f, degreesPerSecond * Time.deltaTime, 0f, Space.World);
+
+        Vector3 p = transform.position;
+        p.y = startY + Mathf.Sin(Time.time * bobSpeed) * bobHeight;
+        transform.position = p;
+    }
+}
+```
+</Script>
+
+Note `Vector3 p = transform.position; p.y = ...; transform.position = p;`. You can't write `transform.position.y = 1` directly: `position` is a property returning a copy of a struct, so C# refuses to change a field of that copy. Key of C# explains why in its module on structs.
+</details>
+
+### 2. Sprint
+
+Make the capsule move twice as fast while the **Sprint** action is held (it's <kbd>Left Shift</kbd> and the left stick press in the template's actions).
+
+<details>
+<summary>Show a solution</summary>
+
+Find the action once, then ask `IsPressed()` each frame. Only the changed parts of `Mover` are shown.
+
+```csharp
+InputAction sprintAction;
+[SerializeField] float sprintMultiplier = 2f;
+
+void Start()
+{
+    moveAction = InputSystem.actions.FindAction("Move");
+    sprintAction = InputSystem.actions.FindAction("Sprint");
+}
+
+// in Update, before Translate:
+float currentSpeed = sprintAction.IsPressed() ? speed * sprintMultiplier : speed;
+transform.Translate(direction * currentSpeed * Time.deltaTime, Space.World);
+```
+</details>
+
+### 3. Your first real commit history
+
+Make three commits: the empty project, the playground scene, and the spinning pickup. Then change the pickup's colour, and use Git to undo the change without touching anything else.
+
+<details>
+<summary>Show a solution</summary>
+
+```shell
+git add .
+git commit -m "Playground scene"
+# ...add the pickup...
+git add .
+git commit -m "Spinning pickup"
+# ...change the material colour in Unity and save...
+git status                       # shows the changed .mat file
+git restore Assets/_Game/Materials/PickupGold.mat
+```
+
+Unity notices the file changed on disk and reloads it. If you'd also changed a scene, restore it the same way, then reopen the scene. `git log --oneline` lists your three commits.
+</details>
