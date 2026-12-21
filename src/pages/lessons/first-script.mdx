@@ -1,0 +1,324 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Your first script: MonoBehaviour and the game loop"
+world: b
+module: b3
+meta: about 60 minutes · after lesson 1-2 · 3 scripts · 5-question quiz · 3 exercises
+lede: "You'll write a pickup that spins, bobs and glows, with settings you can tune in the Inspector while the game runs. On the way you'll learn what a MonoBehaviour is, which of its methods Unity calls and in what order, how fields show up in the Inspector, and how one component finds another on the same object."
+video: qrWk-DCX1uI
+videoNote: "A short, clear tour of Awake, Start, Update, LateUpdate and FixedUpdate, with a test scene that logs each one. Watch it after the picture below; it shows the same order running."
+more:
+  - EpuzkEAxsrk
+next:
+  href: lessons/transforms-and-movement/
+  label: "Next: transforms, vectors and moving things"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Unity runs the loop, you fill in the steps
+
+<Fig name="b3-loop" wide caption="<b>Left:</b> when a GameObject appears, Unity calls <code>Awake</code>, <code>OnEnable</code> and <code>Start</code> once each. <b>Middle:</b> then, every frame, it runs physics (<code>FixedUpdate</code> and collision messages), <code>Update</code>, <code>LateUpdate</code> and draws the frame. <b>Right:</b> when the object is switched off or destroyed, <code>OnDisable</code> and <code>OnDestroy</code> run. You only write the methods you need." />
+
+A normal C# program starts at `Main` and runs top to bottom. A Unity game doesn't work like that. Unity owns the main loop: it reads input, runs physics, updates every object and draws a frame, again and again, many times a second. Your code joins that loop by writing a class that inherits from **`MonoBehaviour`** and giving it methods with special names, such as `Start` and `Update`. Unity finds those methods and calls them at the right moment for every object that has your script on it.
+
+This is why a script must be added to a GameObject to do anything. The class is the plan; each component on an object is one living copy of it, with its own values.
+
+## <span class="sec-tag">Step 1</span>Make a pickup to script
+
+<Steps title="A pickup object">
+
+1. Open your `Room` scene from lesson 1-2 or make a new **Basic (URP)** scene.
+2. **GameObject → 3D Object → Cube**, name it `Pickup`, position `0, 1, 2`, scale `0.4, 0.4, 0.4`, rotation `45, 0, 45` so it stands on a corner like a gem.
+3. In the Project window, **Create → Material**, name it `PickupGlow`. Set its **Base Map** colour to a bright yellow and tick **Emission**, with a yellow emission colour. Drag the material onto the cube.
+4. In `Assets/Scripts`, **Create → MonoBehaviour Script** and name it `Pickup`. The file name and the class name must match exactly: Unity uses the file name to find the class.
+5. Double-click the script to open it in your code editor.
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>Spin and bob
+
+Replace the template with this:
+
+<Script file="Pickup.cs" on="the Pickup cube">
+```csharp
+using UnityEngine;
+
+public class Pickup : MonoBehaviour
+{
+    [Header("Spin")]
+    [Tooltip("Degrees per second around the world's up axis.")]
+    [SerializeField] float spinSpeed = 90f;
+
+    [Header("Bob")]
+    [Tooltip("How far up and down it moves, in metres.")]
+    [SerializeField, Range(0f, 1f)] float bobHeight = 0.15f;
+    [Tooltip("Full up-and-down cycles per second.")]
+    [SerializeField, Min(0f)] float bobSpeed = 1f;
+
+    Vector3 startPosition;
+
+    void Awake()
+    {
+        startPosition = transform.position;
+    }
+
+    void Update()
+    {
+        // Turn a little this frame: speed (per second) times the length of this frame.
+        transform.Rotate(0f, spinSpeed * Time.deltaTime, 0f, Space.World);
+
+        // Bob: a sine wave of time gives a smooth -1..1 value.
+        float wave = Mathf.Sin(Time.time * bobSpeed * 2f * Mathf.PI);
+        transform.position = startPosition + Vector3.up * (wave * bobHeight);
+    }
+}
+```
+</Script>
+
+Save, go back to Unity and wait a moment while it compiles (a spinner shows at the bottom right). Drag `Pickup` from the Project window onto the cube. Press Play.
+
+The gem spins and bobs. Now, **while it's playing**, select the cube and drag the numbers in the Inspector: speed it up, make it bob higher, set Bob Speed to 0. You see the changes at once. When you've found values you like, remember them, stop and type them in (or copy the component values, as in lesson 1-2).
+
+## <span class="sec-tag">Step 3</span>Watch the order happen
+
+This script logs every message Unity sends it, with the frame number. Put it on a new empty GameObject called `Logger`.
+
+<Script file="LifecycleLogger.cs" on="an empty GameObject called Logger">
+```csharp
+using UnityEngine;
+
+public class LifecycleLogger : MonoBehaviour
+{
+    [Tooltip("Log Update, FixedUpdate and LateUpdate only for the first few frames.")]
+    [SerializeField] int framesToLog = 3;
+
+    void Awake()      => Log("Awake");
+    void OnEnable()   => Log("OnEnable");
+    void Start()      => Log("Start");
+    void OnDisable()  => Log("OnDisable");
+    void OnDestroy()  => Log("OnDestroy");
+
+    void FixedUpdate() { if (Time.frameCount <= framesToLog) Log("FixedUpdate"); }
+    void Update()      { if (Time.frameCount <= framesToLog) Log("Update"); }
+    void LateUpdate()  { if (Time.frameCount <= framesToLog) Log("LateUpdate"); }
+
+    void Log(string message)
+    {
+        Debug.Log($"[{name}] frame {Time.frameCount}: {message}", this);
+    }
+}
+```
+</Script>
+
+Press Play and open the Console. You'll see `Awake`, `OnEnable`, `Start`, then a run of `FixedUpdate`, `Update` and `LateUpdate` lines. Untick the `Logger` object while playing: `OnDisable`. Tick it again: `OnEnable`, but no second `Start`. Stop the game: `OnDisable`, then `OnDestroy`.
+
+Look closely at the frame numbers and you may see two `FixedUpdate` lines in one frame, or none. That's not a bug; the next section explains it.
+
+## <span class="sec-tag">Step 4</span>One component talking to another
+
+The gem should pulse its glow. Its colour lives in the `Mesh Renderer` component, so our script needs a reference to that component. Add a third script to the cube:
+
+<Script file="GlowPulse.cs" on="the Pickup cube, next to Pickup">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(Renderer))]
+public class GlowPulse : MonoBehaviour
+{
+    [SerializeField] Color glowColor = new Color(1f, 0.8f, 0.2f);
+    [SerializeField, Range(0f, 10f)] float maxIntensity = 3f;
+    [SerializeField, Min(0.01f)] float pulsesPerSecond = 0.5f;
+
+    static readonly int EmissionColorId = Shader.PropertyToID("_EmissionColor");
+
+    Renderer meshRenderer;
+    Material material;
+
+    void Awake()
+    {
+        // Find the component once and keep it. GetComponent in Update every frame is wasteful.
+        meshRenderer = GetComponent<Renderer>();
+
+        // .material gives this object its own copy of the material,
+        // so changing it doesn't change every other object that shares the asset.
+        material = meshRenderer.material;
+    }
+
+    void Update()
+    {
+        float t = (Mathf.Sin(Time.time * pulsesPerSecond * 2f * Mathf.PI) + 1f) * 0.5f; // 0..1
+        material.SetColor(EmissionColorId, glowColor * (t * maxIntensity));
+    }
+
+    void OnDestroy()
+    {
+        // The copy made by .material is ours to clean up.
+        if (material != null) Destroy(material);
+    }
+}
+```
+</Script>
+
+Press Play: the gem breathes light. Untick the **Glow Pulse** component's checkbox while playing and the pulsing stops where it is, while spinning carries on. A disabled component gets no `Update` calls.
+
+## <span class="sec-tag">Line by line</span>What each part does
+
+### The class and the file
+
+`public class Pickup : MonoBehaviour` says "Pickup is a kind of MonoBehaviour", so it gets everything a component has: `transform`, `gameObject`, `name`, `enabled`, `GetComponent` and more. You never write `new Pickup()`; Unity creates the component when you add it to an object, and gives it to you already attached.
+
+### Fields in the Inspector
+
+Unity shows and saves a field in the Inspector when it's **public**, or private with **`[SerializeField]`**. Prefer the second: other scripts can't change the value behind your back, but you can still tune it in the editor. The field's starting value (`= 90f`) is only the default for *new* components: once a component exists, the value saved in the scene wins. That's why changing the number in code later doesn't change objects you already set up; reset the component (⋮ → **Reset**) to get the code defaults again.
+
+The attributes only change how the field looks: `[Header]` adds a bold title above it, `[Tooltip]` shows text when you hover over the name, `[Range(a, b)]` gives a slider, and `[Min]` stops values below a number.
+
+### Awake, OnEnable and Start
+
+| Method | When | Use it for |
+|---|---|---|
+| `Awake` | Once, as the object is created, even if the component is disabled | Setting up this object: caching your own components, starting values |
+| `OnEnable` | Every time the component or object is switched on | Subscribing to events (lesson 4-3) |
+| `Start` | Once, just before the first `Update`, only if enabled | Anything that needs *other* objects to be set up, because all their `Awake`s have run by then |
+
+The rule that prevents most "it's null" bugs: **in `Awake`, only touch yourself; from `Start` on, talk to others**.
+
+### Update and Time.deltaTime
+
+`Update` runs once per frame. Frames don't take the same time: 60 per second on one computer, 144 on another, 20 while a big level loads. So "turn 2° per Update" would spin seven times faster on a fast monitor than a slow one. Multiplying by `Time.deltaTime`, the seconds the last frame took, turns "per frame" into "per second": `spinSpeed * Time.deltaTime` is 90° per second everywhere.
+
+`Time.time` is the seconds since the game started. Feeding it into `Mathf.Sin` gives a smooth wave from -1 to 1; multiplying time by `2π × speed` makes `speed` mean "cycles per second".
+
+### FixedUpdate and physics
+
+Physics needs steady steps to stay stable, so it runs at a fixed rate: 50 times a second by default (`Time.fixedDeltaTime` = 0.02). Before each `Update`, Unity runs as many physics steps as needed to catch up. At 144 frames a second, most frames have no physics step; at 30 frames a second, some have two. Code that pushes a `Rigidbody` goes in `FixedUpdate` (lesson 1-6); reading input and moving a Transform goes in `Update`.
+
+### LateUpdate
+
+`LateUpdate` runs after every object's `Update` in that frame. A camera that follows the player goes here, so it moves after the player has, and never lags a frame behind.
+
+### GetComponent and caching
+
+`GetComponent<Renderer>()` looks at the other components on the same GameObject and returns the first `Renderer` it finds, or `null`. It's fast but not free, so do it once in `Awake` and keep the result in a field. `[RequireComponent(typeof(Renderer))]` makes Unity refuse to remove the renderer while `GlowPulse` needs it, and adds one automatically if you put the script on an object without one.
+
+### .material and sharedMaterial
+
+`renderer.material` quietly makes a copy of the material for this one object the first time you use it, so you can change its colour without turning every other gem yellow. The copy isn't freed automatically, so `GlowPulse` destroys it in `OnDestroy`. `renderer.sharedMaterial` is the asset itself; changing it in Play mode changes the asset file permanently.
+
+<Callout kind="core" title="Why Shader.PropertyToID">
+Materials store their settings by name, such as `_EmissionColor` and `_BaseColor`. Turning the name into a number once with `Shader.PropertyToID` and using the number every frame saves a string lookup each time. You'll see the same trick with `Animator.StringToHash` in lesson 2-3.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| "Can't add script behaviour… The script needs to derive from MonoBehaviour" or "file name doesn't match" | The class name and file name differ, or the class doesn't inherit `MonoBehaviour` | Rename one so they match exactly, including capital letters |
+| "All compiler errors have to be fixed before you can enter playmode" | A script anywhere in the project doesn't compile | Open the Console, double-click the red error to jump to the line, fix it |
+| `NullReferenceException` in `Start` or `Update` | A reference is still empty: a field not set in the Inspector, or `GetComponent` found nothing | Click the error to find the line; drag the reference in, or add the missing component |
+| Changing a number in code does nothing | The Inspector's saved value overrides the code default | Change it in the Inspector, or reset the component |
+| Movement is faster on one computer than another | Moving a fixed amount per frame | Multiply by `Time.deltaTime` |
+| The component has no enable checkbox | The script has none of the methods that a disabled component skips (`Update`, `Start`, `OnEnable` and so on) | Normal; add one of those methods and the checkbox appears |
+| Every gem changes colour together, and stays changed after Play | The script changed `sharedMaterial`, the asset itself | Use `.material` (a per-object copy) or a `MaterialPropertyBlock` |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Which field shows up in the Inspector?', o:['private float speed;','[SerializeField] float speed;','static float speed;','const float speed = 2f;'], a:1, w:'Unity serialises public fields and private fields marked [SerializeField]. Static and const fields are never shown or saved.'},
+  {q:'You changed `spinSpeed = 90f` to `spinSpeed = 180f` in code, but the gem in your scene still spins at 90. Why?', o:['Unity has not recompiled','The value saved in the scene overrides the default in code','Time.deltaTime is wrong','Update is not being called'], a:1, w:'The code value is only the default for new components. The scene keeps the value it saved; change it in the Inspector or reset the component.'},
+  {q:'Where should a script cache a reference to its own Rigidbody, and where should it ask another object for something?', o:['Both in Update','Both in Awake','Its own Rigidbody in Awake, the other object in Start','Its own Rigidbody in Start, the other object in Awake'], a:2, w:'Awake is for setting yourself up. By Start, every object\'s Awake has run, so other objects are ready to talk to.'},
+  {q:'A game runs at 30 frames per second with the default fixed timestep of 0.02 s. About how many times does FixedUpdate run per frame?', o:['Never','About 0.6 times','About 1.7 times','Exactly 1 time'], a:2, w:'Physics runs 50 times a second. 50 ÷ 30 ≈ 1.7, so most frames have one step and some have two.'},
+  {q:'Why does the follow camera script belong in LateUpdate?', o:['LateUpdate runs less often, so it is cheaper','LateUpdate runs after every Update, so the target has already moved this frame','Cameras cannot move in Update','LateUpdate is called before physics'], a:1, w:'Moving the camera after all Updates means it uses the player\'s position for this frame, so it never trails one frame behind.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Collectable gems
+
+Make the gem disappear when the player gets within 1.2 metres of it, and print how many gems are left. Find the player by its `Player` tag.
+
+<details>
+<summary>Show a solution</summary>
+
+Find the player in `Start` (it's another object), keep its Transform, and compare distances in `Update`. Comparing squared distances avoids a square root.
+
+```csharp
+Transform player;
+static int gemsLeft;
+
+void OnEnable()  { gemsLeft++; }
+void OnDisable() { gemsLeft--; }
+
+void Start()
+{
+    GameObject p = GameObject.FindWithTag("Player");
+    if (p != null) player = p.transform;
+}
+
+// add to Update:
+if (player != null && (player.position - transform.position).sqrMagnitude < 1.2f * 1.2f)
+{
+    gameObject.SetActive(false);              // OnDisable runs and counts it
+    Debug.Log($"Gem collected, {gemsLeft} left");
+}
+```
+
+A `static` field belongs to the class, not to one gem, so all gems share one count. Lesson 1-6 does this properly with a trigger collider instead of a distance check.
+</details>
+
+### 2. Spin on two axes, in local space
+
+Add a `Vector3 spinAxis` field so the gem can tumble around any axis, and a `bool spinInLocalSpace`. What's the visible difference between the two spaces on a gem that starts rotated 45° on X?
+
+<details>
+<summary>Show a solution</summary>
+
+```csharp
+[SerializeField] Vector3 spinAxis = Vector3.up;
+[SerializeField] bool spinInLocalSpace;
+
+// in Update, instead of the Rotate line:
+Space space = spinInLocalSpace ? Space.Self : Space.World;
+transform.Rotate(spinAxis.normalized * (spinSpeed * Time.deltaTime), space);
+```
+
+In world space the gem turns around the world's vertical axis, like a record on a turntable, and stays tilted toward you. In local space it turns around its *own* up axis, which is tilted 45°, so it wobbles like a spinning coin that's falling over. Lesson 1-4 explains local and world space in detail.
+</details>
+
+### 3. Pause just this object
+
+Add a key (**P**) that stops the gem's spinning and bobbing without stopping the rest of the game, and starts it again where it left off. The bob must not jump when it starts again.
+
+<details>
+<summary>Show a solution</summary>
+
+Switching the component off with `enabled = false` stops its `Update`. But `Time.time` keeps going while it's off, so the sine wave would jump. Keep your own clock that only moves while enabled:
+
+```csharp
+float localTime;
+
+void Update()
+{
+    localTime += Time.deltaTime;
+    transform.Rotate(0f, spinSpeed * Time.deltaTime, 0f, Space.World);
+    float wave = Mathf.Sin(localTime * bobSpeed * 2f * Mathf.PI);
+    transform.position = startPosition + Vector3.up * (wave * bobHeight);
+}
+```
+
+The key can't be read in `Pickup.Update`, because a disabled component never gets `Update`. Read it in another, always-enabled script (such as `LampSwitch` from lesson 1-2) and toggle the gem's component from there:
+
+```csharp
+[SerializeField] Pickup gem;
+
+void Update()
+{
+    if (Keyboard.current != null && Keyboard.current.pKey.wasPressedThisFrame)
+        gem.enabled = !gem.enabled;
+}
+```
+</details>

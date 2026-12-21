@@ -1,0 +1,415 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Physics: Rigidbody, colliders and triggers"
+world: b
+module: b6
+meta: about 80 minutes · after lesson 1-5 · 3 scripts · 5-question quiz · 3 exercises
+lede: "You'll build a bowling alley: a ball you aim and power up, ten pins that topple and clatter, a pit that notices when the ball arrives, and a score that counts the fallen pins. Along the way you'll learn what colliders and Rigidbodies each do, which objects get collision messages, where physics code belongs, and how layers decide what touches what."
+video: QRp4V1JTZnM
+videoNote: "Unity's short official explanation of OnCollisionEnter: what has to be on each object for it to fire and what the Collision it gives you contains. It's from an older Unity, but the rules are the same today."
+next:
+  href: lessons/input-system/
+  label: "Next: input with the Input System"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Shape, body and messages
+
+<Fig name="b6-physics" wide caption="<b>Top left:</b> the three kinds of physics object. <b>Top right:</b> which pairs send collision messages; a dynamic Rigidbody must be involved. Triggers only need a Rigidbody on one side. <b>Bottom:</b> input is read in Update, forces are applied in FixedUpdate, physics moves things and then tells your scripts what touched what." />
+
+Unity's 3D physics (the PhysX engine) does two jobs. It **moves** objects that have a `Rigidbody`, with gravity, forces, friction and bouncing. And it **detects contacts** between colliders, telling your scripts when they happen.
+
+Two components, two jobs:
+
+- A **Collider** is a shape: box, sphere, capsule or mesh. It's what physics uses to decide whether things touch. A collider on its own is a solid, immovable thing, like a wall.
+- A **Rigidbody** is a body: mass, velocity, gravity. It makes physics *move* the object. It uses the colliders on the same object (and its children) as its shape.
+
+A third case is the **kinematic** Rigidbody: physics doesn't move it, your code does, but it still pushes dynamic bodies out of the way. Lifts, doors and swinging traps are kinematic.
+
+## <span class="sec-tag">Step 1</span>Build the alley
+
+<Steps title="An alley, ten pins and a ball">
+
+1. New **Basic (URP)** scene. Add a **Cube** `Lane` at `0, -0.05, 9` with scale `1.6, 0.1, 20`. Add two thin cubes `Gutter_L` and `Gutter_R` alongside it, slightly lower, and two low walls outside them.
+2. Make a pin: a **Capsule** named `Pin`, scale `0.12, 0.19, 0.12` (about 38 cm tall), white material. Add a **Rigidbody** with **Mass** 1.5. Save it as a prefab in `Assets/Prefabs`.
+3. Arrange ten pins in a triangle at the far end: rows of 1, 2, 3 and 4, about 0.3 m apart sideways and 0.26 m apart front to back, starting at `0, 0.19, 17`. Put them under an empty `Pins`.
+4. Make the ball: a **Sphere** `Ball`, scale `0.22` (22 cm across), dark material, at `0, 0.11, 0.5`. Add a **Rigidbody** with **Mass** 6, **Interpolate** set to *Interpolate*, and **Collision Detection** set to *Continuous Dynamic*.
+5. Make the pit: an empty `Pit` with a **Box Collider**, **Is Trigger** ticked, size `3, 1, 2`, at `0, -0.5, 20.5` behind the pins and below the lane's end, so anything that falls off the end passes through it.
+6. Put the camera behind the ball, looking down the lane.
+
+</Steps>
+
+Press Play now, before any code. The pins stand, the ball sits. Select the ball in the Scene view and drag it into the pins **during** play: they fly. That's physics working with no script at all.
+
+<Callout kind="unity" title="Physics Materials: friction and bounce">
+Create **Create → Physics Material** to set how slippery and bouncy a surface is: **Dynamic Friction** while sliding, **Static Friction** to start sliding, **Bounciness** from 0 (dead) to 1. Make one called `PolishedWood` with friction 0.1 and bounciness 0.1 and drag it onto the lane's collider; make `Pin` with friction 0.4 and bounciness 0.4 for the pins. The ball now rolls further and the pins scatter livelier.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Throw the ball
+
+This script lets you aim with **A** and **D** (or the arrow keys), hold **Space** to charge power, and release to roll. It reads input in `Update` but applies the force in `FixedUpdate`, because that's when physics reads forces.
+
+<Script file="BowlingBall.cs" on="Ball">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+[RequireComponent(typeof(Rigidbody))]
+public class BowlingBall : MonoBehaviour
+{
+    [SerializeField] float aimSpeed = 1f;          // metres per second sideways while aiming
+    [SerializeField] float laneHalfWidth = 0.65f;
+    [SerializeField] float minPower = 4f;          // metres per second at release
+    [SerializeField] float maxPower = 12f;
+    [SerializeField] float chargeSeconds = 1.5f;   // time to reach full power
+    [SerializeField] float spin = 15f;             // sideways curl, in radians per second
+
+    public bool HasBeenThrown { get; private set; }
+    public float Charge { get; private set; }      // 0..1, for a power bar
+    public Rigidbody Body { get; private set; }
+
+    Vector3 startPosition;
+    bool throwRequested;
+
+    void Awake()
+    {
+        Body = GetComponent<Rigidbody>();
+        startPosition = transform.position;
+        Body.isKinematic = true;                   // held in the hand until thrown
+    }
+
+    void Update()
+    {
+        if (HasBeenThrown) return;
+        var kb = Keyboard.current;
+        if (kb == null) return;
+
+        float aim = 0f;
+        if (kb.aKey.isPressed || kb.leftArrowKey.isPressed) aim -= 1f;
+        if (kb.dKey.isPressed || kb.rightArrowKey.isPressed) aim += 1f;
+
+        Vector3 p = transform.position;
+        p.x = Mathf.Clamp(p.x + aim * aimSpeed * Time.deltaTime, -laneHalfWidth, laneHalfWidth);
+        transform.position = p;
+
+        if (kb.spaceKey.isPressed) Charge = Mathf.Min(1f, Charge + Time.deltaTime / chargeSeconds);
+        if (kb.spaceKey.wasReleasedThisFrame) throwRequested = true;
+    }
+
+    void FixedUpdate()
+    {
+        if (!throwRequested) return;
+        throwRequested = false;
+        HasBeenThrown = true;
+
+        Body.isKinematic = false;
+        float speed = Mathf.Lerp(minPower, maxPower, Charge);
+        // VelocityChange ignores mass: "be going this fast now".
+        Body.AddForce(Vector3.forward * speed, ForceMode.VelocityChange);
+        // A little spin around the forward axis makes the ball hook.
+        Body.AddTorque(Vector3.forward * -spin, ForceMode.VelocityChange);
+    }
+
+    public void ResetBall()
+    {
+        Body.isKinematic = true;
+        transform.SetPositionAndRotation(startPosition, Quaternion.identity);
+        HasBeenThrown = false;
+        Charge = 0f;
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 3</span>Pins that know they've fallen
+
+<Script file="Pin.cs" on="the Pin prefab">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(Rigidbody))]
+public class Pin : MonoBehaviour
+{
+    [Tooltip("Tilted more than this from upright counts as down.")]
+    [SerializeField, Range(5f, 80f)] float fallenAngle = 30f;
+    [SerializeField] AudioSource clatter;
+
+    Rigidbody body;
+    Vector3 startPosition;
+    Quaternion startRotation;
+
+    public bool IsDown
+    {
+        get
+        {
+            float tilt = Vector3.Angle(transform.up, Vector3.up);
+            bool fellOff = transform.position.y < startPosition.y - 0.5f;
+            return !gameObject.activeSelf || fellOff || tilt > fallenAngle;
+        }
+    }
+
+    void Awake()
+    {
+        body = GetComponent<Rigidbody>();
+        startPosition = transform.position;
+        startRotation = transform.rotation;
+    }
+
+    void OnCollisionEnter(Collision collision)
+    {
+        // How hard was the knock? relativeVelocity is how fast the two were closing.
+        float speed = collision.relativeVelocity.magnitude;
+        if (clatter != null && speed > 0.5f)
+        {
+            clatter.pitch = Random.Range(0.9f, 1.15f);
+            clatter.PlayOneShot(clatter.clip, Mathf.Clamp01(speed / 6f));
+        }
+    }
+
+    public void ResetPin()
+    {
+        gameObject.SetActive(true);
+        body.linearVelocity = Vector3.zero;
+        body.angularVelocity = Vector3.zero;
+        body.position = startPosition;     // move the body directly, not via the Transform
+        body.rotation = startRotation;
+        transform.SetPositionAndRotation(startPosition, startRotation);
+    }
+}
+```
+</Script>
+
+Add an **Audio Source** to the `Pin` prefab with **Play On Awake** off and a short knock sound as its clip (any free wood "clack" sound works), and drag it into **Clatter**. Pins are quiet until something hits them hard enough.
+
+## <span class="sec-tag">Step 4</span>The lane: wait, count, reset
+
+<Script file="BowlingLane.cs" on="the Pit (it has the trigger)">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class BowlingLane : MonoBehaviour
+{
+    [SerializeField] BowlingBall ball;
+    [Tooltip("Seconds to let the pins settle before counting.")]
+    [SerializeField] float settleSeconds = 2.5f;
+    [Tooltip("If the ball is slower than this, it has stopped (metres per second).")]
+    [SerializeField] float stoppedSpeed = 0.05f;
+
+    Pin[] pins;
+    float countAt = -1f;     // when to count, or -1 if not waiting
+    int lastScore = -1;
+
+    void Start()
+    {
+        pins = FindObjectsByType<Pin>(FindObjectsSortMode.None);
+    }
+
+    void OnTriggerEnter(Collider other)
+    {
+        // The pit catches the ball and fallen pins. Only the ball starts the count.
+        if (other.attachedRigidbody != null && other.attachedRigidbody == ball.Body && countAt < 0f)
+        {
+            countAt = Time.time + settleSeconds;
+        }
+    }
+
+    void Update()
+    {
+        // A slow ball that stops on the lane never reaches the pit: count anyway.
+        if (ball.HasBeenThrown && countAt < 0f && !ball.Body.isKinematic &&
+            ball.Body.linearVelocity.magnitude < stoppedSpeed && ball.Body.position.z > 2f)
+        {
+            countAt = Time.time + settleSeconds;
+        }
+
+        if (countAt > 0f && Time.time >= countAt)
+        {
+            countAt = -1f;
+            lastScore = 0;
+            foreach (Pin pin in pins) if (pin.IsDown) lastScore++;
+            Debug.Log(lastScore == 10 ? "STRIKE!" : $"{lastScore} pins down. Press R to reset.");
+        }
+
+        if (Keyboard.current != null && Keyboard.current.rKey.wasPressedThisFrame) ResetLane();
+    }
+
+    void ResetLane()
+    {
+        foreach (Pin pin in pins) pin.ResetPin();
+        ball.ResetBall();
+        countAt = -1f;
+        lastScore = -1;
+    }
+
+    void OnGUI()
+    {
+        string text = lastScore >= 0 ? $"Score: {lastScore}" : ball.HasBeenThrown ? "Rolling..." : $"Power: {ball.Charge:P0}";
+        GUI.Label(new Rect(20, 20, 300, 30), text);
+    }
+}
+```
+</Script>
+
+Drag the ball into **Ball** and press Play. Aim, hold Space, let go. When the ball drops into the pit, the pins get a moment to finish falling, then the Console reports your score. **R** sets everything up again.
+
+## <span class="sec-tag">Line by line</span>How it works
+
+### Forces and ForceMode
+
+`AddForce` doesn't set a velocity; it pushes. How the push is measured depends on the `ForceMode`:
+
+| ForceMode | Means | Typical use |
+|---|---|---|
+| `Force` (default) | A push applied over time; heavier objects accelerate less | Engines, wind, holding something up, applied every `FixedUpdate` |
+| `Acceleration` | Like `Force` but ignores mass | Custom gravity |
+| `Impulse` | A sudden kick; heavier objects move less | Explosions, a punch, a jump |
+| `VelocityChange` | A sudden change of speed, ignoring mass | "Launch at 8 m/s", whatever the mass |
+
+The ball uses `VelocityChange` so its power slider means a speed, even if you change its mass. `AddTorque` is the same idea for turning. Physics keeps track of velocity and spin, so after one push the ball keeps rolling until friction slows it.
+
+### Kinematic while held
+
+Before the throw, the ball is **kinematic**: physics doesn't move it, so we can slide it left and right by setting its position, and it doesn't roll away. On release we switch it to dynamic and give it a push. It's a common pattern for things that are carried, then thrown.
+
+### Never teleport a dynamic body
+
+Setting `transform.position` on a moving Rigidbody jumps it there instantly, through anything in the way, and confuses its contacts. For a dynamic body, use forces or set `linearVelocity`. For a kinematic body that should push things, use `body.MovePosition` in `FixedUpdate`, which moves it smoothly through space so it shoves what it meets. Resetting a pin is a fine exception: it's a deliberate teleport, so we clear its velocity and set `body.position` and `body.rotation` directly.
+
+### Collision messages
+
+Unity calls these on scripts on **both** objects involved, as long as the pair qualifies (see the picture):
+
+| Solid colliders | Trigger colliders |
+|---|---|
+| `OnCollisionEnter(Collision c)` once at first contact | `OnTriggerEnter(Collider other)` when something enters |
+| `OnCollisionStay(Collision c)` every physics step while touching | `OnTriggerStay(Collider other)` while inside |
+| `OnCollisionExit(Collision c)` when they separate | `OnTriggerExit(Collider other)` when it leaves |
+
+A `Collision` tells you the other collider, the contact points and normals, and `relativeVelocity`, how fast they hit. A trigger only tells you the other `Collider`. `other.attachedRigidbody` is the Rigidbody that collider belongs to, which may be on a parent; comparing it is safer than comparing GameObjects, because the collider you touched may be a child.
+
+### Telling when the pins have stopped
+
+Physics doesn't announce "everything has settled". The lane waits a fixed time after the ball reaches the pit. A pin counts as down if it's tilted more than 30° from upright (`Vector3.Angle(transform.up, Vector3.up)`), has dropped below its starting height, or has been switched off. The angle test is the useful one in general: "is this thing upright?" in one line.
+
+### Interpolation and continuous collision
+
+Physics steps 50 times a second but your screen may draw 144 frames. Without **Interpolate**, a fast object appears to stutter, because it only moves on physics steps. Interpolation draws it smoothly between steps. Turn it on for the player and anything the camera follows.
+
+A small, fast object can move further than its own size in one step and pass straight through a thin wall: one step it's in front, the next it's behind, and the contact is never seen. **Continuous** collision detection sweeps the shape along its path to catch that. It costs more, so use it only for fast things like balls and bullets.
+
+<Callout kind="core" title="Layers and the collision matrix">
+Every GameObject has a layer (lesson 1-2). Under **Edit → Project Settings → Physics → Settings**, the **Layer Collision Matrix** has a tick for each pair of layers that may touch. Untick a pair and those layers pass through each other and send no messages at all, which is also cheaper. Typical uses: a `Debris` layer that hits the world but not the player, or player bullets that ignore the `Player` layer. Raycasts take a layer mask in the same spirit (lesson 3-2).
+</Callout>
+
+### FindObjectsByType
+
+`FindObjectsByType<Pin>(FindObjectsSortMode.None)` returns every active `Pin` in the loaded scenes. Like any search, call it once, not every frame. `FindObjectsSortMode.None` is faster than asking Unity to sort them.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| No `OnCollisionEnter` at all | Neither object has a dynamic Rigidbody, or a collider is a trigger, or the layers don't collide | Check the table in the picture; check **Is Trigger**; check the collision matrix |
+| No `OnTriggerEnter` | No Rigidbody on either object | Add one, kinematic if it shouldn't fall |
+| The method never runs, no error | Its name or parameter is wrong, such as `OnCollisionEnter(Collider c)` or `OnTriggerEnter2D` in 3D | Use the exact signatures from the table above |
+| The ball passes through the pins or the end wall | Too fast for discrete collision | Set **Collision Detection** to *Continuous Dynamic* on the ball |
+| Pins jitter or slowly slide while standing | Very small or very light objects are unstable | Give pins a sensible mass (about 1.5) and a little friction; don't scale objects tiny on one axis |
+| Objects fall through the floor | The floor has no collider, or uses a Mesh Collider with **Convex** off on a moving body | Add a collider; Mesh Colliders on dynamic bodies must be **Convex** |
+| A kinematic platform doesn't push things | Moved with `transform.position` in `Update` | Use `body.MovePosition` in `FixedUpdate` |
+| The camera-followed object stutters | No interpolation | Set **Interpolate** on its Rigidbody |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'A wall has a Box Collider and no Rigidbody. A crate with a Box Collider and a Rigidbody slides into it. Who gets OnCollisionEnter?', o:['Nobody','Only the wall','Only the crate','Both the wall and the crate'], a:3, w:'The crate is a dynamic Rigidbody, so the pair qualifies, and both objects\' scripts receive the message.'},
+  {q:'You want to launch a ball at exactly 10 m/s whatever its mass. Which call?', o:['AddForce(dir * 10f)','AddForce(dir * 10f, ForceMode.Impulse)','AddForce(dir * 10f, ForceMode.VelocityChange)','transform.position += dir * 10f'], a:2, w:'VelocityChange adds that much speed directly, ignoring mass. Impulse is divided by mass, and Force is applied over a step.'},
+  {q:'Where should code that pushes a Rigidbody every frame go?', o:['Update','LateUpdate','FixedUpdate','OnGUI'], a:2, w:'Forces are used by the physics step, which runs in time with FixedUpdate. Pushing in Update gives frame-rate dependent results.'},
+  {q:'A tiny fast projectile sometimes passes through thin walls. What helps most?', o:['A higher mass','Continuous collision detection on the projectile','Turning on interpolation','Making the wall a trigger'], a:1, w:'Continuous detection sweeps the collider along its path between steps, so it cannot skip past a thin wall.'},
+  {q:'Two objects each have a collider and a kinematic Rigidbody, and one has Is Trigger ticked. Do they get OnTriggerEnter?', o:['Yes: a trigger needs a Rigidbody on at least one side, and both have one','No: kinematic bodies never get messages','Only if one becomes dynamic','Only in FixedUpdate'], a:0, w:'Trigger messages only need a Rigidbody, kinematic or not, on one of the two objects.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A power bar and a curve meter
+
+Replace the `OnGUI` text with a simple bar that fills as you charge, and let **Q** and **E** set the spin from -30 to 30 before throwing.
+
+<details>
+<summary>Show a solution</summary>
+
+`GUI.Box` draws a filled box, good enough for a debug bar. In `BowlingBall`, make spin adjustable before the throw:
+
+```csharp
+// BowlingBall.Update, before the throw
+if (kb.qKey.isPressed) spin = Mathf.Max(-30f, spin - 30f * Time.deltaTime);
+if (kb.eKey.isPressed) spin = Mathf.Min(30f, spin + 30f * Time.deltaTime);
+public float Spin => spin;
+
+// BowlingLane.OnGUI
+GUI.Box(new Rect(20, 60, 200 * ball.Charge, 16), GUIContent.none);
+GUI.Label(new Rect(20, 80, 300, 30), $"Spin: {ball.Spin:0}");
+```
+
+Lesson 5-3 builds a real HUD with a proper bar; this is only for testing.
+</details>
+
+### 2. A sweeper bar
+
+After counting, a bar should sweep down the lane and push all fallen pins into the pit, then lift away. Make it a kinematic Rigidbody so it shoves the pins.
+
+<details>
+<summary>Show a solution</summary>
+
+Give a long thin cube a Rigidbody with **Is Kinematic** ticked, and move it with `MovePosition` in `FixedUpdate`:
+
+```csharp
+public class Sweeper : MonoBehaviour
+{
+    [SerializeField] float speed = 2f;
+    [SerializeField] float startZ = 15f, endZ = 21f;
+    Rigidbody body;
+    bool sweeping;
+
+    void Awake() { body = GetComponent<Rigidbody>(); }
+    public void Sweep() { sweeping = true; body.position = new Vector3(0f, 0.2f, startZ); }
+
+    void FixedUpdate()
+    {
+        if (!sweeping) return;
+        Vector3 next = body.position + Vector3.forward * speed * Time.fixedDeltaTime;
+        body.MovePosition(next);
+        if (next.z >= endZ) { sweeping = false; body.position = new Vector3(0f, 3f, startZ); }
+    }
+}
+```
+
+Before sweeping, switch off the standing pins (`SetActive(false)`) and switch them back on after, which is what real pinsetters do: they lift the standing pins up out of the way. `IsDown` already treats inactive pins as fallen, so remember which were standing before you lift them.
+</details>
+
+### 3. Gutter ball
+
+If the ball drops into a gutter, it should score zero no matter what, and the Console should say "Gutter!". Use triggers.
+
+<details>
+<summary>Show a solution</summary>
+
+Put a thin trigger box along each gutter with a small script that tells the lane:
+
+```csharp
+public class Gutter : MonoBehaviour
+{
+    [SerializeField] BowlingLane lane;
+    void OnTriggerEnter(Collider other)
+    {
+        if (other.GetComponentInParent<BowlingBall>() != null) lane.BallInGutter();
+    }
+}
+```
+
+In `BowlingLane`, add a `bool gutter` that `BallInGutter()` sets, check it when counting (`lastScore = gutter ? 0 : count`, and log "Gutter!") and clear it in `ResetLane`. Make the gutter colliders a bit lower than the lane so the ball really drops in. Because the ball has a Rigidbody, the trigger needs nothing else.
+</details>

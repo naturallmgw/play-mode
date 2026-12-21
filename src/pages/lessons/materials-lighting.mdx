@@ -1,0 +1,378 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Materials, lighting and URP basics"
+world: b
+module: b9
+meta: about 80 minutes · after lesson 1-8 · 3 scripts · 5-question quiz · 3 exercises
+lede: "You'll make materials that look like wood, metal and glowing glass, light a small scene with a sun, lamps and a torch, and learn the difference between real-time and baked light. Then you'll write a day and night cycle that moves the sun and changes the sky's colour, street lamps that switch on at dusk, and a lamp that flickers like a dying bulb."
+video: VnG2gOKV9dw
+videoNote: "Brackeys walks through light types, baked and real-time light, and the Lighting window. It predates Unity 6, so a few panels have moved, but the ideas and most settings are the same."
+more:
+  - OLVvQlepNOI
+next:
+  href: lessons/debugging/
+  label: "Next: debugging and the Console"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Surface, light and environment
+
+<Fig name="b9-lighting" wide caption="Three things decide how a pixel looks. The <b>material</b> describes the surface: colour, metalness, smoothness, bumps and glow. <b>Lights</b> shine on it. The <b>environment</b> adds the soft light from the sky, reflections, and light bounced off other surfaces." />
+
+The **Universal Render Pipeline (URP)**, which your project uses, draws every object with a **shader**: a small program on the graphics card that works out each pixel's colour. A **material** is a shader plus its settings. You'll mostly use URP's **Lit** shader, which is *physically based*: give it realistic values and it looks right under any light, so the same material works at noon and at night.
+
+## <span class="sec-tag">Step 1</span>Three materials
+
+<Steps title="Wood, metal and glowing glass">
+
+1. New **Basic (URP)** scene. Add a ground plane and three spheres side by side.
+2. **Create → Material**, name it `Wood`. Its shader is already **Universal Render Pipeline/Lit**. Set **Base Map** to a brown colour, **Metallic** 0, **Smoothness** 0.3. If you have a wood texture, drag it onto the small square beside **Base Map**.
+3. Make `Steel`: grey **Base Map**, **Metallic** 1, **Smoothness** 0.8. It reflects the sky, so it looks dark without one; that's correct.
+4. Make `GlowGlass`: **Surface Type** *Transparent*, Base Map pale blue with its alpha (the A slider in the colour picker) at about 80, **Smoothness** 0.95, tick **Emission** and set an emission colour, raising its **Intensity** to 2.
+5. Drag one material onto each sphere. Rotate the Scene view around them and watch the highlights move on the steel and glass.
+
+</Steps>
+
+The rules of thumb that keep materials believable:
+
+| Property | Real-world values |
+|---|---|
+| **Metallic** | 0 for almost everything (wood, plastic, stone, skin, paint); 1 for bare metal. Rarely anything in between |
+| **Smoothness** | Rough stone 0.1, wood 0.3, plastic 0.5, polished metal or wet surfaces 0.8 to 0.95 |
+| **Base Map** | Never pure black or pure white: charcoal is about 15% grey, fresh snow about 85% |
+| **Normal Map** | Fakes small bumps so a flat wall looks like bricks, for almost no cost. Its texture's type must be set to *Normal map* in its import settings |
+| **Emission** | For screens, lamps, lava. Emission with an Intensity above 1 is "HDR": it can glow through **Bloom** (lesson 6-2) |
+
+<Callout kind="tip" title="Share materials, don't duplicate them">
+A material is an asset that many objects can use at once. Changing it changes all of them, and objects sharing one material can be drawn together, which is faster. Make a new material only when the look really differs. For small per-object differences (a slightly different colour), change it from code with a `MaterialPropertyBlock`, as `NightLamps` below does.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Lights
+
+The scene already has a **Directional Light**: the sun. It lights everything from one direction, wherever it is, so only its rotation matters.
+
+<Steps title="Add the other light types">
+
+1. **GameObject → Light → Point Light**, above the spheres. Set **Range** to 6 and a warm colour. Move it around: it lights everything within its range, fading with distance.
+2. **GameObject → Light → Spot Light**. Aim it at the steel sphere like a torch. Its **Spot Angle** sets the cone's width; **Inner** and **Outer** angles set how soft the edge is.
+3. Select the Directional Light and set **Shadow Type** to *Soft Shadows*. Do the same for the spot light. Point and spot lights cast no shadows by default because each one costs extra drawing.
+4. Open **Window → Rendering → Lighting**. On the **Environment** tab, check that **Sun Source** is your Directional Light; the default procedural sky follows its angle, so the sky turns orange when the sun is low.
+
+</Steps>
+
+Each light has a **Mode**:
+
+- **Realtime**: worked out every frame. It can move, change colour and cast moving shadows. It costs drawing time every frame.
+- **Baked**: worked out once, in the editor, and saved into textures called **lightmaps**. It includes light bouncing off walls (*global illumination*). It costs almost nothing while playing but can never change, and only lights objects marked **Static** (lesson 1-2).
+- **Mixed**: baked bounce light, plus real-time direct light and shadows for moving things. A good default for a sun over a static level.
+
+Baking a lightmap: tick **Static** on your level geometry, set your lights to *Baked* or *Mixed*, and press **Generate Lighting** at the bottom of the Lighting window. Lesson 6-2 goes much further: light probes for moving objects, reflection probes, post-processing.
+
+<Callout kind="core" title="How many lights can URP draw?">
+New Unity 6 URP projects use the **Forward+** renderer, which handles many real-time point and spot lights efficiently. Older projects may use **Forward**, which limits each object to 8 extra lights; beyond that, the least important are skipped and lights seem to pop on and off. You'll find this under the URP Renderer asset's **Rendering Path**. Shadows are the bigger cost in both: shadow-casting point lights draw the scene six extra times each. Use them sparingly, and turn down **Shadows → Max Distance** in the URP Asset so far-off shadows aren't drawn at all.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Day and night
+
+This script turns the sun all the way round once per in-game day. The sun's colour and brightness come from a **Gradient** and an **AnimationCurve** that you shape in the Inspector, and the ambient light follows the time of day too.
+
+<Script file="DayNightCycle.cs" on="an empty GameObject called Sky">
+```csharp
+using UnityEngine;
+
+public class DayNightCycle : MonoBehaviour
+{
+    [SerializeField] Light sun;
+    [Tooltip("Real seconds for a full 24-hour day.")]
+    [SerializeField, Min(1f)] float dayLengthSeconds = 120f;
+    [Tooltip("0 = midnight, 0.25 = sunrise, 0.5 = noon, 0.75 = sunset.")]
+    [SerializeField, Range(0f, 1f)] float timeOfDay = 0.3f;
+    [SerializeField] float sunYaw = -30f;                      // compass direction of the sun's path
+
+    [Header("Looks (set these in the Inspector)")]
+    [SerializeField] Gradient sunColor;
+    [SerializeField] AnimationCurve sunIntensity = AnimationCurve.EaseInOut(0f, 0f, 1f, 1f);
+    [SerializeField, GradientUsage(true)] Gradient ambientColor;
+
+    public float TimeOfDay => timeOfDay;
+    public float SunStrength { get; private set; }             // 0..1, for other scripts
+
+    void Update()
+    {
+        timeOfDay = (timeOfDay + Time.deltaTime / dayLengthSeconds) % 1f;
+        Apply();
+    }
+
+    // Also runs in the editor when you move the slider, so you can preview any hour.
+    void OnValidate()
+    {
+        if (sun != null && sunColor != null && ambientColor != null) Apply();
+    }
+
+    void Apply()
+    {
+        // At 0.25 (sunrise) the sun is on the horizon, at 0.5 it's straight overhead.
+        float pitch = timeOfDay * 360f - 90f;
+        sun.transform.rotation = Quaternion.Euler(pitch, sunYaw, 0f);
+
+        // How high the sun is: 1 at noon, 0 at the horizon, negative at night.
+        float height = Mathf.Sin(pitch * Mathf.Deg2Rad);
+        SunStrength = Mathf.Clamp01(height);
+
+        sun.color = sunColor.Evaluate(timeOfDay);
+        sun.intensity = sunIntensity.Evaluate(SunStrength) * 1.5f;
+        sun.enabled = height > -0.05f;                         // no sun shadows at night
+
+        // Needs Lighting → Environment → Environment Lighting Source set to "Color".
+        RenderSettings.ambientLight = ambientColor.Evaluate(timeOfDay);
+    }
+}
+```
+</Script>
+
+<Steps title="Set up the cycle">
+
+1. Make an empty `Sky`, add `DayNightCycle` and drag the Directional Light into **Sun**.
+2. In the Lighting window's **Environment** tab, set **Environment Lighting → Source** to *Color*. Now the script controls the ambient light.
+3. Click **Sun Color** to edit the gradient. Its left edge is midnight, the middle noon. Add colour keys: deep blue at 0 and 1, orange at 0.25 and 0.75, warm white at 0.5.
+4. Edit **Ambient Color** the same way, but much darker: near-black blue at night, soft blue-grey in the day.
+5. Drag the **Time Of Day** slider, without pressing Play: the scene moves through the day. Then press Play and watch a two-minute day go by.
+
+</Steps>
+
+## <span class="sec-tag">Step 4</span>Lamps that know it's dark
+
+<Script file="NightLamps.cs" on="Sky, next to DayNightCycle">
+```csharp
+using UnityEngine;
+
+public class NightLamps : MonoBehaviour
+{
+    [SerializeField] DayNightCycle cycle;
+    [SerializeField] Light[] lamps;
+    [Tooltip("The glowing parts (lamp shades): their emission is turned up with the lights.")]
+    [SerializeField] Renderer[] glowingParts;
+    [ColorUsage(false, true)]
+    [SerializeField] Color glowColor = new Color(4f, 3f, 1.6f);
+    [SerializeField, Range(0f, 1f)] float switchOnBelow = 0.15f;   // sun strength
+    [SerializeField, Min(0.1f)] float fadeSeconds = 1.5f;
+
+    static readonly int EmissionColorId = Shader.PropertyToID("_EmissionColor");
+
+    MaterialPropertyBlock block;
+    float[] fullIntensity;
+    float level;          // 0 = off, 1 = fully on
+
+    void Awake()
+    {
+        block = new MaterialPropertyBlock();
+        fullIntensity = new float[lamps.Length];
+        for (int i = 0; i < lamps.Length; i++) fullIntensity[i] = lamps[i].intensity;
+    }
+
+    void Update()
+    {
+        float wanted = cycle.SunStrength < switchOnBelow ? 1f : 0f;
+        level = Mathf.MoveTowards(level, wanted, Time.deltaTime / fadeSeconds);
+
+        for (int i = 0; i < lamps.Length; i++)
+        {
+            lamps[i].intensity = fullIntensity[i] * level;
+            lamps[i].enabled = level > 0.001f;          // an off light costs nothing
+        }
+
+        foreach (Renderer r in glowingParts)
+        {
+            r.GetPropertyBlock(block);
+            block.SetColor(EmissionColorId, glowColor * level);
+            r.SetPropertyBlock(block);
+        }
+    }
+}
+```
+</Script>
+
+Build two or three street lamps: a thin cylinder pole, a small sphere shade with an emissive material (tick **Emission**, start it black), and a **Point Light** just below the shade. Drag the lights into **Lamps** and the shade renderers into **Glowing Parts**. As the sun sets, the lamps fade up and the shades start glowing; at dawn they fade out.
+
+## <span class="sec-tag">Step 5</span>A flickering bulb
+
+<Script file="FlickeringLight.cs" on="any Point or Spot Light">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(Light))]
+public class FlickeringLight : MonoBehaviour
+{
+    [SerializeField, Min(0f)] float minIntensity = 0.2f;
+    [SerializeField, Min(0f)] float maxIntensity = 2f;
+    [Tooltip("Higher is a faster, more nervous flicker.")]
+    [SerializeField, Min(0.1f)] float speed = 8f;
+    [Tooltip("Chance per second of a short blackout.")]
+    [SerializeField, Range(0f, 1f)] float dropoutChance = 0.3f;
+
+    Light bulb;
+    float seed;
+    float blackoutUntil;
+
+    void Awake()
+    {
+        bulb = GetComponent<Light>();
+        seed = Random.value * 100f;      // so two flickering lights don't flicker together
+    }
+
+    void Update()
+    {
+        if (Random.value < dropoutChance * Time.deltaTime)
+        {
+            blackoutUntil = Time.time + Random.Range(0.05f, 0.25f);
+        }
+
+        if (Time.time < blackoutUntil)
+        {
+            bulb.intensity = 0f;
+            return;
+        }
+
+        // Perlin noise: random-looking, but smooth, so it shimmers instead of strobing.
+        float noise = Mathf.PerlinNoise(seed, Time.time * speed);
+        bulb.intensity = Mathf.Lerp(minIntensity, maxIntensity, noise);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Line by line</span>What to understand
+
+### Rotating the sun
+
+A directional light only has a direction. `Quaternion.Euler(pitch, yaw, 0)` with pitch 0 points it along the horizon, 90 straight down (noon) and -90 straight up (midnight, lighting the underside of the world). `timeOfDay * 360 - 90` maps 0 → -90 (midnight), 0.25 → 0 (sunrise), 0.5 → 90 (noon). `Mathf.Sin` of that angle gives the sun's height: 1 at noon, 0 at the horizon, -1 at midnight.
+
+### Gradients and curves in the Inspector
+
+`Gradient` and `AnimationCurve` fields give you an editable colour strip and a graph in the Inspector. `Evaluate(t)` reads them at any point. This is how artists tune a script without touching code: the code says *which* colour at *what* time, the Inspector says *what* the colours are. `[GradientUsage(true)]` and `[ColorUsage(false, true)]` allow HDR colours, brighter than 1, which emission and ambient light can use.
+
+### OnValidate
+
+`OnValidate` is called in the editor whenever a value of the component changes in the Inspector, and when the script loads. Calling `Apply` from it lets you scrub through the day without pressing Play. Keep it light and safe: it can run before `Awake` and when fields are still empty, so check for `null` first.
+
+### MaterialPropertyBlock
+
+`renderer.material` (lesson 1-3) makes a copy of the material per object, which breaks the sharing that lets Unity draw many objects together. A `MaterialPropertyBlock` stores a few overrides on the *renderer* instead, leaving the material shared. Read the current block with `GetPropertyBlock`, change it, and give it back with `SetPropertyBlock`.
+
+<Callout kind="warn" title="Emission must be switched on in the material">
+URP removes unused features from shaders when it builds the game. If **Emission** isn't ticked on the material, setting `_EmissionColor` from code does nothing in a build, even if it works in the editor. Tick **Emission** and set the colour to black as the "off" state.
+</Callout>
+
+### Perlin noise
+
+`Random.value` jumps to a new number every call; as a light's brightness that looks like a strobe. `Mathf.PerlinNoise(x, y)` gives values from about 0 to 1 that change *smoothly* as `x` or `y` change. Sliding along it with time gives organic flicker, wind sway, wobble and terrain hills. A different starting `seed` per light makes each one move differently.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Pink objects | Material made for another render pipeline | **Window → Rendering → Render Pipeline Converter**, or set the shader to URP/Lit |
+| Metal looks black | It reflects the environment, and there's nothing to reflect | That's correct in an empty scene; add a sky and a reflection probe (lesson 6-2) |
+| Ambient light doesn't change from code | Environment Lighting Source is *Skybox* | Set it to *Color* (or *Gradient* and set the three gradient colours) |
+| Emission works in the editor but not in a build | Emission keyword stripped | Tick **Emission** on the material |
+| Lights pop on and off as you move | Too many lights for the Forward path | Use Forward+, fewer lights, or bake the static ones |
+| Shadows look blocky or shimmer | Shadow distance too large for the resolution | Lower **Max Distance** in the URP Asset, raise the resolution, add cascades |
+| Baked light looks wrong or missing on an object | It isn't marked **Static**, or the lighting wasn't regenerated | Tick Static; press **Generate Lighting** again |
+| Transparent objects draw in the wrong order | Transparent surfaces sort per object, not per pixel | Avoid big overlapping transparent shapes; split them up |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Which settings suit a painted wooden table?', o:['Metallic 1, Smoothness 0.9','Metallic 0, Smoothness 0.3','Metallic 0.5, Smoothness 0.5','Metallic 1, Smoothness 0'], a:1, w:'Paint and wood are not metals, so Metallic 0. A satin finish is fairly rough, around 0.3 smoothness.'},
+  {q:'A light must change colour during the game. Which mode can it use?', o:['Baked only','Realtime or Mixed','Baked or Mixed','Any mode, it makes no difference'], a:1, w:'Baked light is saved into lightmaps and never changes. Realtime and Mixed lights are lit live and can change.'},
+  {q:'Why use a MaterialPropertyBlock instead of renderer.material to change one lamp\'s glow?', o:['It is the only way to set emission','It keeps the material shared, so objects can still be drawn together','Property blocks work only in the editor','renderer.material cannot change colours'], a:1, w:'renderer.material makes a per-object copy. A property block overrides values on the renderer and leaves the material shared.'},
+  {q:'What does the DayNightCycle compute with Mathf.Sin(pitch)?', o:['The sun\'s colour','The sun\'s height above the horizon','The time of day','The length of a day'], a:1, w:'Pitch is the sun\'s angle from the horizon; its sine is 1 overhead, 0 at the horizon and negative below.'},
+  {q:'Why does FlickeringLight use Perlin noise instead of Random.value each frame?', o:['Perlin noise is faster','Perlin noise changes smoothly, so the flicker looks organic rather than strobing','Random.value cannot be used in Update','Perlin noise never repeats'], a:1, w:'Random.value jumps to an unrelated number each call. Perlin noise drifts smoothly, which looks like a real unstable bulb.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A clock on screen
+
+Show the in-game time as hours and minutes, such as `18:45`, from `DayNightCycle.TimeOfDay`.
+
+<details>
+<summary>Show a solution</summary>
+
+Time of day is a fraction of 24 hours:
+
+```csharp
+void OnGUI()
+{
+    float hours = cycle.TimeOfDay * 24f;
+    int h = Mathf.FloorToInt(hours);
+    int m = Mathf.FloorToInt((hours - h) * 60f);
+    GUI.Label(new Rect(20, 20, 200, 30), $"{h:00}:{m:00}");
+}
+```
+
+`{h:00}` pads to two digits, so 7:5 shows as `07:05`.
+</details>
+
+### 2. Fast-forward the night
+
+Nights are boring. Make the night (sun below the horizon) pass four times faster than the day.
+
+<details>
+<summary>Show a solution</summary>
+
+Scale the time step by whether the sun is up:
+
+```csharp
+[SerializeField, Min(1f)] float nightSpeedUp = 4f;
+
+void Update()
+{
+    float speed = SunStrength > 0f ? 1f : nightSpeedUp;
+    timeOfDay = (timeOfDay + Time.deltaTime * speed / dayLengthSeconds) % 1f;
+    Apply();
+}
+```
+
+`SunStrength` is from the previous frame, which is fine: it changes slowly.
+</details>
+
+### 3. A torch the player carries
+
+Add a spot light to the player's camera that the player can switch with the **F** key, and that has a battery draining over 60 seconds, dimming in its last 10.
+
+<details>
+<summary>Show a solution</summary>
+
+Make the spot light a child of the camera so it points where you look, and add:
+
+```csharp
+public class Torch : MonoBehaviour
+{
+    [SerializeField] Light beam;
+    [SerializeField] float batterySeconds = 60f;
+    float battery;
+    float fullIntensity;
+
+    void Awake() { battery = batterySeconds; fullIntensity = beam.intensity; }
+
+    void Update()
+    {
+        if (Keyboard.current != null && Keyboard.current.fKey.wasPressedThisFrame) beam.enabled = !beam.enabled;
+        if (!beam.enabled) return;
+
+        battery = Mathf.Max(0f, battery - Time.deltaTime);
+        beam.intensity = fullIntensity * Mathf.Clamp01(battery / 10f);   // full until the last 10 s
+        if (battery <= 0f) beam.enabled = false;
+    }
+
+    public void Recharge() { battery = batterySeconds; }
+}
+```
+
+Spot lights are the cheapest real-time light that looks like a torch. Give it soft shadows for a horror feel, but only one; several shadow-casting torches are expensive.
+</details>

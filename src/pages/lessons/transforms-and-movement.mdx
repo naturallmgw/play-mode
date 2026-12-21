@@ -1,0 +1,403 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Transforms, vectors and moving things"
+world: b
+module: b4
+meta: about 75 minutes · after lesson 1-3 · 3 scripts · 5-question quiz · 3 exercises
+lede: "You'll build a platform that travels between waypoints and waits at each one, a door that slides open smoothly when you come near, and a turret head that turns to follow you. Along the way you'll learn the vector maths every Unity game uses, the difference between local and world space, and how to rotate things with quaternions without ever touching their four numbers."
+video: JS7cNHivmHw
+videoNote: "Tarodev explains Lerp properly: what the third number means, why the common Lerp-by-deltaTime trick never quite arrives, and how to move over an exact duration. It pairs with the graph below."
+next:
+  href: lessons/prefabs/
+  label: "Next: prefabs, spawning and destroying"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Where things are, and how they get somewhere
+
+<Fig name="b4-movement" wide caption="<b>Left:</b> the world has fixed axes, and every object also has its own <i>right</i>, <i>up</i> and <i>forward</i> that turn with it. A position is an arrow from the world origin. <b>Right:</b> three ways to move toward a target. MoveTowards keeps a steady speed and stops dead; SmoothDamp speeds up and slows down like a spring; Lerp by a fraction each frame rushes off and creeps in." />
+
+Every object's **Transform** holds three things: a **position** (a `Vector3`: x, y, z in metres), a **rotation** (a `Quaternion`) and a **scale** (a `Vector3` of multipliers). In Unity, **y is up**, **z is forward** and **x is right**, and one unit is one metre. Getting things to move well is mostly a matter of doing a little arithmetic on those values every frame.
+
+## <span class="sec-tag">The maths</span>Vectors in five minutes
+
+A `Vector3` is three numbers. The same type means a **point** (where something is) or a **direction with a length** (which way and how far). These are the operations you'll use constantly:
+
+| Code | Meaning | Example use |
+|---|---|---|
+| `b - a` | The arrow from `a` to `b` | Which way is the player from the enemy? |
+| `a + d` | Point `a` moved by `d` | Where will I be after moving? |
+| `d * 3f` | Same direction, three times as long | Speed times direction |
+| `d.magnitude` | Length of `d` | How far away is it? |
+| `d.normalized` | Same direction, length 1 | A pure direction, ready to multiply by a speed |
+| `Vector3.Distance(a, b)` | `(b - a).magnitude` | Within reach? |
+| `d.sqrMagnitude` | Length squared, without the slow square root | Fast "closer than 5 m?" check: `sqrMagnitude < 5 * 5` |
+| `Vector3.Dot(a, b)` | For directions of length 1: 1 if the same way, 0 at right angles, -1 if opposite | Is the player in front of me? |
+| `Vector3.Cross(a, b)` | A direction at right angles to both | Which way is "left" on a slope? |
+
+`Vector3.up`, `Vector3.forward` and `Vector3.right` are the world's axes, and `Vector3.zero` and `Vector3.one` are handy constants.
+
+<Callout kind="core" title="You can't change one number of transform.position">
+`transform.position.y = 2f;` doesn't compile. `position` hands you a *copy* of the vector (a `Vector3` is a struct, a value type), so changing the copy would do nothing. Copy it, change it, put it back: `Vector3 p = transform.position; p.y = 2f; transform.position = p;`. Key of C#'s lesson on structs and value types explains why.
+</Callout>
+
+## <span class="sec-tag">Local and world</span>Two ways to describe the same place
+
+A child's position can be described from the world's origin (`transform.position`) or from its parent (`transform.localPosition`). The Inspector always shows **local** values. The same goes for rotation: `rotation` and `localRotation`.
+
+An object also carries its own axes: `transform.forward` is "the way I'm facing", as a world direction of length 1. `transform.right` and `transform.up` are its right and up. This is how you move something "forward" whichever way it's turned:
+
+```csharp
+transform.position += transform.forward * speed * Time.deltaTime;
+```
+
+`transform.Translate(0, 0, step)` does the same thing: by default `Translate` and `Rotate` work in the object's **own** space (`Space.Self`). Pass `Space.World` to use the world's axes instead. `transform.TransformPoint(p)` turns a point in local space into a world point, and `InverseTransformPoint` does the reverse.
+
+## <span class="sec-tag">Step 1</span>A platform on a route
+
+<Steps title="Set up the platform">
+
+1. In a new **Basic (URP)** scene, add a large ground **Plane** and a **Cube** named `Platform`, scale `3, 0.3, 3`, at `0, 1, 0`.
+2. Make an empty `PlatformRoute` with three empty children `P1`, `P2`, `P3`. Place them where the platform should travel: for example `0, 1, 0`, `0, 1, 8` and `0, 5, 8`, so it goes forward, then up.
+3. Create the script below and add it to `Platform`. Drag `P1`, `P2` and `P3` into its **Waypoints** list in order (lock the Inspector with the padlock icon first, so selecting the points doesn't change what it shows).
+
+</Steps>
+
+<Script file="MovingPlatform.cs" on="Platform">
+```csharp
+using UnityEngine;
+
+public class MovingPlatform : MonoBehaviour
+{
+    [SerializeField] Transform[] waypoints;
+    [SerializeField, Min(0.1f)] float speed = 2f;
+    [SerializeField, Min(0f)] float waitSeconds = 1f;
+    [Tooltip("Go back and forth (1-2-3-2-1) instead of round in a loop (1-2-3-1).")]
+    [SerializeField] bool pingPong = true;
+
+    int target;          // index of the waypoint we're heading for
+    int step = 1;        // +1 forward along the list, -1 backward
+    float waitUntil;
+
+    void Start()
+    {
+        if (waypoints.Length > 0) transform.position = waypoints[0].position;
+        target = waypoints.Length > 1 ? 1 : 0;
+    }
+
+    void Update()
+    {
+        if (waypoints.Length < 2 || Time.time < waitUntil) return;
+
+        Vector3 goal = waypoints[target].position;
+        // Move at most speed * deltaTime metres toward the goal, never past it.
+        transform.position = Vector3.MoveTowards(transform.position, goal, speed * Time.deltaTime);
+
+        if (transform.position == goal)
+        {
+            waitUntil = Time.time + waitSeconds;
+            ChooseNextTarget();
+        }
+    }
+
+    void ChooseNextTarget()
+    {
+        if (!pingPong)
+        {
+            target = (target + 1) % waypoints.Length;
+            return;
+        }
+        if (target + step < 0 || target + step >= waypoints.Length) step = -step;
+        target += step;
+    }
+
+    void OnDrawGizmos()
+    {
+        if (waypoints == null || waypoints.Length < 2) return;
+        Gizmos.color = Color.cyan;
+        for (int i = 0; i < waypoints.Length - 1; i++)
+        {
+            if (waypoints[i] != null && waypoints[i + 1] != null)
+                Gizmos.DrawLine(waypoints[i].position, waypoints[i + 1].position);
+        }
+    }
+}
+```
+</Script>
+
+Press Play. The platform glides along the cyan line, pauses at each point and comes back. Because the route is made of Transforms, you can move the waypoints in the Scene view and the gizmo line follows, even while playing.
+
+## <span class="sec-tag">Step 2</span>A sliding door
+
+<Steps title="Set up the door">
+
+1. Build a doorway: two wall cubes with a 2-metre gap, and a cube named `Door` filling the gap (scale `2, 3, 0.15`).
+2. Make an empty `DoorHinge` at the door's position and put `Door` under it. The script moves the child, so the hinge stays put as a reference point.
+3. Tag your player `Player` (any capsule will do; your `Mover` from lesson 1-1 is ideal). Add the script below to `Door`.
+
+</Steps>
+
+<Script file="SlidingDoor.cs" on="Door, a child of DoorHinge">
+```csharp
+using UnityEngine;
+
+public class SlidingDoor : MonoBehaviour
+{
+    [Tooltip("How far the door moves when open, in its parent's space.")]
+    [SerializeField] Vector3 openOffset = new Vector3(2f, 0f, 0f);
+    [Tooltip("Roughly how long it takes to open, in seconds.")]
+    [SerializeField, Min(0.01f)] float smoothTime = 0.3f;
+    [SerializeField, Min(0f)] float openDistance = 3f;
+
+    Vector3 closedPosition;
+    Vector3 velocity;     // SmoothDamp keeps its speed here between frames
+    Transform player;
+
+    public bool IsOpen { get; private set; }
+
+    void Awake()
+    {
+        closedPosition = transform.localPosition;
+    }
+
+    void Start()
+    {
+        GameObject p = GameObject.FindWithTag("Player");
+        if (p != null) player = p.transform;
+    }
+
+    void Update()
+    {
+        if (player != null)
+        {
+            float distance = Vector3.Distance(player.position, transform.parent.position);
+            IsOpen = distance < openDistance;
+        }
+
+        Vector3 goal = IsOpen ? closedPosition + openOffset : closedPosition;
+        transform.localPosition = Vector3.SmoothDamp(transform.localPosition, goal, ref velocity, smoothTime);
+    }
+}
+```
+</Script>
+
+Walk your player toward the door. It eases open, and eases shut when you leave, even if you turn back halfway, because SmoothDamp always starts from where the door is now and how fast it's already moving.
+
+The door moves in **local** space (`localPosition`), relative to `DoorHinge`. So you can rotate the whole doorway to face any direction and the door still slides along its own wall.
+
+## <span class="sec-tag">Step 3</span>A turret that turns to watch you
+
+<Steps title="Set up the turret">
+
+1. Make an empty `Turret` on the ground. Give it a **Cylinder** child `Base` (scale `1, 0.3, 1`) and an empty child `Head` at `0, 1, 0`.
+2. Under `Head`, add a **Cube** `Barrel` at `0, 0, 0.6`, scale `0.2, 0.2, 1.2`. The barrel points along the head's forward (blue) axis, which is what the script turns.
+3. Add the script below to `Head`.
+
+</Steps>
+
+<Script file="TurretAim.cs" on="the turret's Head">
+```csharp
+using UnityEngine;
+
+public class TurretAim : MonoBehaviour
+{
+    [SerializeField] Transform target;
+    [Tooltip("Degrees per second the head can turn.")]
+    [SerializeField, Min(1f)] float turnSpeed = 120f;
+    [SerializeField, Range(0f, 80f)] float maxPitch = 30f;
+    [SerializeField] float range = 15f;
+
+    void Start()
+    {
+        if (target == null)
+        {
+            GameObject p = GameObject.FindWithTag("Player");
+            if (p != null) target = p.transform;
+        }
+    }
+
+    void Update()
+    {
+        if (target == null) return;
+
+        Vector3 toTarget = target.position - transform.position;
+        if (toTarget.sqrMagnitude > range * range) return;   // too far: stay where we are
+
+        // The rotation that would make our forward axis point along toTarget.
+        Quaternion wanted = Quaternion.LookRotation(toTarget, Vector3.up);
+
+        // Limit how far up or down the barrel may tilt.
+        Vector3 euler = wanted.eulerAngles;
+        float pitch = Mathf.DeltaAngle(0f, euler.x);            // turn 0..360 into -180..180
+        euler.x = Mathf.Clamp(pitch, -maxPitch, maxPitch);
+        wanted = Quaternion.Euler(euler.x, euler.y, 0f);
+
+        // Turn toward it at a fixed speed.
+        transform.rotation = Quaternion.RotateTowards(transform.rotation, wanted, turnSpeed * Time.deltaTime);
+    }
+
+    public bool IsAimedAtTarget(float toleranceDegrees = 3f)
+    {
+        if (target == null) return false;
+        return Vector3.Angle(transform.forward, target.position - transform.position) <= toleranceDegrees;
+    }
+}
+```
+</Script>
+
+Walk around the turret: the head tracks you at a steady turning speed, and won't tip its barrel more than 30° up or down.
+
+## <span class="sec-tag">Line by line</span>The moves explained
+
+### MoveTowards: steady and exact
+
+`Vector3.MoveTowards(current, goal, maxStep)` returns a point at most `maxStep` metres closer to `goal`, and never overshoots. With `maxStep = speed * Time.deltaTime`, that's an exact speed in metres per second, and once it arrives, the result is *exactly* `goal`. That's why the platform can safely test `transform.position == goal` (Unity's `==` on vectors also allows a tiny rounding difference). Use it for anything mechanical: lifts, platforms, conveyor items.
+
+### SmoothDamp: like a spring
+
+`Vector3.SmoothDamp(current, goal, ref velocity, smoothTime)` moves toward the goal with acceleration and deceleration, like a well-damped spring. It needs to remember its speed between frames, so you give it a field it can write to with `ref`. Use it for doors, cameras, UI panels and anything that should *feel* soft. `smoothTime` is about how long it takes; the motion never jolts even when the goal changes mid-way.
+
+### Lerp: blend by a fraction
+
+`Vector3.Lerp(a, b, t)` gives the point a fraction `t` of the way from `a` to `b`: `t = 0` is `a`, `0.5` is halfway, `1` is `b`. Used properly, you keep `a` and `b` fixed and move `t` from 0 to 1 over a set time, which gives an exact duration:
+
+```csharp
+elapsed += Time.deltaTime;
+float t = Mathf.Clamp01(elapsed / duration);
+transform.position = Vector3.Lerp(start, end, t);
+```
+
+Many tutorials write `transform.position = Vector3.Lerp(transform.position, goal, 5f * Time.deltaTime)` instead. That moves a *fraction of the remaining distance* every frame: fast at first, slower and slower, never quite arriving (the orange curve). It's fine for a quick smoothing effect, but its feel changes slightly with frame rate, and code waiting for it to "arrive" waits forever. Prefer SmoothDamp for that job.
+
+### Rotations are quaternions
+
+A `Quaternion` stores a rotation in four numbers (`x, y, z, w`) that are **not** angles. Never set them by hand. Build rotations with:
+
+| Code | Gives |
+|---|---|
+| `Quaternion.Euler(x, y, z)` | A rotation from angles in degrees, like the Inspector |
+| `Quaternion.LookRotation(dir, up)` | The rotation that faces `dir` |
+| `Quaternion.AngleAxis(angle, axis)` | Turn `angle` degrees around `axis` |
+| `a * b` | Rotation `b` followed by `a` (order matters) |
+| `q * v` | Vector `v` turned by rotation `q` |
+| `Quaternion.RotateTowards(a, b, maxDegrees)` | Like MoveTowards, for rotations |
+| `Quaternion.Slerp(a, b, t)` | Like Lerp, for rotations |
+
+Why not just store three angles? Angles can get stuck when one axis lines up with another (gimbal lock) and blending between them takes odd paths. Quaternions don't have those problems. You still see and type Euler angles in the Inspector; Unity converts for you.
+
+<Callout kind="warn" title="eulerAngles come back in 0 to 360">
+`transform.eulerAngles` gives angles between 0 and 360, so a slight downward tilt reads `355`, not `-5`. And the same rotation can come back as different combinations of three angles. That's why `TurretAim` uses `Mathf.DeltaAngle(0, x)` to get a -180 to 180 value before clamping. Read angles from a quaternion only when you must; keep your own `float pitch` and `float yaw` when you need to limit them, as the first-person look in lesson 2-2 does.
+</Callout>
+
+### Gizmos
+
+`OnDrawGizmos` is called by the editor, not the game, to draw helpers in the Scene view: lines, spheres, cubes. `OnDrawGizmosSelected` only draws while the object is selected. They never show in a build, so use them freely.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| "Cannot modify the return value of Transform.position because it is not a variable" | Changing one part of a struct copy | Copy to a local `Vector3`, change it, assign it back |
+| The object moves along the world's axes instead of its own | Using `Vector3.forward` (world) instead of `transform.forward` (its own) | Use `transform.forward`, or `Translate` in `Space.Self` |
+| A child flies off when its parent moves | Script writes `position` (world) for something that should move with its parent | Write `localPosition` |
+| A Lerp-moved object never "arrives" | Lerping by a fraction of the remaining distance | Lerp with `t` going 0 → 1, or use MoveTowards or SmoothDamp |
+| Rotation jumps or flips when an angle passes 180 | Doing maths on `eulerAngles`, which wrap at 360 | Keep your own angles, or use `Mathf.DeltaAngle` |
+| A turret aims slightly above or below the player | Aiming at the player's feet (their pivot) | Aim at `target.position + Vector3.up * 1.2f`, the chest |
+| The platform stutters with a moving player on it | The player and platform update in different orders | Lesson 2-4 carries the player properly |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'You want the direction from an enemy to the player, as length 1. Which is right?', o:['(enemy.position - player.position).normalized','(player.position - enemy.position).normalized','player.position.normalized','Vector3.Distance(enemy.position, player.position)'], a:1, w:'b - a points from a to b, so player minus enemy points at the player. normalized makes its length 1.'},
+  {q:'Which method moves at an exact speed and stops exactly on the target?', o:['Vector3.Lerp with Time.deltaTime as t','Vector3.MoveTowards','Vector3.SmoothDamp','Vector3.Slerp'], a:1, w:'MoveTowards never moves more than its maximum step and never overshoots, so it gives a constant speed and lands exactly.'},
+  {q:'Why does SmoothDamp take a velocity with ref?', o:['To make it faster','It needs to remember its speed between frames to keep the motion smooth','It is how C# passes vectors','So the result is normalized'], a:1, w:'SmoothDamp works like a spring with momentum. It stores the current speed in your field and reads it back next frame.'},
+  {q:'Vector3.Dot(transform.forward, toPlayer.normalized) is about -1. Where is the player?', o:['Straight ahead','Directly to the right','Directly behind','Directly above'], a:2, w:'For two length-1 directions, the dot product is 1 when they match, 0 at right angles and -1 when they point opposite ways.'},
+  {q:'A child cube shows position 0, 2, 0 in the Inspector, and its parent is at 5, 0, 0 with no rotation or scale. Where is the cube in the world?', o:['0, 2, 0','5, 0, 0','5, 2, 0','-5, 2, 0'], a:2, w:'The Inspector shows local values. With an unrotated, unscaled parent, world position = parent position + local position.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Exact-time lift
+
+Change `MovingPlatform` so each leg takes a set number of seconds, however long it is, and eases in and out. Use `Lerp` with a smoothed `t`.
+
+<details>
+<summary>Show a solution</summary>
+
+Remember where the leg started and how long it's been going. `Mathf.SmoothStep(0, 1, t)` turns a straight 0 → 1 into an S-shaped ease.
+
+```csharp
+[SerializeField, Min(0.1f)] float secondsPerLeg = 3f;
+Vector3 legStart;
+float legElapsed;
+
+void Update()
+{
+    if (waypoints.Length < 2 || Time.time < waitUntil) return;
+
+    legElapsed += Time.deltaTime;
+    float t = Mathf.Clamp01(legElapsed / secondsPerLeg);
+    transform.position = Vector3.Lerp(legStart, waypoints[target].position, Mathf.SmoothStep(0f, 1f, t));
+
+    if (t >= 1f)
+    {
+        waitUntil = Time.time + waitSeconds;
+        legStart = waypoints[target].position;
+        legElapsed = 0f;
+        ChooseNextTarget();
+    }
+}
+```
+
+Set `legStart = transform.position` in `Start` after placing the platform on the first waypoint.
+</details>
+
+### 2. Only open from the front
+
+Make the door open only when the player approaches from the side its blue (forward) axis points to.
+
+<details>
+<summary>Show a solution</summary>
+
+Use a dot product between the door's forward direction and the direction to the player:
+
+```csharp
+Vector3 toPlayer = player.position - transform.parent.position;
+bool inFront = Vector3.Dot(transform.parent.forward, toPlayer) > 0f;
+IsOpen = inFront && toPlayer.magnitude < openDistance;
+```
+
+The dot product is positive when the player is on the forward side and negative behind. You don't need to normalise here because only the sign matters. Rotate `DoorHinge` to choose which side opens.
+</details>
+
+### 3. A lazy security camera
+
+Make a camera head that sweeps left and right through 90° when it can't see the player, and snaps to tracking with `TurretAim` when the player comes within range.
+
+<details>
+<summary>Show a solution</summary>
+
+Sweep with a sine wave around a starting yaw, and hand over to the aim code when in range. `Mathf.Sin` gives -1 to 1, so multiplying by 45 sweeps 45° each way.
+
+```csharp
+[SerializeField] float sweepDegrees = 45f;
+[SerializeField] float sweepSpeed = 0.3f;   // sweeps per second
+float baseYaw;
+
+void Awake() { baseYaw = transform.eulerAngles.y; }
+
+// at the top of Update, in place of the early return when out of range:
+if (target == null || (target.position - transform.position).sqrMagnitude > range * range)
+{
+    float yaw = baseYaw + Mathf.Sin(Time.time * sweepSpeed * 2f * Mathf.PI) * sweepDegrees;
+    transform.rotation = Quaternion.RotateTowards(transform.rotation, Quaternion.Euler(10f, yaw, 0f), turnSpeed * Time.deltaTime);
+    return;
+}
+```
+
+Using `RotateTowards` for the sweep too means the head turns back smoothly when the player leaves, instead of snapping to the sweep position. Lesson 4-3 adds a proper sight check, so walls hide you.
+</details>

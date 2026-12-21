@@ -1,0 +1,343 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "The editor: scenes, GameObjects and components"
+world: b
+module: b2
+meta: about 60 minutes · after lesson 1-1 · 2 scripts · 5-question quiz · 3 exercises
+lede: "You'll learn the five windows you'll use every day, move around the Scene view quickly, and see what a GameObject really is: an empty container that gets all of its behaviour from components. Then you'll build a small furnished room from primitives, organised with parents and empty objects, and write two small scripts that switch a lamp on and off and report what the room is made of."
+video: j48LtUkZRjU
+videoNote: "Brackeys' classic first episode builds a small scene from cubes and explains the Scene view, Hierarchy and Inspector as it goes. It uses an older editor, so a few menus look different, but every idea in it still holds."
+more:
+  - XPV87KmhVuA
+next:
+  href: lessons/first-script/
+  label: "Next: your first script and the game loop"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Objects, components and a tree
+
+<Fig name="b2-editor" wide caption="<b>Left:</b> the Hierarchy shows a scene as a tree. A child follows its parent, so moving <code>Table</code> moves its top and legs too. <b>Middle:</b> a GameObject does nothing by itself; its components give it a position, a shape, a look, a solid body and your own behaviour. <b>Right:</b> the few things every GameObject has besides components." />
+
+Everything in a Unity game follows one simple model, and once you see it, the editor makes sense:
+
+- A **scene** is one level or screen of your game, saved as a `.unity` file. It holds a list of GameObjects.
+- A **GameObject** is an empty container with a name. On its own it can't be seen, can't move and does nothing.
+- **Components** are the parts you put in the container. A `Mesh Renderer` makes it visible, a `Collider` makes it solid, a `Light` makes it shine, and your own scripts are components too.
+- Every GameObject has exactly one **Transform** component, which you can't remove: its position, rotation and scale. Transforms are also what link GameObjects into a **parent and child tree**.
+
+So "a table" isn't a special kind of object. It's a GameObject called `Table` whose children are shaped like a top and four legs. A "player" is a GameObject with a body, a collider and a movement script. Building a game is mostly choosing components and arranging GameObjects.
+
+## <span class="sec-tag">Step 1</span>The five windows
+
+Open the project from lesson 1-1, or make a new **Universal 3D** project. You'll see these windows in the default layout:
+
+| Window | What it shows | You use it to |
+|---|---|---|
+| **Scene** | The level, seen from a free camera | Place, move and look at things while you build |
+| **Game** | The level, seen through the game's camera | See what the player will see; it runs when you press Play |
+| **Hierarchy** | Every GameObject in the open scene, as a tree | Select, rename, reorder and parent objects |
+| **Inspector** | The components of whatever is selected | Change settings, add and remove components |
+| **Project** | The files in your `Assets` folder | Organise models, materials, scripts, scenes and prefabs |
+
+The **Console** sits behind the Project window as a tab. It shows messages and errors from your scripts (lesson 1-10 goes deep into it).
+
+<Callout kind="tip" title="Make your own layout">
+Drag any window by its tab to dock it somewhere else. A good layout for this course puts Scene and Game side by side, so you see both while playing. Save it with **Window → Layouts → Save Layout**. If you ever lose a window, it's under **Window → General**, and **Window → Layouts → Default** puts everything back.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Moving around the Scene view
+
+Getting around the Scene view quickly saves you hours. Learn these now:
+
+<Steps title="Scene view navigation">
+
+1. Select any object in the Hierarchy, move the mouse over the Scene view and press **F** to frame it (the view flies to it). Double-clicking an object in the Hierarchy does the same.
+2. Hold the **right mouse button** in the Scene view to look around. While holding it, use **W A S D** to fly, **Q** and **E** to go down and up, and **Shift** to go faster. The scroll wheel changes the flying speed while you hold the button.
+3. **Alt + left drag** orbits around the point you framed. **Alt + right drag** or the scroll wheel zooms. **Middle drag** pans.
+4. Click the axis arrows of the **gizmo** in the Scene view's top right to look straight down an axis; click the cube in its middle to switch between perspective and an orthographic (flat) view. Top-down orthographic is handy for laying out rooms.
+
+</Steps>
+
+The tool keys work on the selected object. They're the same in every Unity version:
+
+| Key | Tool | Use |
+|---|---|---|
+| **Q** | View (hand) | Drag to pan; nothing gets moved by accident |
+| **W** | Move | Drag an arrow to move along one axis, a square to move on a plane |
+| **E** | Rotate | Drag a ring to turn around that axis |
+| **R** | Scale | Drag a handle to stretch; the centre cube scales evenly |
+| **T** | Rect | Resize flat things like UI and sprites by their edges |
+| **Y** | Transform | Move, rotate and scale handles together |
+
+Two toggles in the Scene view toolbar change how the tools behave. **Pivot / Center** chooses whether handles sit at the object's own pivot or at the middle of its bounds. **Local / Global** chooses whether arrows follow the object's own axes or the world's. When a rotated object refuses to move "forward", switch to **Local**.
+
+<Callout kind="unity" title="Snapping">
+Hold **Ctrl** (Cmd on macOS) while dragging to snap to the grid; the step size is under the grid button in the Scene toolbar. Hold **V** and drag from one corner of a mesh to another object's corner to snap them together exactly. This is the fastest way to line up walls.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Build a room
+
+Now use all of that to build a small room. Every object here is made from **primitives**, the simple shapes Unity can create for you.
+
+<Steps title="A room from primitives">
+
+1. **File → New Scene**, choose **Basic (URP)** and save it as `Assets/Scenes/Room.unity`. It starts with a camera and a light.
+2. **GameObject → Create Empty** (or **Ctrl+Shift+N**). Name it `Level`. In its Transform, right-click the component header and choose **Reset**, so it sits at `0, 0, 0` with no rotation and scale `1`.
+3. **GameObject → 3D Object → Plane** and drag it onto `Level` in the Hierarchy so it becomes a child. Name it `Floor` and set its scale to `1, 1, 1`. A plane is 10 × 10 metres.
+4. Create a **Cube** named `Wall_N` as a child of `Level`. Set position `0, 1.5, 5` and scale `10, 3, 0.2`. Duplicate it with **Ctrl+D**, rename the copy `Wall_S` and set its Z position to `-5`. Make `Wall_E` and `Wall_W` the same way, with scale `0.2, 3, 10` and X positions of `5` and `-5`.
+5. Make an empty child of `Level` named `Walls` and drag the four walls into it. Fold it closed with its arrow. The Hierarchy is now tidy, and you can hide all walls at once.
+6. Make the table: an empty called `Table` at `0, 0, 0`. Give it a cube child `Top` at `0, 0.75, 0` with scale `1.6, 0.08, 0.9`, and a cube child `Leg` at `0.7, 0.36, 0.35` with scale `0.08, 0.72, 0.08`. Duplicate the leg three times and move the copies to the other corners by flipping the signs of X and Z.
+7. Now select `Table` and move it with **W**. The top and the legs come along. Rotate it with **E**: they all turn around the table's pivot. That's the parent and child tree at work.
+8. Make a lamp: an empty `Lamp` at `-3, 0, 3`, with a **Cylinder** child `Pole` (scale `0.08, 1, 0.08`, position `0, 1, 0`) and a **Light → Point Light** child `Bulb` at `0, 2.1, 0` with **Range** 6 and a warm colour.
+9. Save the scene (**Ctrl+S**). The title bar shows an asterisk while there are unsaved changes.
+
+</Steps>
+
+<Callout kind="warn" title="Changes made in Play mode are thrown away">
+While the game is running, you can change anything in the Inspector and see it immediately. When you stop, every change goes back. This is on purpose, so you can experiment safely, but it catches everyone once. Tint the editor while playing so you always notice: **Edit → Preferences → Colors → Playmode tint** (pick a soft colour). To keep a value you tuned in Play mode, right-click the component header, **Copy Component**, stop, then **Paste Component Values**.
+</Callout>
+
+## <span class="sec-tag">Step 4</span>Components, tags and layers
+
+Select `Top` and look at its Inspector. You'll see four components: **Transform**, **Mesh Filter** (the shape: *Cube*), **Mesh Renderer** (how to draw it, with which material) and **Box Collider** (its solid shape for physics). Try this:
+
+- Untick **Mesh Renderer**. The top becomes invisible, but you can still bump into it in Play mode, because the collider is still there.
+- Tick it again and remove the **Box Collider** (the ⋮ menu → **Remove Component**). Now it's visible but ghostly: things fall through it. Press **Ctrl+Z** to undo.
+- Press **Add Component** and type `Rigidbody`. Press Play: the top falls through the legs onto the floor. Undo it again.
+
+This is the whole idea: behaviour comes from which components you combine.
+
+At the top of the Inspector are three more things every GameObject has:
+
+- The **active** checkbox next to the name. An inactive object and all its children are switched off completely: not drawn, not colliding, no scripts running.
+- A **Tag**, one short label for finding objects by kind (`Player`, `Enemy`, `Respawn`). Add your own with **Tag → Add Tag…**.
+- A **Layer**, one of 32. Layers decide what collides with what, what a camera draws and what a raycast can hit. You'll use them from lesson 1-6 on.
+- The **Static** checkbox, for objects that will never move, such as walls. Unity can then bake their lighting and draw them more cheaply.
+
+Give the lamp's `Bulb` the tag `Lamp` now: **Tag → Add Tag…**, press **+**, type `Lamp`, then select `Bulb` again and choose it. Tick **Static** on `Level`, and answer **Yes, change children** when asked.
+
+## <span class="sec-tag">Step 5</span>Two scripts that use the tree
+
+Scripts are components too. These two show the model from the code side: finding objects, switching them on and off, and walking through children and components.
+
+Create a folder `Assets/Scripts` if you don't have one. Right-click it, **Create → MonoBehaviour Script**, name it `LampSwitch` and replace its contents:
+
+<Script file="LampSwitch.cs" on="an empty GameObject called Switches">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+// Press L to switch every object tagged "Lamp" on or off.
+public class LampSwitch : MonoBehaviour
+{
+    [SerializeField] string lampTag = "Lamp";
+
+    GameObject[] lamps;
+    bool lampsOn = true;
+
+    void Start()
+    {
+        // Find them once, not every frame: searching the scene is slow.
+        lamps = GameObject.FindGameObjectsWithTag(lampTag);
+        Debug.Log($"Found {lamps.Length} lamp(s)");
+    }
+
+    void Update()
+    {
+        if (Keyboard.current == null || !Keyboard.current.lKey.wasPressedThisFrame) return;
+
+        lampsOn = !lampsOn;
+        foreach (GameObject lamp in lamps)
+        {
+            lamp.SetActive(lampsOn);
+        }
+    }
+}
+```
+</Script>
+
+Make an empty GameObject `Switches`, drag `LampSwitch` from the Project window onto it, and press Play. Press **L** in the Game view (click it first so it has keyboard focus). The bulb switches off and on.
+
+The second script reports what an object is made of. It runs from the Inspector, without pressing Play:
+
+<Script file="RoomReport.cs" on="any GameObject, such as Level or Table">
+```csharp
+using System.Text;
+using UnityEngine;
+
+// Right-click the component header and choose "Print report" to list every
+// object under this one, with its components, indented like the Hierarchy.
+public class RoomReport : MonoBehaviour
+{
+    [ContextMenu("Print report")]
+    void PrintReport()
+    {
+        var text = new StringBuilder();
+        Describe(transform, 0, text);
+        Debug.Log(text.ToString());
+    }
+
+    static void Describe(Transform t, int depth, StringBuilder text)
+    {
+        text.Append(new string(' ', depth * 2)).Append(t.name).Append(':');
+        foreach (Component c in t.GetComponents<Component>())
+        {
+            text.Append(' ').Append(c.GetType().Name);
+        }
+        if (!t.gameObject.activeSelf) text.Append("  (inactive)");
+        text.AppendLine();
+
+        // A Transform can be looped over: it gives you its direct children.
+        foreach (Transform child in t)
+        {
+            Describe(child, depth + 1, text);
+        }
+    }
+}
+```
+</Script>
+
+Add it to `Level`, then right-click the **Room Report** header and choose **Print report**. The Console shows a line per object, for example `Top: Transform MeshFilter MeshRenderer BoxCollider`. Click the message to see the whole report at the bottom of the Console.
+
+## <span class="sec-tag">Line by line</span>What the scripts show
+
+### Every script is a component
+
+Both classes inherit from `MonoBehaviour`, which is what makes them components you can add to a GameObject. Inside one, `transform` and `gameObject` are always available: the Transform and the GameObject this component sits on. Lesson 1-3 covers `MonoBehaviour` properly.
+
+### Finding objects
+
+`GameObject.FindGameObjectsWithTag` searches the whole scene for active objects with a tag and gives back an array. It's fine in `Start`, once, but too slow to call every frame. Note that it can't find objects that are already inactive, which is why the script keeps the array it found at the start instead of searching again after switching lamps off.
+
+### SetActive and activeSelf
+
+`SetActive(false)` switches a GameObject and all its children off. `activeSelf` tells you the object's own checkbox; `activeInHierarchy` tells you whether it's actually running, which is false when any parent is off.
+
+### Walking the tree
+
+A `Transform` knows its `parent` and its children. `foreach (Transform child in t)` visits the direct children; calling `Describe` again for each one (recursion) reaches every level. `GetComponents<Component>()` returns every component on one object, and `GetType().Name` gives the class name, such as `BoxCollider`.
+
+### ContextMenu
+
+`[ContextMenu("Print report")]` adds an item to the component's ⋮ menu in the Inspector that calls the method, in the editor, without playing. It's a quick way to make little editor tools.
+
+<Callout kind="core" title="Names are for people">
+Code can find objects by name with `GameObject.Find("Table")`, but avoid it: rename the object and the code silently breaks, and it searches the whole scene. Prefer references you drag into a serialized field in the Inspector (lesson 1-3), then tags, then names as a last resort.
+</Callout>
+
+## <span class="sec-tag">Keep it tidy</span>Organising a project
+
+A project of a few hundred files is hard to work in unless you set a few habits now:
+
+- In the **Project** window, keep top-level folders by kind: `Scenes`, `Scripts`, `Materials`, `Models`, `Prefabs`, `Audio`. For bigger games, group by feature instead (`Player`, `Enemies`, `UI`), each with its own subfolders.
+- In the **Hierarchy**, group with empty parents (`Level`, `Lighting`, `Enemies`, `UI`), and reset an empty's Transform before putting things under it, so children's numbers mean what they say.
+- Name things for what they are, not what they look like: `Door_Kitchen`, not `Cube (7)`.
+- Use the search boxes at the top of the Hierarchy and Project windows. Type `t:Light` in the Hierarchy search to find every object with a Light component, or `t:Material` in the Project to find every material.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| A child moved when you meant to move the parent | You had the child selected | Select the parent in the Hierarchy, or click once more on the object in the Scene view to step up through the tree |
+| A child's numbers look wrong, like scale `0.1` | Child values are relative to the parent; the parent had a scale or offset | Reset the parent's Transform before adding children, then fix the children |
+| The object moves the wrong way with the arrows | The handle is in Global mode while the object is rotated | Switch the toolbar toggle to **Local** |
+| Stretched children after rotating them | Their parent has a non-uniform scale, such as `10, 3, 0.2` | Never put children under a stretched object; give them an unscaled empty parent instead |
+| Everything you changed is gone | You were in Play mode | Turn on a Playmode tint; copy component values before stopping |
+| `FindGameObjectsWithTag` finds nothing | The tag is misspelt or the objects are inactive at the time | Check the tag in the Inspector; search while they're active |
+| "Tag: Lamp is not defined" error | The tag hasn't been added to the project | **Tag → Add Tag…** and add it |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does a new, empty GameObject have on it?', o:['Nothing at all','Only a Transform','A Transform and a Mesh Renderer','A Transform, a Collider and a Rigidbody'], a:1, w:'Every GameObject has exactly one Transform. Everything else, including being visible, comes from components you add.'},
+  {q:'You untick the Mesh Renderer on a wall. What happens in Play mode?', o:['The wall disappears and things pass through it','The wall disappears but things still bump into it','Nothing changes','The wall is deleted'], a:1, w:'The renderer only draws it. The collider is a separate component, still there and still solid.'},
+  {q:'Why should you avoid putting children under a GameObject scaled 10, 3, 0.2?', o:['Unity does not allow it','Children inherit the stretch and get distorted when rotated','It makes the scene slower to save','Children cannot have colliders there'], a:1, w:'A child is transformed by everything above it. A non-uniform scale on a parent shears rotated children. Use an unscaled empty as the parent.'},
+  {q:'Which call should you avoid inside Update?', o:['transform.Translate','gameObject.SetActive','GameObject.FindGameObjectsWithTag','Debug.Log'], a:2, w:'Searching the whole scene every frame is slow. Find once in Start or Awake and keep the result, or better, use a reference set in the Inspector.'},
+  {q:'A lamp is a child of an inactive Lamps object. Its own checkbox is ticked. What is true?', o:['activeSelf is true and activeInHierarchy is false','Both are true','Both are false','activeSelf is false and activeInHierarchy is true'], a:0, w:'activeSelf is the object\'s own checkbox. activeInHierarchy also depends on every parent, so it is false while Lamps is off.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A second room, quickly
+
+Make a second room next to the first one, with a doorway between them, using only duplication and snapping. Then hide the whole first room with one click.
+
+<details>
+<summary>Show a solution</summary>
+
+Select `Level` and press **Ctrl+D**. Move the copy 10 m along X with **W** while holding **Ctrl** (set the snap step to 1). Delete the copy's `Wall_W`, and replace the shared wall in the original with two shorter cubes that leave a 1.2 m gap: scale `0.2, 3, 4.4` at Z positions `2.8` and `-2.8`. Line the ends up with **V** vertex snapping.
+
+To hide the first room, untick the active checkbox on its `Level`. In the editor only, you can also click the eye icon to the left of `Level` in the Hierarchy: that hides it in the Scene view without switching it off in the game.
+</details>
+
+### 2. One switch for each lamp
+
+Change `LampSwitch` so that keys **1**, **2** and **3** switch the first, second and third lamp separately, and **L** still switches them all.
+
+<details>
+<summary>Show a solution</summary>
+
+Keep the array, and check the number keys. `FindGameObjectsWithTag` doesn't promise any order, so sort by name to make "first" mean something.
+
+```csharp
+void Start()
+{
+    lamps = GameObject.FindGameObjectsWithTag(lampTag);
+    System.Array.Sort(lamps, (a, b) => string.CompareOrdinal(a.name, b.name));
+}
+
+void Update()
+{
+    var kb = Keyboard.current;
+    if (kb == null) return;
+
+    if (kb.lKey.wasPressedThisFrame)
+    {
+        lampsOn = !lampsOn;
+        foreach (GameObject lamp in lamps) lamp.SetActive(lampsOn);
+    }
+    if (kb.digit1Key.wasPressedThisFrame) Toggle(0);
+    if (kb.digit2Key.wasPressedThisFrame) Toggle(1);
+    if (kb.digit3Key.wasPressedThisFrame) Toggle(2);
+}
+
+void Toggle(int index)
+{
+    if (index >= lamps.Length) return;
+    lamps[index].SetActive(!lamps[index].activeSelf);
+}
+```
+
+Name the bulbs `Bulb_1`, `Bulb_2` and `Bulb_3` so the sort puts them in the order you expect.
+</details>
+
+### 3. Count what's expensive
+
+Extend `RoomReport` so that, after the tree, it prints how many objects have a renderer, how many have a collider and how many are lights.
+
+<details>
+<summary>Show a solution</summary>
+
+`GetComponentsInChildren<T>(true)` searches the object and everything under it; `true` includes inactive objects too.
+
+```csharp
+[ContextMenu("Print report")]
+void PrintReport()
+{
+    var text = new StringBuilder();
+    Describe(transform, 0, text);
+    int renderers = GetComponentsInChildren<Renderer>(true).Length;
+    int colliders = GetComponentsInChildren<Collider>(true).Length;
+    int lights = GetComponentsInChildren<Light>(true).Length;
+    text.AppendLine($"Renderers: {renderers}, colliders: {colliders}, lights: {lights}");
+    Debug.Log(text.ToString());
+}
+```
+
+`Renderer` is the base class of `MeshRenderer`, `SkinnedMeshRenderer` and others, so asking for it counts all of them. The same works for `Collider`. Lights are worth counting because every real-time light costs drawing time, which matters in lesson 1-9.
+</details>

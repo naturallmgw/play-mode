@@ -17,7 +17,7 @@ const watch = `https://www.youtube.com/watch?v=${id}`;
   </button>
   <figcaption>
     <span class="yt-t"><a href={watch} rel="noopener" target="_blank">{v.title}</a></span>
-    <span class="yt-by">by <a href={`https://www.youtube.com/${v.handle}`} rel="noopener" target="_blank">{v.channel}</a> on YouTube</span>
+    <span class="yt-by">by {v.handle ? <a href={`https://www.youtube.com/${v.handle}`} rel="noopener" target="_blank">{v.channel}</a> : v.channel} on YouTube</span>
     {note && <span class="yt-note" set:html={note} />}
   </figcaption>
 </figure>

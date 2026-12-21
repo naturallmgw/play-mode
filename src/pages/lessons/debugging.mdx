@@ -1,0 +1,382 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Debugging and the Console"
+world: b
+module: b10
+meta: about 70 minutes · after lesson 1-9 · 3 scripts · 5-question quiz · 3 exercises
+lede: "You'll take a short script with five planted bugs, the kind every Unity developer writes in their first month, and find each one with a different tool: reading the Console, logging values, drawing in the Scene view, pausing on a breakpoint and stepping through code. Then you'll build a small on-screen overlay that shows frame rate and any values you want to watch while you play."
+video: -97lzMs839g
+videoNote: "A practical walkthrough of Unity debugging: the Console's options, Debug.Log, attaching the debugger and using breakpoints. Watch it alongside Step 4, when you first attach the debugger."
+more:
+  - GWkGNI7_2Hk
+next:
+  href: lessons/third-person-character/
+  label: "Next world: a third-person character"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Errors tell you where to look
+
+<Fig name="b10-debugging" wide caption="<b>Top:</b> an error has a message (what went wrong) and a stack trace (the chain of calls that led there, newest first). The first line naming one of <i>your</i> files is usually the place to look; double-clicking the message opens it. <b>Bottom:</b> the tools in the order to reach for them." />
+
+Every bug is a gap between what you think the code does and what it actually does. Debugging is closing that gap with evidence instead of guesses. Unity gives you good evidence, if you know where to look:
+
+- **The Console** shows every message, warning and error, with the line that caused it.
+- **Logging** shows what values really are, at the moment you care about.
+- **Drawing** in the Scene view shows where rays, directions and positions really point.
+- **The debugger** pauses the game on a line, so you can look at every variable and step through the code one line at a time.
+- **The Profiler and Frame Debugger** show what's slow and how a frame is drawn (lesson 7-1).
+
+## <span class="sec-tag">Step 1</span>Know the Console
+
+Open the Console (**Window → General → Console**, or **Ctrl+Shift+C**). Its toolbar has switches worth setting once:
+
+| Button | What it does | Suggestion |
+|---|---|---|
+| **Clear** drop-down | *Clear on Play* empties the Console each time you press Play | On; old errors from the last run only confuse |
+| **Collapse** | Shows identical messages once, with a count | On when a message repeats every frame |
+| **Error Pause** | Pauses the game the moment an error is logged | On while hunting an error: the scene freezes at the exact frame |
+| The three counters | Show or hide messages, warnings and errors | Hide messages when you only care about errors |
+| Search box | Filters messages by text | Prefix your logs, such as `[Zone]`, and search for it |
+
+Click a message to see its full text and stack trace in the lower pane. **Double-click** it to open your code editor at that line. If a log was made with a *context* object, as in `Debug.Log("hi", this)`, clicking it also highlights that object in the Hierarchy, which is invaluable when fifty enemies all run the same script.
+
+<Callout kind="tip" title="Compile errors come first">
+Red errors that appear without pressing Play, often with a line like `Assets/Scripts/Foo.cs(12,5): error CS1002: ; expected`, are **compile errors**. While any exist, Unity can't run *any* of your new code, and pressing Play gives "All compiler errors have to be fixed". The numbers in brackets are the line and column. Fix the first one first: one missing bracket can cause ten errors below it.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Meet the bugs
+
+The script below is meant to make a capture zone: while the player stands inside, points build up, and at 100 points the zone is captured. It compiles without a single warning. It also doesn't work, in five different ways.
+
+<Steps title="Set it up">
+
+1. In any scene with a player capsule tagged `Player` that has a Rigidbody and can move (lesson 1-7's ball works too), add a **Cylinder** `Zone`, scale `4, 0.05, 4`. Replace its collider with a **Box Collider**, **Is Trigger** ticked, size `1, 40, 1` (tall, so the player is inside it while standing on it).
+2. Give it a point light child for a glow. Add this script to `Zone`.
+
+</Steps>
+
+<Script file="ScoreZone.cs" on="Zone (the buggy version)">
+```csharp
+using UnityEngine;
+
+public class ScoreZone : MonoBehaviour
+{
+    [SerializeField] float pointsPerSecond = 10f;
+    [SerializeField] float pointsToCapture = 100f;
+
+    Light zoneLight;
+    float points;
+    bool playerInside;
+    bool captured;
+
+    void Awake()
+    {
+        zoneLight = GetComponentInChildren<Light>();
+    }
+
+    void OnTriggerEnter(Collision other)
+    {
+        if (other.gameObject.tag == "player") playerInside = true;
+    }
+
+    void OnTriggerExit(Collider other)
+    {
+        if (other.CompareTag("Player")) playerInside = false;
+    }
+
+    void Update()
+    {
+        if (!playerInside || captured) return;
+
+        points += pointsPerSecond;
+        int percent = (int)points / (int)pointsToCapture * 100;
+        zoneLight.intensity = percent / 25f;
+
+        if (points == pointsToCapture)
+        {
+            captured = true;
+            Debug.Log("Zone captured!");
+        }
+    }
+
+    void OnGUI()
+    {
+        GUI.Label(new Rect(20, 20, 300, 30), $"Zone: {points:0} / {pointsToCapture}");
+    }
+}
+```
+</Script>
+
+Press Play and walk onto the zone. Nothing happens: the label stays at 0. Time to investigate, one tool at a time. Try to spot the bugs yourself before reading each step.
+
+## <span class="sec-tag">Step 3</span>Log it: is the code even running?
+
+The first question is always "does this code run at all?". Add a log at the very top of `OnTriggerEnter`, and one in `Update`:
+
+```csharp
+void OnTriggerEnter(Collision other)
+{
+    Debug.Log($"[Zone] Enter: {other.gameObject.name}", this);
+    ...
+}
+```
+
+Play again. No `[Zone] Enter` message ever appears. So the method is never called. Check its name and parameter against the messages table in lesson 1-6: `OnTriggerEnter` takes a **`Collider`**, not a `Collision`. Unity finds these methods by name *and* signature, and silently ignores one that doesn't match. **Bug 1.**
+
+Fix it to `OnTriggerEnter(Collider other)` and change the log to `other.name`. Now the log appears when you step on the zone, but the points still don't move. Log the tag:
+
+```csharp
+Debug.Log($"[Zone] Enter: {other.name}, tag '{other.tag}'", this);
+```
+
+It prints `tag 'Player'`, and the code compares with `"player"`. Tags are case-sensitive. **Bug 2.** Use `other.CompareTag("Player")`, which is faster and also *warns you* in the Console if the tag doesn't exist at all, instead of quietly comparing strings.
+
+## <span class="sec-tag">Step 4</span>Stop it: pause on a breakpoint
+
+Now the label counts up, but far too fast: it jumps past 100 in under two seconds, and the zone is never reported as captured. Logging every frame would flood the Console. This is the moment for the **debugger**, which pauses the game on a line so you can inspect everything.
+
+<Steps title="Attach the debugger">
+
+1. Make sure your code editor has Unity support: **Visual Studio** with the *Game development with Unity* workload, **JetBrains Rider**, or **VS Code** with the *Unity* extension. Set it under **Edit → Preferences → External Tools**.
+2. In Unity, click the small bug icon at the bottom right of the editor and choose **Switch to debug mode** (Unity runs a little slower in this mode, so switch back when done).
+3. In your editor, click in the margin left of the line `points += pointsPerSecond;` to set a **breakpoint** (a red dot).
+4. Attach: in Visual Studio, **Debug → Attach Unity Debugger** (or the **Attach to Unity** button); in Rider, the **Attach to Unity Editor** run configuration; in VS Code, **Run and Debug → Attach to Unity**.
+5. Press Play in Unity and walk onto the zone. The game freezes, and your editor highlights the line.
+
+</Steps>
+
+While paused, hover over any variable to see its value, or open the **Locals** and **Watch** windows. **Step Over** (F10 in Visual Studio) runs one line. Step once and look at `points`: it went from 0 to 10 in a single frame. Ten points per *frame*, not per second, so at 60 frames a second the zone fills six times too fast. **Bug 3**: the missing `* Time.deltaTime`.
+
+Step on to the `percent` line and look at `percent` after it runs: `0`, even with `points` at 50. In C#, dividing an `int` by an `int` gives an `int`, throwing away the fraction: `50 / 100` is `0`, and `0 * 100` is still `0`. **Bug 4.** Divide as floats: `Mathf.RoundToInt(points / pointsToCapture * 100f)`.
+
+<Callout kind="tip" title="Conditional breakpoints">
+Right-click a breakpoint to give it a **condition**, such as `points > 90`, so it only stops when that's true. On a line inside a loop over a hundred enemies, add `name == "Enemy (37)"`. Remove breakpoints, or detach (**Stop Debugging**), before carrying on normally; a forgotten breakpoint looks exactly like the game freezing.
+</Callout>
+
+## <span class="sec-tag">Step 5</span>The last one: equality
+
+With those fixed, the label climbs steadily to 100 and beyond, but "Zone captured!" never appears. Set a conditional breakpoint on the `if` with `points > 95` and step: `points` goes `99.83`, then `100.0012`. It never *equals* exactly 100. Adding `10 × 0.0167` each frame lands somewhere near 100, not on it, and floating-point numbers can't represent most fractions exactly anyway. **Bug 5.** Compare with `>=`, never `==`, for anything that accumulates.
+
+Here's the script with all five fixed:
+
+<Script file="ScoreZone.cs" on="Zone (fixed)">
+```csharp
+using UnityEngine;
+
+public class ScoreZone : MonoBehaviour
+{
+    [SerializeField] float pointsPerSecond = 10f;
+    [SerializeField] float pointsToCapture = 100f;
+
+    Light zoneLight;
+    float points;
+    bool playerInside;
+    bool captured;
+
+    public float Progress => Mathf.Clamp01(points / pointsToCapture);   // 0..1
+
+    void Awake()
+    {
+        zoneLight = GetComponentInChildren<Light>();
+        Debug.Assert(zoneLight != null, "ScoreZone needs a Light child", this);
+    }
+
+    void OnTriggerEnter(Collider other)                                  // 1. Collider, not Collision
+    {
+        if (other.CompareTag("Player")) playerInside = true;             // 2. right tag, checked safely
+    }
+
+    void OnTriggerExit(Collider other)
+    {
+        if (other.CompareTag("Player")) playerInside = false;
+    }
+
+    void Update()
+    {
+        if (!playerInside || captured) return;
+
+        points += pointsPerSecond * Time.deltaTime;                      // 3. per second
+        int percent = Mathf.RoundToInt(Progress * 100f);                 // 4. float division
+        if (zoneLight != null) zoneLight.intensity = percent / 25f;
+
+        if (points >= pointsToCapture)                                   // 5. never == on floats
+        {
+            points = pointsToCapture;
+            captured = true;
+            Debug.Log("Zone captured!", this);
+        }
+    }
+
+    void OnGUI()
+    {
+        GUI.Label(new Rect(20, 20, 300, 30), $"Zone: {Progress:P0}{(captured ? " captured" : "")}");
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 6</span>See it: draw and watch
+
+Some bugs are about *where*: a ray that misses, a direction that points the wrong way. Logging three numbers of a vector rarely helps; drawing it does. `Debug.DrawRay` and `Debug.DrawLine` draw lines in the Scene view (and in the Game view if its **Gizmos** button is on) for one frame or for a set time.
+
+And some values you want to watch all the time while you play. This overlay shows the frame rate and any value any script hands it, and **F3** toggles it:
+
+<Script file="DebugOverlay.cs" on="an empty GameObject called Debug">
+```csharp
+using System.Collections.Generic;
+using System.Text;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class DebugOverlay : MonoBehaviour
+{
+    static readonly Dictionary<string, string> watches = new Dictionary<string, string>();
+
+    [SerializeField] bool visible = true;
+
+    float smoothedFrameTime;
+    readonly StringBuilder text = new StringBuilder();
+
+    // Any script can call DebugOverlay.Watch("Speed", speed) every frame.
+    // Only in the editor and development builds: the call vanishes from release builds.
+    [System.Diagnostics.Conditional("UNITY_EDITOR"), System.Diagnostics.Conditional("DEVELOPMENT_BUILD")]
+    public static void Watch(string label, object value)
+    {
+        watches[label] = value != null ? value.ToString() : "null";
+    }
+
+    void Update()
+    {
+        // unscaledDeltaTime ignores pausing and slow motion: real time between frames.
+        smoothedFrameTime = Mathf.Lerp(smoothedFrameTime, Time.unscaledDeltaTime, 0.05f);
+
+        if (Keyboard.current != null && Keyboard.current.f3Key.wasPressedThisFrame) visible = !visible;
+    }
+
+    void OnGUI()
+    {
+        if (!visible) return;
+
+        text.Clear();
+        float ms = smoothedFrameTime * 1000f;
+        text.AppendLine($"{1f / Mathf.Max(smoothedFrameTime, 0.0001f):0} fps ({ms:0.0} ms)");
+        foreach (var pair in watches) text.AppendLine($"{pair.Key}: {pair.Value}");
+
+        GUI.Label(new Rect(Screen.width - 260, 10, 250, 20 + watches.Count * 20), text.ToString());
+    }
+}
+```
+</Script>
+
+Add `DebugOverlay.Watch("Zone", $"{Progress:P0} inside={playerInside}");` to the end of `ScoreZone.Update`, and the zone's state sits in the corner while you play. Because of the `[Conditional]` attributes, the compiler removes every `Watch` call from release builds, so you can leave them in your code.
+
+## <span class="sec-tag">Line by line</span>Habits that prevent bugs
+
+### Logging well
+
+- Put a **prefix** in each script's logs (`[Zone]`) so you can search for them.
+- Pass **`this`** as the context: clicking the message selects the object.
+- Use **`LogWarning`** for "this is odd but I can carry on" and **`LogError`** for "this is broken". With **Error Pause** on, errors freeze the game right there.
+- **Remove** logs from `Update` when you're done. `Debug.Log` is slow (it builds a stack trace every call) and runs in builds too.
+
+### Asserting
+
+`Debug.Assert(condition, message, this)` logs an error when the condition is false. Put assertions where you *assume* something, like "this object has a Light child". When the assumption breaks, months later, you get a clear message at the cause instead of a `NullReferenceException` three scripts away. Assertions are removed from release builds.
+
+### NullReferenceException
+
+The most common error in Unity. It means you used something that's `null`: a field you never set in the Inspector, a `GetComponent` that found nothing, a `Find` with a typo, or an object that was destroyed. Double-click the error, look at the line, and ask of each `.` on it: "could the thing before this dot be null?". Assign it in the Inspector, add the missing component, or check for `null` before using it.
+
+### Unity's fake null
+
+A destroyed Unity object isn't really `null` in C#, but Unity's `==` says it is. So `if (enemy == null)` works for destroyed objects, but the C# shortcuts `enemy?.TakeDamage()` and `enemy ?? other` don't use Unity's check, and can call into a destroyed object. For Unity objects, write the `== null` check out in full.
+
+### Silent failures
+
+The hardest bugs don't make errors: a misspelt message method (`Update` written as `update`, `OnTriggerEnter` with the wrong parameter), a tag in the wrong case, a disabled component, a wrong layer. When "nothing happens", log at the very top of the method to check it runs at all, then work forward.
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Breakpoint shows a hollow circle and never stops | The debugger isn't attached, or Unity isn't in debug mode | Attach from your editor; switch Unity to debug mode (bug icon, bottom right) |
+| Unity freezes completely | Stopped at a breakpoint, or an infinite loop | Check your code editor; if it's a loop, stop the debugger and fix the loop's exit condition |
+| The Console is flooded | A log in `Update` | Turn on **Collapse**, or log only when something changes |
+| An error only happens in the built game | Code that only works in the editor (`UnityEditor` namespace, editor-only paths) | Make a **Development Build** with **Script Debugging** on, and attach the debugger to it |
+| "The referenced script on this Behaviour is missing" | A script file was renamed or deleted while still on an object | Add the right script again, or remove the empty component |
+| `MissingReferenceException` | You used an object after it was destroyed | Check `if (thing != null)` (Unity's check) before using it, or remove it from your lists when it's destroyed |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'A stack trace lists five lines. Which one usually tells you where to start looking?', o:['The last line','The first line that names one of your own scripts','Any line from UnityEngine','The line with the longest file path'], a:1, w:'Stack traces list the most recent call first. The first frame in your code is where your code did the thing that failed.'},
+  {q:'void OnTriggerEnter(Collision other) compiles. What happens when the player walks into the trigger?', o:['It runs normally','Unity logs an error','Nothing: Unity only calls OnTriggerEnter with a Collider parameter','It runs twice'], a:2, w:'Unity looks for messages by name and parameter type. A wrong signature is silently ignored.'},
+  {q:'What is (int)50f / 100 * 100 in C#?', o:['50','0','0.5','5000'], a:1, w:'50 / 100 with two ints is 0 (the fraction is dropped), and 0 * 100 is 0. Divide as floats.'},
+  {q:'Why is `if (points == 100f)` a bad check for a value that grows by deltaTime steps?', o:['== does not work on floats','The value will almost never land exactly on 100','100f is not a float','It is slower than >='], a:1, w:'Accumulated floats land near, not on, a target. Use >= (or a tolerance) for anything that accumulates.'},
+  {q:'Why do the Watch calls in DebugOverlay not slow down the release build?', o:['OnGUI does not run in builds','The [Conditional] attribute makes the compiler remove the calls unless UNITY_EDITOR or DEVELOPMENT_BUILD is defined','Dictionary is free','Unity skips static methods in builds'], a:1, w:'[Conditional("SYMBOL")] removes every call to the method when that symbol is not defined, so release builds contain no calls at all.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Show the trigger in the Scene view
+
+Draw the zone's trigger box in the Scene view: green while the player is inside, red otherwise, so you can see the zone even when its mesh is hidden.
+
+<details>
+<summary>Show a solution</summary>
+
+Gizmos draw in the object's space if you set `Gizmos.matrix`, so the box rotates and scales with the zone:
+
+```csharp
+void OnDrawGizmos()
+{
+    var box = GetComponent<BoxCollider>();
+    if (box == null) return;
+    Gizmos.matrix = transform.localToWorldMatrix;
+    Gizmos.color = playerInside ? new Color(0f, 1f, 0f, 0.3f) : new Color(1f, 0f, 0f, 0.3f);
+    Gizmos.DrawCube(box.center, box.size);
+    Gizmos.color = playerInside ? Color.green : Color.red;
+    Gizmos.DrawWireCube(box.center, box.size);
+}
+```
+
+`OnDrawGizmos` runs in the editor even outside Play mode, and `playerInside` updates live while playing.
+</details>
+
+### 2. A slow-motion key
+
+Add a key that switches between normal speed and quarter speed, to watch fast physics bugs happen. Make sure the overlay's frame-rate counter isn't fooled.
+
+<details>
+<summary>Show a solution</summary>
+
+`Time.timeScale` scales game time: 0.25 is quarter speed, 0 is paused. Physics and anything using `Time.deltaTime` slows down.
+
+```csharp
+if (Keyboard.current.f4Key.wasPressedThisFrame)
+    Time.timeScale = Mathf.Approximately(Time.timeScale, 1f) ? 0.25f : 1f;
+```
+
+The overlay already uses `Time.unscaledDeltaTime`, which ignores `timeScale`, so it still shows real frames per second. If it used `Time.deltaTime`, slow motion would make the game look four times faster than it is. Lesson 5-2 covers `timeScale` and pausing properly.
+</details>
+
+### 3. Find who's spamming
+
+A big scene logs "Out of ammo!" 300 times a second and you don't know which of forty enemies is doing it. Without a debugger, how would you find out in under a minute?
+
+<details>
+<summary>Show a solution</summary>
+
+Find the `Debug.Log("Out of ammo!")` line and add a context object and a name:
+
+```csharp
+Debug.Log($"[Gun] Out of ammo on {name}", this);
+```
+
+Turn on **Collapse** so the Console shows one entry per distinct message. Now each guilty enemy appears once with a count, and clicking an entry highlights that enemy in the Hierarchy. Using the search box with `[Gun]` hides everything else. Then fix the real problem: a message like this belongs in a check that runs once (when the ammo *becomes* zero), not every frame while it *is* zero.
+</details>

@@ -1,0 +1,340 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Prefabs, instantiating and destroying"
+world: b
+module: b5
+meta: about 70 minutes · after lesson 1-4 · 3 scripts · 5-question quiz · 3 exercises
+lede: "You'll turn a coin into a prefab, make a gold variant of it, and write a spawner that drops coins around the player for them to collect. Then you'll see why spawning and destroying hundreds of objects makes a game stutter, and fix it with an object pool, the trick every shooter uses for its bullets."
+video: JiJUo3rRwEA
+videoNote: "Unity's own walkthrough of prefabs, prefab variants and nested prefabs, with overrides and applying changes. It covers the editor side of this lesson; the code side is below."
+more:
+  - EH5epbeX3ek
+next:
+  href: lessons/physics/
+  label: "Next: physics, colliders and triggers"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>One asset, many copies
+
+<Fig name="b5-prefabs" wide caption="<b>Top:</b> a prefab is a GameObject saved as a file. Copies in a scene stay linked to it, so editing the prefab changes them all, except values a copy has overridden. A variant is a prefab based on another; a nested prefab contains others. <b>Bottom:</b> in code you make copies with <code>Instantiate</code> and remove them with <code>Destroy</code>, or reuse them from a pool." />
+
+Building a level with ten identical lamps by duplicating one in the scene works until you want to change the lamp. Then you have ten to edit. A **prefab** solves this: you save the lamp once as an asset, place as many copies (**instances**) as you like, and edit the prefab to change every one of them.
+
+Prefabs are also how code makes things during the game. A gun spawns bullets, a spawner makes enemies, a chest drops coins: in each case a script holds a reference to a prefab and calls `Instantiate` to make a copy at run time.
+
+## <span class="sec-tag">Step 1</span>Make the coin prefab
+
+<Steps title="Build a coin and save it as a prefab">
+
+1. In a new **Basic (URP)** scene, add a ground **Plane** scaled `3, 1, 3` and a player capsule tagged `Player` with a `Rigidbody` and the `Mover` script from lesson 1-1. Tick **Is Kinematic** on its Rigidbody for now (lesson 1-6 explains this).
+2. Create a **Cylinder** named `Coin`, scale `0.6, 0.05, 0.6`, rotation `90, 0, 0`, so it stands on its edge. Give it a gold-yellow material called `CoinGold`.
+3. The cylinder came with a **Capsule Collider**. Remove it and add a **Sphere Collider** instead, with **Is Trigger** ticked and **Radius** 0.6. A trigger collider doesn't block anything; it only reports when something enters it.
+4. Make a folder `Assets/Prefabs`. **Drag `Coin` from the Hierarchy into that folder.** That's it: `Coin.prefab` now exists, and the `Coin` in the Hierarchy turns blue, which means it's an instance of a prefab.
+5. Delete the `Coin` from the scene. The prefab is safe in the Project window.
+
+</Steps>
+
+Now write the coin's script and add it to the prefab: double-click `Coin.prefab` to open it in **prefab mode** (the Scene view shows only the prefab, with a blue header), add the component, and press the back arrow (**&lt;**) at the top of the Hierarchy to go back.
+
+<Script file="Coin.cs" on="the Coin prefab">
+```csharp
+using System;
+using UnityEngine;
+
+public class Coin : MonoBehaviour
+{
+    [SerializeField, Min(1)] int value = 1;
+    [SerializeField] float spinSpeed = 180f;
+    [Tooltip("Seconds before an uncollected coin disappears. 0 means never.")]
+    [SerializeField, Min(0f)] float lifetime = 10f;
+
+    public static int TotalCollected { get; private set; }
+
+    // Set by a pooling spawner. If it's empty, the coin destroys itself instead.
+    public Action<Coin> ReturnToPool { get; set; }
+
+    float despawnTime;
+
+    void OnEnable()
+    {
+        // OnEnable, not Start: a pooled coin is switched on again many times,
+        // and its timer must restart every time.
+        despawnTime = lifetime > 0f ? Time.time + lifetime : float.PositiveInfinity;
+    }
+
+    void Update()
+    {
+        transform.Rotate(0f, spinSpeed * Time.deltaTime, 0f, Space.World);
+        if (Time.time >= despawnTime) Remove();
+    }
+
+    void OnTriggerEnter(Collider other)
+    {
+        if (!other.CompareTag("Player")) return;
+
+        TotalCollected += value;
+        Debug.Log($"+{value} (total {TotalCollected})");
+        Remove();
+    }
+
+    void Remove()
+    {
+        if (ReturnToPool != null) ReturnToPool(this);
+        else Destroy(gameObject);
+    }
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 2</span>Overrides and variants
+
+Drag three coins from the Project window into the scene. Select one and change its **Value** to 5 in the Inspector: the field turns **bold** with a blue bar beside it. That's an **override**: this one copy differs from the prefab. Everything you didn't override still follows the prefab.
+
+Try the three ways to deal with an override:
+
+- **Leave it.** This coin stays worth 5, the others follow the prefab.
+- **Apply it.** Open the **Overrides** drop-down at the top of the Inspector and press **Apply All**. Now the *prefab* is worth 5, and so is every coin that hasn't overridden the value.
+- **Revert it.** Right-click the bold field, **Revert**. It goes back to the prefab's value.
+
+A **variant** is a new prefab that starts as a copy of another and keeps following it, except for what it changes. Right-click `Coin.prefab`, **Create → Prefab Variant**, name it `GoldCoin`. Open it, set **Value** to 10, scale it up a little and give it a shinier material. Now if you change the spin speed of `Coin`, the gold coin spins faster too, but it keeps its own value and look.
+
+A **nested prefab** is a prefab placed inside another. A `CoinStack` prefab can hold five `Coin`s in a column; edits to `Coin` still reach the coins inside every stack.
+
+<Callout kind="unity" title="Editing prefabs safely">
+Open a prefab (double-click it, or the **>** arrow next to an instance in the Hierarchy) to edit the original, in isolation. Changes you make to an instance in a scene are only overrides until you apply them. If an instance gets into a mess, right-click it in the Hierarchy and choose **Prefab → Revert** to start over. **Prefab → Unpack** cuts the link completely, turning it back into ordinary objects; you rarely want that.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>A spawner
+
+Make an empty GameObject `CoinSpawner` and add this script. Drag `Coin.prefab` from the Project window into its **Coin Prefab** field, and your player into **Around**.
+
+<Script file="CoinSpawner.cs" on="an empty GameObject called CoinSpawner">
+```csharp
+using System.Collections.Generic;
+using UnityEngine;
+
+public class CoinSpawner : MonoBehaviour
+{
+    [SerializeField] Coin coinPrefab;
+    [SerializeField] Transform around;
+    [SerializeField, Min(0.05f)] float secondsBetweenCoins = 0.5f;
+    [SerializeField, Min(1f)] float radius = 8f;
+    [SerializeField, Min(1)] int maxCoins = 20;
+
+    readonly List<Coin> alive = new List<Coin>();
+    float nextSpawn;
+
+    void Update()
+    {
+        // Forget coins that have been destroyed. A destroyed object compares equal to null.
+        alive.RemoveAll(c => c == null);
+
+        if (Time.time < nextSpawn || alive.Count >= maxCoins) return;
+        nextSpawn = Time.time + secondsBetweenCoins;
+
+        Vector3 centre = around != null ? around.position : transform.position;
+        Vector2 offset = Random.insideUnitCircle * radius;
+        Vector3 position = new Vector3(centre.x + offset.x, 0.6f, centre.z + offset.y);
+
+        // Instantiate copies the prefab. Because the field's type is Coin,
+        // the copy comes back as its Coin component, ready to use.
+        Coin coin = Instantiate(coinPrefab, position, Quaternion.identity, transform);
+        alive.Add(coin);
+    }
+}
+```
+</Script>
+
+Press Play. Coins pop up around the player, spin, and vanish after ten seconds if nobody grabs them. Walk into one and the Console counts your money. In the Hierarchy, the copies appear as children of `CoinSpawner`, named `Coin(Clone)`.
+
+## <span class="sec-tag">Step 4</span>The cost of Instantiate and Destroy
+
+Set **Seconds Between Coins** to 0.01, **Max Coins** to 500 and **Lifetime** on the prefab to 1. Open **Window → Analysis → Profiler** and press Play. Every second, the spawner now makes and destroys about a hundred objects. Each `Instantiate` creates new C# and engine objects, runs `Awake` and `OnEnable`, and registers the collider with physics; each `Destroy` tears all of that down, leaving garbage for the C# garbage collector. Every so often it stops the game to clean up, and you see a spike in the Profiler and feel a hitch.
+
+For a handful of objects a minute, none of this matters. For bullets, shell casings, sparks and coins, it does. The fix is a **pool**: make objects once, switch them off when they're "destroyed", and switch them back on when you need a "new" one. Unity has a ready-made pool class:
+
+<Script file="PooledCoinSpawner.cs" on="CoinSpawner, in place of CoinSpawner">
+```csharp
+using UnityEngine;
+using UnityEngine.Pool;
+
+public class PooledCoinSpawner : MonoBehaviour
+{
+    [SerializeField] Coin coinPrefab;
+    [SerializeField] Transform around;
+    [SerializeField, Min(0.01f)] float secondsBetweenCoins = 0.5f;
+    [SerializeField, Min(1f)] float radius = 8f;
+    [SerializeField, Min(1)] int maxCoins = 20;
+
+    ObjectPool<Coin> pool;
+    float nextSpawn;
+
+    void Awake()
+    {
+        pool = new ObjectPool<Coin>(
+            createFunc: CreateCoin,                                   // when the pool is empty
+            actionOnGet: coin => coin.gameObject.SetActive(true),     // taking one out
+            actionOnRelease: coin => coin.gameObject.SetActive(false),// putting one back
+            actionOnDestroy: coin => Destroy(coin.gameObject),        // pool is over its limit
+            collectionCheck: true,                                    // catch double releases while testing
+            defaultCapacity: maxCoins,
+            maxSize: maxCoins * 2);
+    }
+
+    Coin CreateCoin()
+    {
+        Coin coin = Instantiate(coinPrefab, transform);
+        coin.ReturnToPool = c => pool.Release(c);
+        return coin;
+    }
+
+    void Update()
+    {
+        if (Time.time < nextSpawn || pool.CountActive >= maxCoins) return;
+        nextSpawn = Time.time + secondsBetweenCoins;
+
+        Vector3 centre = around != null ? around.position : transform.position;
+        Vector2 offset = Random.insideUnitCircle * radius;
+
+        Coin coin = pool.Get();
+        coin.transform.SetPositionAndRotation(new Vector3(centre.x + offset.x, 0.6f, centre.z + offset.y), Quaternion.identity);
+    }
+}
+```
+</Script>
+
+Remove `CoinSpawner` from the object, add `PooledCoinSpawner`, fill in its fields and run the same stress test. The Hierarchy now holds a fixed set of coins that blink on and off, and the garbage spikes are gone.
+
+## <span class="sec-tag">Line by line</span>What to understand
+
+### Instantiate and its overloads
+
+`Instantiate(prefab)` copies the prefab (and all its children and components) into the scene. The common forms:
+
+| Call | Copy is placed |
+|---|---|
+| `Instantiate(prefab)` | Where the prefab's own position says |
+| `Instantiate(prefab, position, rotation)` | At that world position and rotation |
+| `Instantiate(prefab, parent)` | As a child of `parent` |
+| `Instantiate(prefab, position, rotation, parent)` | Both |
+
+`Instantiate` returns the same type you give it. Because `coinPrefab` is typed `Coin`, not `GameObject`, you get the new copy's `Coin` component straight back, with no `GetComponent` needed. Typing prefab fields by their main component also stops anyone dragging the wrong prefab into the slot.
+
+### Destroy happens later
+
+`Destroy(gameObject)` doesn't remove the object at once; it's removed at the end of the current frame, after this frame's `Update`s. So code after the call still runs, and other scripts can still see it until then. After it's gone, Unity's `==` says the object equals `null`, even though your C# variable still holds something, which is why `alive.RemoveAll(c => c == null)` works. `Destroy(gameObject, 2f)` waits two seconds first.
+
+Destroy the **GameObject**, not the component: `Destroy(this)` removes only the script and leaves the coin sitting there.
+
+### Why OnEnable resets the timer
+
+A pooled coin is created once but switched on many times. `Awake` and `Start` run only on creation, so anything that must be fresh each time the coin "spawns" (timers, health, velocity) belongs in `OnEnable`. Write pooled objects this way from the start and they work both with and without a pool, as `Coin` does.
+
+### The pool's callbacks
+
+`ObjectPool<T>` keeps a stack of inactive objects. `Get()` takes one from the stack (calling `createFunc` if the stack is empty) and calls `actionOnGet`; `Release(obj)` calls `actionOnRelease` and pushes it back. With `collectionCheck` on, releasing the same object twice throws an error, a common bug in pooled bullets. `maxSize` caps how many inactive objects are kept; extras are destroyed with `actionOnDestroy`.
+
+<Callout kind="core" title="Static fields and play mode">
+`Coin.TotalCollected` is `static`: it belongs to the class, so every coin adds to the same number. Statics survive between plays if you turn on **Enter Play Mode Options** to skip the domain reload for faster testing, so the total would carry over from your last run. Reset statics yourself in a method marked `[RuntimeInitializeOnLoadMethod]`, or keep the score in a manager object (lesson 5-8).
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| "The variable coinPrefab has not been assigned" | The prefab field is empty | Drag the prefab **from the Project window** into the slot |
+| Spawned coins disappear when the scene's first coin is deleted | The field points at a coin in the scene, not the prefab | Drag from the Project window, not the Hierarchy |
+| Coins aren't collected | Neither object has a `Rigidbody`, or the collider isn't a trigger, or the player's tag is wrong | Give the player a `Rigidbody` (kinematic is fine), tick **Is Trigger** on the coin, check the tag. Lesson 1-6 explains why |
+| Only the script disappears, the coin stays | `Destroy(this)` instead of `Destroy(gameObject)` | Destroy the GameObject |
+| A pooled object comes back with the last spawn's state | Resetting in `Awake`/`Start`, which only run once | Reset in `OnEnable` |
+| "Trying to release an object that has already been released to the pool" | Two things returned the same object, such as a hit and a timer in the same frame | Return once; guard with a flag or check `gameObject.activeSelf` first |
+| An edit to an instance doesn't reach the other copies | It's only an override | Apply it from the Overrides drop-down, or edit the prefab itself |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'You change the spin speed on Coin.prefab. Which copies change?', o:['None until you press Apply','Only copies made after the change','Every copy and variant that has not overridden spin speed','Only copies in the open scene'], a:2, w:'Instances and variants follow their prefab for every value they have not overridden, in every scene.'},
+  {q:'Why type the field as Coin instead of GameObject?', o:['Instantiate only works with components','It is faster to save','Instantiate returns a Coin directly, and only prefabs with a Coin can be dragged in','GameObject fields cannot hold prefabs'], a:2, w:'Instantiate returns the type you pass. A Coin field gives you the copy\'s Coin straight away and rejects the wrong prefab in the Inspector.'},
+  {q:'Right after Destroy(gameObject), what is true?', o:['The object is gone immediately','The object is removed at the end of the frame','The object is only switched off','The object is removed next time you save'], a:1, w:'Destroy is delayed to the end of the frame. Until then the object still exists and code after the call still runs.'},
+  {q:'A pooled bullet keeps the speed it had last time it was fired. Where should its reset go?', o:['Awake','Start','OnEnable','OnDestroy'], a:2, w:'A pooled object is created once and enabled many times. Only OnEnable runs on every reuse.'},
+  {q:'What does an object pool save you?', o:['Memory used by textures','Repeatedly creating and destroying objects, and the garbage collection pauses that follow','The need for prefabs','Draw calls'], a:1, w:'Reusing inactive objects avoids the cost of Instantiate and Destroy and the garbage they leave behind.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A chest that bursts
+
+Make a chest prefab that, when the player walks into it, spawns 8 coins in a ring around itself and destroys itself.
+
+<details>
+<summary>Show a solution</summary>
+
+Give the chest a trigger collider and this script. Spread the coins evenly round a circle with sine and cosine.
+
+```csharp
+public class Chest : MonoBehaviour
+{
+    [SerializeField] Coin coinPrefab;
+    [SerializeField] int coins = 8;
+    [SerializeField] float ringRadius = 1.5f;
+
+    void OnTriggerEnter(Collider other)
+    {
+        if (!other.CompareTag("Player")) return;
+        for (int i = 0; i < coins; i++)
+        {
+            float angle = i * Mathf.PI * 2f / coins;
+            Vector3 offset = new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle)) * ringRadius;
+            Instantiate(coinPrefab, transform.position + offset + Vector3.up * 0.6f, Quaternion.identity);
+        }
+        Destroy(gameObject);
+    }
+}
+```
+
+The player is still inside the chest's trigger when the coins appear, but the coins are 1.5 m away, so they're not picked up at once. Move `ringRadius` to 0 and watch them all vanish in the same frame.
+</details>
+
+### 2. Mixed coins
+
+Make the spawner drop a gold coin one time in ten, using your `GoldCoin` variant.
+
+<details>
+<summary>Show a solution</summary>
+
+Add a second prefab field and pick with `Random.value`, a random number from 0 to 1:
+
+```csharp
+[SerializeField] Coin goldCoinPrefab;
+[SerializeField, Range(0f, 1f)] float goldChance = 0.1f;
+
+Coin prefab = Random.value < goldChance ? goldCoinPrefab : coinPrefab;
+Coin coin = Instantiate(prefab, position, Quaternion.identity, transform);
+```
+
+The variant has a `Coin` component (inherited from the base prefab), so it fits the same field type. With a pool, you'd keep one pool per prefab, because a gold coin can't come back as a plain one.
+</details>
+
+### 3. Count your allocations
+
+Prove the pool works: show, on screen, how many coins the pool has ever created, and how many are active right now.
+
+<details>
+<summary>Show a solution</summary>
+
+`ObjectPool<T>` keeps the counts for you. `CountAll` is how many it has made in total; `CountActive` and `CountInactive` split them. A quick way to show text on screen without building UI yet is `OnGUI`, the old immediate-mode GUI that still works for debug text:
+
+```csharp
+void OnGUI()
+{
+    GUI.Label(new Rect(10, 10, 400, 24), $"Created: {pool.CountAll}  Active: {pool.CountActive}  Waiting: {pool.CountInactive}");
+}
+```
+
+Run the stress test: with the plain spawner, a counter you add to `CreateCoin`-style code would climb forever; with the pool, **Created** stops at about the maximum number on screen at once and stays there. Lesson 5-3 builds a proper HUD.
+</details>

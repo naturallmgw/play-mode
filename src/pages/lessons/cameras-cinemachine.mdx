@@ -1,0 +1,369 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Cameras and Cinemachine"
+world: b
+module: b8
+meta: about 75 minutes · after lesson 1-7 · 4 scripts · 5-question quiz · 3 exercises
+lede: "You'll write a simple follow camera by hand so you know what's involved, then replace it with Cinemachine: a follow camera, an orbit camera you steer with the mouse or right stick, and a cutscene camera that takes over when you walk through a gate and hands back smoothly. Finally you'll make the camera shake when the ball lands hard."
+video: 24EaQ2-5M4w
+videoNote: "A Unity 6 introduction to Cinemachine 3: what it is, why every Unity game uses it, and how to set up your first Cinemachine Camera. Cinemachine 3 renamed many things, so prefer Unity 6 videos like this one over older tutorials."
+more:
+  - 60gZ4IObh_g
+next:
+  href: lessons/materials-lighting/
+  label: "Next: materials, lighting and URP"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>A director, not a cameraman
+
+<Fig name="b8-cinemachine" wide caption="<b>Left:</b> each Cinemachine Camera is a description of a shot: what to follow, where to sit, what to look at. The Main Camera's Cinemachine Brain copies whichever active one has the highest priority. <b>Right:</b> when the winner changes, the Brain blends from one shot to the next." />
+
+The **Camera** component is what actually draws the game. Its main settings are worth knowing:
+
+| Setting | What it does |
+|---|---|
+| **Projection** | *Perspective* (things shrink with distance) or *Orthographic* (no shrinking; for 2D and strategy views) |
+| **Field of View** | How wide a perspective camera sees, in degrees, measured vertically. 60 is common; first-person games often use 70 to 90 |
+| **Clipping Planes** | Nothing nearer than *Near* or further than *Far* is drawn. Keep *Near* as large as you can (0.1 to 0.3) to avoid flickering surfaces far away |
+| **Culling Mask** | Which layers this camera draws |
+| **Tag: MainCamera** | Makes `Camera.main` return it |
+
+Moving that one camera around well, with smoothing, collisions, framing and cuts between shots, is a lot of code. **Cinemachine** is Unity's free package that does it for you. You place **Cinemachine Cameras** in the scene, each describing a shot, and the real camera's **Cinemachine Brain** follows whichever one is "live". Your code mostly just chooses which shot is live.
+
+## <span class="sec-tag">Step 1</span>A follow camera by hand
+
+First, see what a basic follow camera needs, so Cinemachine isn't magic. Use the rolling ball scene from lesson 1-7.
+
+<Script file="SimpleFollowCamera.cs" on="Main Camera">
+```csharp
+using UnityEngine;
+
+public class SimpleFollowCamera : MonoBehaviour
+{
+    [SerializeField] Transform target;
+    [SerializeField] Vector3 offset = new Vector3(0f, 3f, -6f);   // behind and above
+    [SerializeField, Min(0f)] float smoothTime = 0.25f;
+    [SerializeField] float lookHeight = 0.5f;
+
+    Vector3 velocity;
+
+    void LateUpdate()
+    {
+        if (target == null) return;
+
+        // Where we'd like to be, then glide there.
+        Vector3 wanted = target.position + offset;
+        transform.position = Vector3.SmoothDamp(transform.position, wanted, ref velocity, smoothTime);
+
+        // Always look at the target, a little above its centre.
+        transform.LookAt(target.position + Vector3.up * lookHeight);
+    }
+}
+```
+</Script>
+
+Add it to the **Main Camera**, drag the ball into **Target**, and play. The camera trails smoothly behind. It works, but notice what it doesn't do: it goes straight through walls, it can't orbit, it can't switch to another view, and it doesn't shake. Each of those is another page of code. Remove the script before the next step.
+
+<Callout kind="core" title="Why LateUpdate">
+The ball moves in `FixedUpdate` and `Update`. If the camera moved in `Update` too, it might go before the ball in some frames and after it in others, and you'd see a jitter. `LateUpdate` runs after every `Update`, so the camera always uses where the target ended up this frame. If the target is a Rigidbody, also turn on its **Interpolate** setting so its drawn position is smooth.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Install Cinemachine and make a follow camera
+
+<Steps title="A Cinemachine follow camera">
+
+1. **Window → Package Manager → Unity Registry**, find **Cinemachine**, and install the newest 3.x version.
+2. **GameObject → Cinemachine → Targeted Cameras → Follow Camera**. Unity adds a **CinemachineBrain** to your Main Camera automatically and creates `CinemachineCamera`. Rename it `CM Follow`.
+3. Drag the ball into the new camera's **Tracking Target**. In **Position Control → Follow**, set **Follow Offset** to `0, 3, -6`; set **Binding Mode** to *World Space* so the camera doesn't spin with the rolling ball.
+4. In **Rotation Control → Rotation Composer**, keep the defaults. It keeps the target framed, with a soft zone so the camera doesn't jerk at every bump.
+5. Press Play. You have the hand-written camera's behaviour with no script.
+6. Add collision handling: with `CM Follow` selected, use **Add Extension → CinemachineDeoccluder**. Set its **Collide Against** layers to your walls' layer. Now when a wall gets between camera and ball, the camera moves in front of it.
+
+</Steps>
+
+Select the Main Camera: its Transform is greyed out and its Inspector says it's driven by Cinemachine. That's the point: you never move it yourself.
+
+## <span class="sec-tag">Step 3</span>An orbit camera and switching
+
+<Steps title="Add an orbit camera">
+
+1. **GameObject → Cinemachine → Targeted Cameras → FreeLook Camera**. Name it `CM Orbit`, set its **Tracking Target** to the ball and its **Priority** to 5 (leave `CM Follow` at 10).
+2. It has an **Orbital Follow** (position on a sphere around the target) and an **Input Axis Controller**, which reads the *Player/Look* action, so the mouse and right stick move it round.
+3. Select the Main Camera and open the **CinemachineBrain**. **Default Blend** is how one shot changes to another; set *Ease In Out* and 1 second.
+
+</Steps>
+
+Now a script decides which shot wins. Higher priority wins; equal priorities go to whichever became active most recently.
+
+<Script file="CameraDirector.cs" on="an empty GameObject called CameraDirector">
+```csharp
+using Unity.Cinemachine;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class CameraDirector : MonoBehaviour
+{
+    [SerializeField] CinemachineCamera followCamera;
+    [SerializeField] CinemachineCamera orbitCamera;
+    [SerializeField] CinemachineCamera cutsceneCamera;
+
+    const int Live = 10;
+    const int Waiting = 0;
+    const int CutsceneLive = 20;   // above everything, so it always wins while playing
+
+    float cutsceneEndsAt = -1f;
+
+    void Start()
+    {
+        UseFollow();
+        cutsceneCamera.Priority = Waiting;
+    }
+
+    void Update()
+    {
+        var kb = Keyboard.current;
+        if (kb != null)
+        {
+            if (kb.digit1Key.wasPressedThisFrame) UseFollow();
+            if (kb.digit2Key.wasPressedThisFrame) UseOrbit();
+        }
+
+        if (cutsceneEndsAt > 0f && Time.time >= cutsceneEndsAt)
+        {
+            cutsceneEndsAt = -1f;
+            cutsceneCamera.Priority = Waiting;    // the Brain blends back on its own
+        }
+    }
+
+    public void UseFollow()
+    {
+        followCamera.Priority = Live;
+        orbitCamera.Priority = Waiting;
+    }
+
+    public void UseOrbit()
+    {
+        orbitCamera.Priority = Live;
+        followCamera.Priority = Waiting;
+    }
+
+    public void PlayCutscene(Transform lookAt, float seconds)
+    {
+        if (lookAt != null) cutsceneCamera.LookAt = lookAt;
+        cutsceneCamera.Priority = CutsceneLive;
+        cutsceneEndsAt = Time.time + seconds;
+    }
+
+    public bool InCutscene => cutsceneEndsAt > 0f;
+}
+```
+</Script>
+
+## <span class="sec-tag">Step 4</span>A cutscene shot
+
+<Steps title="A gate and a camera that looks at it">
+
+1. Build a simple gate from three cubes somewhere in the level. Add an empty `GateCentre` in the middle of it.
+2. **GameObject → Cinemachine → Cinemachine Camera**. Name it `CM Cutscene` and place it where a film director would: low, to one side, with the gate in view. In **Rotation Control** choose **Rotation Composer** and set **Look At Target** to `GateCentre`. Leave **Position Control** empty, so the camera stays where you put it.
+3. In front of the gate, make an empty `CutsceneZone` with a **Box Collider**, **Is Trigger** ticked, big enough to roll into, and add the script below.
+4. Fill the `CameraDirector`'s three fields with the three Cinemachine Cameras.
+
+</Steps>
+
+<Script file="CutsceneZone.cs" on="CutsceneZone (a trigger)">
+```csharp
+using UnityEngine;
+
+public class CutsceneZone : MonoBehaviour
+{
+    [SerializeField] CameraDirector director;
+    [SerializeField] Transform lookAt;
+    [SerializeField, Min(0.5f)] float seconds = 3f;
+    [SerializeField] bool onlyOnce = true;
+
+    bool played;
+
+    void OnTriggerEnter(Collider other)
+    {
+        if (played && onlyOnce) return;
+        if (other.attachedRigidbody == null || !other.attachedRigidbody.CompareTag("Player")) return;
+
+        played = true;
+        director.PlayCutscene(lookAt, seconds);
+    }
+}
+```
+</Script>
+
+Tag the ball `Player` and roll into the zone. The view sweeps to the gate shot, holds for three seconds and sweeps back to the follow camera. Press **2** to orbit, **1** to go back.
+
+## <span class="sec-tag">Step 5</span>Shake on a hard landing
+
+Cinemachine shakes cameras with **impulses**: a source sends out a shake signal, and every camera with a listener reacts to it.
+
+<Steps title="Set up impulses">
+
+1. Select `CM Follow` and `CM Orbit`, and on each use **Add Extension → CinemachineImpulseListener**.
+2. Add a **Cinemachine Impulse Source** component to the ball. Set **Impulse Shape** to *Bump* and **Duration** to 0.2.
+3. Add the script below to the ball.
+
+</Steps>
+
+<Script file="LandingShake.cs" on="the Ball, with a Cinemachine Impulse Source">
+```csharp
+using Unity.Cinemachine;
+using UnityEngine;
+
+[RequireComponent(typeof(CinemachineImpulseSource))]
+public class LandingShake : MonoBehaviour
+{
+    [Tooltip("Downward speed (m/s) below which a landing doesn't shake at all.")]
+    [SerializeField] float minSpeed = 3f;
+    [SerializeField] float maxSpeed = 15f;
+    [SerializeField] float maxForce = 1f;
+
+    CinemachineImpulseSource impulse;
+
+    void Awake()
+    {
+        impulse = GetComponent<CinemachineImpulseSource>();
+    }
+
+    void OnCollisionEnter(Collision collision)
+    {
+        // Only the part of the hit along the contact's normal counts: a glancing scrape barely shakes.
+        Vector3 normal = collision.GetContact(0).normal;
+        float speed = Mathf.Abs(Vector3.Dot(collision.relativeVelocity, normal));
+        if (speed < minSpeed) return;
+
+        float strength = Mathf.InverseLerp(minSpeed, maxSpeed, speed) * maxForce;
+        impulse.GenerateImpulseWithForce(strength);
+    }
+}
+```
+</Script>
+
+Jump off something high: the camera thumps on landing, harder for bigger drops, and gentle bumps do nothing.
+
+## <span class="sec-tag">Line by line</span>How Cinemachine thinks
+
+### A camera is a recipe
+
+Each Cinemachine Camera has a **Tracking Target** (what to follow), a **Look At Target** (what to aim at), and two "behaviours":
+
+| Position Control | Moves the camera… | Rotation Control | Aims the camera… |
+|---|---|---|---|
+| *Follow* | at a fixed offset from the target | *Rotation Composer* | to keep the target in a framing zone, with damping |
+| *Orbital Follow* | on a sphere around the target, steered by input | *Hard Look At* | straight at the target, no damping |
+| *Position Composer* | to keep the target framed (2D and top-down) | *Pan Tilt* | from input, like a first-person look |
+| *Third Person Follow* | over a shoulder, with built-in collision | *Rotate With Follow Target* | to match the target's rotation |
+
+Damping settings on both make the camera lag gently behind, which is what makes it feel filmed rather than glued on.
+
+### Priority is the whole API
+
+To cut or blend between shots, you change which camera wins. Two ways: change **Priority** (as `CameraDirector` does), or switch cameras on and off with `SetActive`; a disabled camera never wins. Priority suits cameras that are always "around"; enabling suits one-off shots. The Brain notices the change and blends using its **Default Blend**, or a **Custom Blends** asset that sets a blend for specific pairs (for example, an instant cut into a cutscene and a slow blend out).
+
+### Shakes as signals
+
+An Impulse Source doesn't move anything. It emits a signal at a position, with a strength, which spreads through space. Each Impulse Listener picks it up and adds the shake to its camera's final position. The camera's normal smoothing isn't disturbed, so after a shake it settles exactly where it was. Several sources can shake at once, and distance can weaken them, which suits explosions.
+
+`Mathf.InverseLerp(a, b, v)` is the reverse of `Lerp`: where `v` sits between `a` and `b`, as 0 to 1, clamped. It's the usual way to turn "how hard" into "how much".
+
+<Callout kind="warn" title="Cinemachine 2 tutorials">
+Many videos show Cinemachine 2: `CinemachineVirtualCamera`, `CinemachineFreeLook`, the *Body* and *Aim* sections, and namespace `Cinemachine`. In version 3 these became `CinemachineCamera`, separate components for position and rotation, and namespace `Unity.Cinemachine`. The ideas are the same, so older videos still teach well; just translate the names.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| The Main Camera won't move from code | Cinemachine Brain is driving it | Move or switch Cinemachine Cameras instead |
+| Switching does nothing | Another camera has higher priority, or the one you raised is disabled | Check every camera's priority; check it's active |
+| The camera spins with a rolling ball | Follow's **Binding Mode** follows the target's rotation | Use *World Space* (or *Lazy Follow*) binding |
+| Jittery camera following a physics object | Target is a Rigidbody without interpolation | Turn on **Interpolate** on the Rigidbody |
+| The orbit camera doesn't respond to the mouse | No Input Axis Controller, or the Look action isn't enabled | Add **Cinemachine Input Axis Controller**; check the Look action |
+| No shake at all | No Impulse Listener on the live camera, or force too small | Add the listener extension to each camera that should shake |
+| The camera goes inside walls | No collision handling | Add the **Cinemachine Deoccluder** extension, or use *Third Person Follow*, which has its own |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Two active Cinemachine Cameras have priorities 10 and 20. Which does the Main Camera show?', o:['The one with 10','The one with 20','A mix of both','Whichever was created first'], a:1, w:'The Brain shows the highest-priority active camera, and blends whenever that changes.'},
+  {q:'Why does a hand-written follow camera belong in LateUpdate?', o:['It runs less often','It runs after all Updates, so the target has moved this frame','Cameras cannot move in Update','LateUpdate runs in the physics step'], a:1, w:'Moving after everything else means the camera uses the target\'s final position for the frame, so it never lags by a frame.'},
+  {q:'You want a cutscene camera to take over for 3 seconds. What does code do?', o:['Move the Main Camera to the cutscene position','Raise the cutscene camera\'s priority above the others, then lower it after 3 s','Delete the follow camera','Set Time.timeScale to 0'], a:1, w:'Changing priority (or enabling the camera) is all that is needed. The Brain blends in and out.'},
+  {q:'What is the job of a Cinemachine Impulse Listener?', o:['It produces the shake signal','It applies shake signals to its camera','It listens for player input','It plays a sound'], a:1, w:'Sources emit signals; listeners on cameras receive them and add the shake to that camera.'},
+  {q:'Mathf.InverseLerp(3, 15, 9) returns…', o:['0','0.5','9','6'], a:1, w:'9 is halfway between 3 and 15, so InverseLerp gives 0.5.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Zoom with the scroll wheel
+
+Let the scroll wheel move the follow camera nearer or further, between 3 and 12 metres.
+
+<details>
+<summary>Show a solution</summary>
+
+`CinemachineFollow` holds the offset. Scale it along its own direction:
+
+```csharp
+[SerializeField] CinemachineFollow follow;
+[SerializeField] float minDistance = 3f, maxDistance = 12f, zoomSpeed = 0.01f;
+
+void Update()
+{
+    float scroll = Mouse.current != null ? Mouse.current.scroll.ReadValue().y : 0f;
+    if (Mathf.Approximately(scroll, 0f)) return;
+
+    Vector3 offset = follow.FollowOffset;
+    float distance = Mathf.Clamp(offset.magnitude - scroll * zoomSpeed, minDistance, maxDistance);
+    follow.FollowOffset = offset.normalized * distance;
+}
+```
+
+Scroll values are large (about 120 per notch on many mice), which is why the speed is small. Better still, make a *Zoom* action in the input asset and bind the mouse scroll and the gamepad shoulder buttons to it.
+</details>
+
+### 2. Instant cut in, slow blend out
+
+Make the cutscene cut instantly when it starts, but blend back over two seconds.
+
+<details>
+<summary>Show a solution</summary>
+
+Create **Create → Cinemachine → Blender/Settings**. Add two entries: **From** *any camera* **To** `CM Cutscene` with style *Cut*, and **From** `CM Cutscene` **To** *any camera* with *Ease In Out*, 2 seconds. Drag the asset into the Brain's **Custom Blends** field. No code changes: the Brain checks the custom list first and uses the default blend for everything else.
+</details>
+
+### 3. Hide the player during the cutscene
+
+Stop the player's input while the cutscene is live, so they can't roll off-screen.
+
+<details>
+<summary>Show a solution</summary>
+
+Switch off the *Player* action map while `director.InCutscene` is true, and back on after:
+
+```csharp
+// in CameraDirector
+InputActionMap playerMap;
+
+void Awake() { playerMap = InputSystem.actions.FindActionMap("Player", throwIfNotFound: true); }
+
+public void PlayCutscene(Transform lookAt, float seconds)
+{
+    // ...as before...
+    playerMap.Disable();
+}
+
+// in Update, where the cutscene ends:
+playerMap.Enable();
+```
+
+Disabling the map stops every action in it at once, which is exactly what you want for cutscenes and menus. The ball's `ReadValue` calls then return zero, so it rolls to a stop on its own.
+</details>

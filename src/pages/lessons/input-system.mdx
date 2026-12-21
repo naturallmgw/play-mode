@@ -1,0 +1,432 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Input with the Input System"
+world: b
+module: b7
+meta: about 70 minutes · after lesson 1-6 · 3 scripts · 5-question quiz · 3 exercises
+lede: "You'll drive a rolling ball with the keyboard, a gamepad or both at once, from one script that never mentions a key. You'll learn how the Input System's actions, bindings and control schemes fit together, the two ways of reading them, how to show the right button prompt for the device in use, and how to let players rebind their keys and keep their choice."
+video: m5WsmlEOFiA
+videoNote: "samyam is one of the clearest teachers of the Input System. This video sets up actions and bindings and reads them from code, step by step, the same way this lesson does."
+more:
+  - Wo6TarvTL5Q
+next:
+  href: lessons/cameras-cinemachine/
+  label: "Next: cameras and Cinemachine"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Actions in the middle
+
+<Fig name="b7-input" wide caption="Devices on the left, your code on the right, and the actions asset in between. Each action (Move, Jump…) has bindings to keys, sticks and buttons on any number of devices. Code only ever asks about actions: either by polling them every frame or by subscribing to their events." />
+
+Old Unity tutorials read keys directly: `Input.GetKey(KeyCode.Space)`. That works until you want a gamepad too, then a second layout, then rebinding, and every feature needs another `if`. The **Input System** package, standard in Unity 6 projects, puts a layer in the middle:
+
+- An **action** is something the player does: *Move*, *Jump*, *Attack*. Your code only talks about actions.
+- A **binding** connects an action to a control: the Space key, the gamepad's south button, the left stick. An action can have many bindings, on many devices, all active at once.
+- An **action map** groups actions that are used together: *Player* for gameplay, *UI* for menus. You switch whole maps on and off.
+- A **control scheme** names a set of devices, such as *Keyboard&Mouse* or *Gamepad*, so bindings can be grouped by which device they belong to.
+
+All of this lives in an **Input Actions asset**. A new Unity 6 project already has one, `Assets/InputSystem_Actions.inputactions`, set as the project-wide default, with a *Player* map containing *Move*, *Look*, *Attack*, *Interact*, *Crouch*, *Jump*, *Sprint* and more. You'll use it as it is.
+
+## <span class="sec-tag">Step 1</span>Check the setup
+
+<Steps title="Make sure the Input System is in charge">
+
+1. Open **Edit → Project Settings → Player → Other Settings** and find **Active Input Handling**. It should say **Input System Package (New)**. *Both* also works; *Input Manager (Old)* means the code in this course won't run.
+2. Open **Edit → Project Settings → Input System Package**. The **Project-wide Actions** field should show `InputSystem_Actions`. If it's empty, press the button there to create and assign one.
+3. Double-click `InputSystem_Actions` in the Project window to open the actions editor. Click **Player → Move** and look at its bindings: a *WASD* composite (four keys making a 2D vector), the gamepad's left stick, and others. Click **Jump**: *Space* and *Button South* (A on Xbox, Cross on PlayStation).
+4. Close the editor. If you ever change it, press **Save Asset** or tick **Auto-Save** at the top.
+
+</Steps>
+
+<Callout kind="tip" title="Action types">
+An action's **Action Type** decides how it behaves. **Value** actions (Move, Look) carry a continuously changing value, such as a `Vector2`. **Button** actions (Jump, Attack) are pressed or not, and report a press once. **Pass Through** sends every change from every bound control without choosing between them, which suits things like mouse position. When you make your own actions, pick the type first; it decides what code can read.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>A ball you can roll
+
+<Steps title="Set up the scene">
+
+1. New **Basic (URP)** scene. Add a large ground plane and a few ramps and boxes.
+2. Add a **Sphere** `Ball` at `0, 0.5, 0` with a **Rigidbody** (**Mass** 1, **Angular Damping** 0.5, **Interpolate** on).
+3. Put the camera behind and above the ball, looking at it. (A camera that follows comes in lesson 1-8; for now, a fixed one is fine.)
+4. Add the script below to `Ball`.
+
+</Steps>
+
+<Script file="RollingBall.cs" on="Ball">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+[RequireComponent(typeof(Rigidbody))]
+public class RollingBall : MonoBehaviour
+{
+    [SerializeField] float torque = 12f;          // how hard we spin the ball
+    [SerializeField] float jumpSpeed = 5f;        // upward speed added by a jump
+    [SerializeField] LayerMask groundMask = ~0;
+    [SerializeField] Transform cameraTransform;   // moves are relative to this
+
+    Rigidbody body;
+    InputAction moveAction;
+    InputAction jumpAction;
+    Vector2 moveInput;
+    bool jumpQueued;
+
+    void Awake()
+    {
+        body = GetComponent<Rigidbody>();
+        if (cameraTransform == null && Camera.main != null) cameraTransform = Camera.main.transform;
+
+        // The project-wide asset. "Player/Move" means map Player, action Move.
+        moveAction = InputSystem.actions.FindAction("Player/Move", throwIfNotFound: true);
+        jumpAction = InputSystem.actions.FindAction("Player/Jump", throwIfNotFound: true);
+    }
+
+    void OnEnable()
+    {
+        jumpAction.performed += OnJump;     // events: Unity calls OnJump on each press
+    }
+
+    void OnDisable()
+    {
+        jumpAction.performed -= OnJump;     // always unsubscribe what you subscribed
+    }
+
+    void OnJump(InputAction.CallbackContext context)
+    {
+        jumpQueued = true;                  // remember it; physics will use it
+    }
+
+    void Update()
+    {
+        moveInput = moveAction.ReadValue<Vector2>();   // polling: ask every frame
+    }
+
+    void FixedUpdate()
+    {
+        // Turn the 2D input into a direction on the ground, relative to the camera.
+        Vector3 forward = Vector3.forward, right = Vector3.right;
+        if (cameraTransform != null)
+        {
+            forward = Vector3.ProjectOnPlane(cameraTransform.forward, Vector3.up).normalized;
+            right = Vector3.ProjectOnPlane(cameraTransform.right, Vector3.up).normalized;
+        }
+        Vector3 moveDir = forward * moveInput.y + right * moveInput.x;
+
+        // A ball rolls forward when spun around the axis to its right.
+        Vector3 spinAxis = Vector3.Cross(Vector3.up, moveDir);
+        body.AddTorque(spinAxis * torque, ForceMode.Force);
+
+        if (jumpQueued)
+        {
+            jumpQueued = false;
+            if (IsGrounded())
+            {
+                Vector3 v = body.linearVelocity;
+                v.y = jumpSpeed;
+                body.linearVelocity = v;
+            }
+        }
+    }
+
+    bool IsGrounded()
+    {
+        float radius = transform.lossyScale.x * 0.5f;
+        return Physics.Raycast(transform.position, Vector3.down, radius + 0.1f, groundMask, QueryTriggerInteraction.Ignore);
+    }
+}
+```
+</Script>
+
+Press Play. **WASD** rolls the ball, **Space** jumps. Plug in a gamepad (or connect one by Bluetooth): the left stick and the south button work at once, with gentle stick pushes rolling it gently. Not one line of the script mentions a key or a stick.
+
+## <span class="sec-tag">Step 3</span>The right prompt for the right device
+
+Games show "Press **Space**" to keyboard players and "Press **A**" to gamepad players, and switch the moment you touch the other device. The actions know what's bound to them, so a script can ask:
+
+<Script file="ControlPrompt.cs" on="the Ball, or any always-active object">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class ControlPrompt : MonoBehaviour
+{
+    [SerializeField] string actionPath = "Player/Jump";
+    [SerializeField] string verb = "jump";
+
+    InputAction action;
+    string scheme = "Keyboard&Mouse";   // the control scheme names in the default asset
+    string prompt;
+
+    void Awake()
+    {
+        action = InputSystem.actions.FindAction(actionPath, throwIfNotFound: true);
+        UpdatePrompt();
+    }
+
+    void Update()
+    {
+        // Whatever the player touched last decides the scheme.
+        var gamepad = Gamepad.current;
+        var keyboard = Keyboard.current;
+        string seen = scheme;
+        if (gamepad != null && gamepad.wasUpdatedThisFrame && AnyGamepadInput(gamepad)) seen = "Gamepad";
+        else if (keyboard != null && keyboard.anyKey.wasPressedThisFrame) seen = "Keyboard&Mouse";
+
+        if (seen != scheme)
+        {
+            scheme = seen;
+            UpdatePrompt();
+        }
+    }
+
+    static bool AnyGamepadInput(Gamepad pad) =>
+        pad.leftStick.ReadValue().sqrMagnitude > 0.04f || pad.buttonSouth.isPressed ||
+        pad.buttonEast.isPressed || pad.buttonWest.isPressed || pad.buttonNorth.isPressed;
+
+    void UpdatePrompt()
+    {
+        // Only the bindings in this scheme's group, written the way players read them.
+        string control = action.GetBindingDisplayString(InputBinding.MaskByGroup(scheme));
+        prompt = $"Press {control} to {verb}";
+    }
+
+    void OnGUI()
+    {
+        GUI.Label(new Rect(20, Screen.height - 40, 400, 30), prompt);
+    }
+}
+```
+</Script>
+
+Press Play: the bottom of the Game view says *Press Space to jump*. Touch the gamepad: *Press A to jump* (or *Cross* on a PlayStation pad). Press a key: it switches back.
+
+## <span class="sec-tag">Step 4</span>Let players rebind
+
+Rebinding means listening for the next control the player presses and making it the new binding. The Input System does the listening for you:
+
+<Script file="RebindJump.cs" on="any always-active object">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+// Press F1, then press any key: that key becomes Jump, and is remembered next time.
+public class RebindJump : MonoBehaviour
+{
+    const string SaveKey = "input_overrides";
+
+    InputAction jump;
+    InputActionRebindingExtensions.RebindingOperation operation;
+
+    void Awake()
+    {
+        // Load any rebinds saved last time, before anything reads input.
+        string saved = PlayerPrefs.GetString(SaveKey, "");
+        if (!string.IsNullOrEmpty(saved)) InputSystem.actions.LoadBindingOverridesFromJson(saved);
+
+        jump = InputSystem.actions.FindAction("Player/Jump", throwIfNotFound: true);
+    }
+
+    void Update()
+    {
+        var kb = Keyboard.current;
+        if (kb == null || operation != null) return;
+        if (kb.f1Key.wasPressedThisFrame) StartRebind();
+        if (kb.f2Key.wasPressedThisFrame) ResetAll();
+    }
+
+    void StartRebind()
+    {
+        // Binding 0 is the first binding listed under Jump (Space in the default asset).
+        const int bindingIndex = 0;
+        jump.Disable();                       // an action must be disabled while it's rebound
+        Debug.Log("Press a key for Jump (Escape cancels)...");
+
+        operation = jump.PerformInteractiveRebinding(bindingIndex)
+            .WithControlsExcluding("<Mouse>")             // ignore mouse movement and clicks
+            .WithCancelingThrough("<Keyboard>/escape")
+            .OnMatchWaitForAnother(0.1f)                  // let a slightly late key win
+            .OnComplete(op => Finish(true))
+            .OnCancel(op => Finish(false))
+            .Start();
+    }
+
+    void Finish(bool changed)
+    {
+        operation.Dispose();                  // it holds memory; always dispose it
+        operation = null;
+        jump.Enable();
+
+        if (changed)
+        {
+            PlayerPrefs.SetString(SaveKey, InputSystem.actions.SaveBindingOverridesAsJson());
+            PlayerPrefs.Save();
+        }
+        Debug.Log($"Jump is now: {jump.GetBindingDisplayString()}");
+    }
+
+    void ResetAll()
+    {
+        InputSystem.actions.RemoveAllBindingOverrides();
+        PlayerPrefs.DeleteKey(SaveKey);
+        Debug.Log("All bindings reset");
+    }
+
+    void OnDestroy()
+    {
+        operation?.Dispose();
+    }
+}
+```
+</Script>
+
+Press Play, press **F1**, then **J**. Now **J** jumps and Space doesn't, and the prompt from Step 3 says *Press J to jump* (it updates the next time you switch devices; exercise 2 makes it update at once). Stop and play again: still **J**, because the change was saved. **F2** puts everything back.
+
+## <span class="sec-tag">Line by line</span>How the pieces fit
+
+### Finding actions
+
+`InputSystem.actions` is the project-wide asset you saw in the settings. `FindAction("Player/Jump")` returns the `InputAction` object, which stays the same for the whole game, so find it once and keep it. Actions in the project-wide asset are enabled automatically when the game starts. If you make your own asset, call `Enable()` on it (or on a map) before reading anything.
+
+Another common style is an **`InputActionReference`** field: drag an action from the asset into the Inspector, then use `jumpRef.action`. It survives renaming the action, which the string doesn't.
+
+### Polling and events
+
+Polling means asking every frame: `ReadValue<Vector2>()` for a stick or WASD, `IsPressed()` while held, `WasPressedThisFrame()` for the frame it went down. It's simple and fits continuous things like movement.
+
+Events mean subscribing a method: `performed` fires when the action completes (a button press, by default), `started` when it begins, `canceled` when it ends (released). They fit one-off things like jumping or opening a menu, and you don't miss a quick tap between frames. Subscribe in `OnEnable` and unsubscribe in `OnDisable` with `-=`. If you forget, a destroyed object's method still gets called, and you get errors about objects that no longer exist.
+
+### Why the jump is queued
+
+Input arrives in `Update`; physics runs in `FixedUpdate`, which may run zero times in some frames. Setting velocity straight from the event could happen at an odd moment, and checking `WasPressedThisFrame` inside `FixedUpdate` can miss presses entirely. So the event sets a flag, and `FixedUpdate` uses and clears it. You'll see this queue pattern in every physics controller.
+
+### Relative to the camera
+
+Pushing "up on the stick" should go away from the camera, not along world Z. `Vector3.ProjectOnPlane(camera.forward, Vector3.up)` flattens the camera's forward onto the ground, so looking slightly down doesn't push the ball into the floor. Lesson 2-1 uses the same idea for a walking character.
+
+### Display strings and groups
+
+`GetBindingDisplayString` turns a binding path like `<Gamepad>/buttonSouth` into the name players know, such as *A*, *Cross* or *Space*, and includes any rebinding. `InputBinding.MaskByGroup("Gamepad")` limits it to bindings in that control scheme's group. The group names (*Keyboard&Mouse*, *Gamepad*, *Touch*…) are the control schemes defined in the asset; check them in the actions editor's **Control Scheme** menu if you make your own.
+
+### Overrides, not edits
+
+Rebinding never changes the asset. It adds an **override** on top, at run time. `SaveBindingOverridesAsJson` writes just the overrides as text, which you can keep anywhere: `PlayerPrefs` here, a settings file in lesson 5-6. Loading them back re-applies them; `RemoveAllBindingOverrides` returns to the asset's bindings.
+
+<Callout kind="core" title="PlayerInput: the component way">
+Instead of scripts finding actions themselves, you can add a **Player Input** component to the player, give it the actions asset, and choose a **Behavior**: *Send Messages* calls methods such as `OnJump(InputValue v)` on the same object; *Invoke Unity Events* lets you wire actions to methods in the Inspector. It also handles split-screen local multiplayer, giving each player their own devices. It's great for quick prototypes and couch co-op. This course mostly reads actions directly because it's explicit and easy to follow.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| `InvalidOperationException: You are trying to read Input using the UnityEngine.Input class` | Old `Input.GetKey` code with the new system active | Rewrite with actions, or set **Active Input Handling** to *Both* while you migrate |
+| `FindAction` throws or returns null | Wrong name, or no project-wide asset assigned | Check the map and action names in the editor; assign the asset in **Project Settings → Input System Package** |
+| Keys do nothing in the Game view | The Game view doesn't have focus | Click inside it after pressing Play |
+| A custom asset's actions never fire | The asset or map was never enabled | Call `asset.Enable()` or `map.Enable()` in `OnEnable` |
+| Errors about a destroyed object when pressing a button | An event subscription was never removed | Unsubscribe with `-=` in `OnDisable` |
+| A jump sometimes doesn't happen | Checking `WasPressedThisFrame` inside `FixedUpdate` | Queue the press in `Update` or an event, use it in `FixedUpdate` |
+| The stick moves the ball even when you let go | Stick drift below the dead zone | Raise the **Stick Deadzone** processor on the binding (default 0.125 to 0.925) |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Your code reads jumpAction. The designers add a gamepad binding for Jump. What changes in the code?', o:['A new if for the gamepad','A new action for the gamepad','Nothing','The action type must become Value'], a:2, w:'Code talks to the action. Any number of bindings on any device feed it, so adding one needs no code change.'},
+  {q:'Which is the best fit for reading Move every frame?', o:['move.performed event','move.ReadValue<Vector2>() in Update','move.WasPressedThisFrame()','PlayerPrefs.GetString("move")'], a:1, w:'Movement is continuous, so polling its value every frame is simplest. Events suit one-off presses.'},
+  {q:'Why subscribe to performed in OnEnable and unsubscribe in OnDisable?', o:['Events only work in those methods','So a disabled or destroyed object stops being called','It makes input faster','Unity requires it to compile'], a:1, w:'The action outlives your object. Without -= it keeps calling the method of an object that is gone or disabled.'},
+  {q:'What does SaveBindingOverridesAsJson save?', o:['The whole actions asset','Only the changes the player made to bindings','Every key press so far','The control schemes'], a:1, w:'Rebinding adds overrides on top of the asset. Only those are saved, and loading them re-applies them.'},
+  {q:'A jump requested in an event is applied in FixedUpdate through a bool. Why not set the velocity right in the event?', o:['Events cannot use Rigidbodies','To keep physics changes in the physics step and never lose or double a press','Because events run before Awake','It would not compile'], a:1, w:'Physics changes belong in FixedUpdate. Queuing the press keeps it from being missed on frames with no physics step.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Sprint
+
+The default asset has a *Sprint* action (Left Shift, left stick press). Make the ball roll 1.8 times harder while Sprint is held.
+
+<details>
+<summary>Show a solution</summary>
+
+Find it like the others and poll it:
+
+```csharp
+InputAction sprintAction;
+[SerializeField] float sprintMultiplier = 1.8f;
+
+// Awake
+sprintAction = InputSystem.actions.FindAction("Player/Sprint", throwIfNotFound: true);
+
+// FixedUpdate
+float strength = torque * (sprintAction.IsPressed() ? sprintMultiplier : 1f);
+body.AddTorque(spinAxis * strength, ForceMode.Force);
+```
+
+`IsPressed()` is safe to call from `FixedUpdate` because it reports a held state, not a one-frame event.
+</details>
+
+### 2. Prompt updates after rebinding
+
+Make `ControlPrompt` refresh as soon as a rebind finishes, without polling.
+
+<details>
+<summary>Show a solution</summary>
+
+Give `RebindJump` an event and raise it in `Finish`:
+
+```csharp
+public static event System.Action BindingsChanged;
+
+// end of Finish:
+BindingsChanged?.Invoke();
+```
+
+`ControlPrompt` subscribes and unsubscribes like any event:
+
+```csharp
+void OnEnable()  { RebindJump.BindingsChanged += UpdatePrompt; }
+void OnDisable() { RebindJump.BindingsChanged -= UpdatePrompt; }
+```
+
+A `static` event suits this because rebinding affects the whole game, not one object. Lesson 5-8 shows a tidier way to send game-wide messages.
+</details>
+
+### 3. Rumble on landing
+
+When the ball lands from a jump, rumble the gamepad briefly, stronger for harder landings.
+
+<details>
+<summary>Show a solution</summary>
+
+`OnCollisionEnter` tells you how hard it hit. `SetMotorSpeeds(low, high)` starts the two rumble motors; stop them after a moment.
+
+```csharp
+float stopRumbleAt;
+
+void OnCollisionEnter(Collision collision)
+{
+    float impact = Mathf.Abs(Vector3.Dot(collision.relativeVelocity, Vector3.up));
+    if (impact < 2f || Gamepad.current == null) return;
+    float strength = Mathf.Clamp01(impact / 10f);
+    Gamepad.current.SetMotorSpeeds(strength * 0.6f, strength);
+    stopRumbleAt = Time.time + 0.15f;
+}
+
+void LateUpdate()
+{
+    if (stopRumbleAt > 0f && Time.time >= stopRumbleAt)
+    {
+        stopRumbleAt = 0f;
+        Gamepad.current?.SetMotorSpeeds(0f, 0f);
+    }
+}
+
+void OnDisable() { Gamepad.current?.SetMotorSpeeds(0f, 0f); }
+```
+
+Always stop rumble in `OnDisable` too, or a controller can keep buzzing after the game is paused or the scene changes.
+</details>
