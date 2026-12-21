@@ -1,0 +1,396 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Root motion and Animation Rigging"
+world: p
+module: p8
+meta: about 100 minutes · after lesson 2-3 · 3 scripts · 5-question quiz · 3 exercises
+lede: "You'll make a character whose movement comes from the animations themselves, so its feet never skate; whose feet land properly on stairs and slopes instead of floating or sinking; and whose head turns to look where the camera looks. You'll learn when root motion is the right choice, how OnAnimatorMove hands movement to a CharacterController, how foot IK works, and how the Animation Rigging package's constraints add procedural motion on top of any animation."
+video: rGB1ipH6DrM
+videoNote: "b3agz builds foot placement with IK step by step: rays from each foot, moving the IK goals to the ground and lowering the hips. This lesson's FootIK script does the same, with rotation to match slopes."
+more:
+  - bAHhDh19B7o
+next:
+  href: lessons/attach-guns/
+  label: "Next world: attaching guns to the character"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Body from the animation, feet from the world
+
+<Fig name="p8-rootmotion" wide caption="<b>Left:</b> with in-place clips, the script decides the speed, and if it doesn't match the animation's stride the feet slide. With root motion, the clip itself says how far to move each frame, and your code passes that on. <b>Right:</b> foot IK casts a ray under each foot, moves the foot onto whatever is there, and lowers the hips so the lower foot can reach." />
+
+Lesson 2-3 used animations that walk on the spot while the code moves the character. That's how most action games work: the code is in charge, so movement is snappy and easy to tune. But the speed in code must match the stride in the animation, or the feet visibly slide over the ground (**foot skating**).
+
+**Root motion** turns this around: the animation clips contain the movement (an animator recorded the character walking forward 1.4 metres per cycle), and Unity moves the character by exactly that much each frame. Feet never skate, and movements like a heavy stop, a turn on the spot or a stumble look real, because they *are* what the animator made. The cost is control: the character can only move as the clips allow.
+
+Either way, animations are made on flat ground. On stairs, one foot floats and the other sinks. **Inverse kinematics (IK)** fixes that: you say where a hand or foot should be, and Unity bends the limb to put it there.
+
+## <span class="sec-tag">Step 1</span>Root motion clips
+
+<Steps title="Get clips with movement in them">
+
+1. Use the Mixamo character from lesson 2-3. Download **Idle**, **Walking** and **Running** again, this time with **In Place** *unticked*, so the clips carry the character forward.
+2. Select each clip's FBX, **Rig → Animation Type** *Humanoid* (copy the avatar from your character), then on the **Animation** tab tick **Loop Time** and, under **Root Transform Rotation** and **Root Transform Position (Y)**, tick **Bake Into Pose**. Leave **Root Transform Position (XZ)** *unbaked*: that's the forward movement we want to use.
+3. Make an Animator Controller `RootMotionLocomotion` with a float `Speed` and one blend tree: Idle at 0, Walking at 1, Running at 2.
+4. On the player, keep the CharacterController on the parent `Player` object, and the model with its **Animator** as a child. Assign the new controller.
+
+</Steps>
+
+<Callout kind="unity" title="Reading the clip import settings">
+The import preview shows **Average Velocity** for each clip: a walk might say `0, 0, 1.45`, meaning 1.45 m/s forward. If **Loop Match** shows red lights, the clip's end doesn't line up with its start, and the character will jerk or drift every loop. *Bake Into Pose* for rotation and height stops slow, unwanted turning and bobbing from building up over many loops.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Hand the movement to the controller
+
+When a script on the Animator's GameObject has an `OnAnimatorMove` method, Unity stops moving the object itself and calls the method instead, each frame, after the animation has been evaluated. The movement the clip wants is waiting in `animator.deltaPosition`.
+
+<Script file="RootMotionLocomotion.cs" on="the model (the GameObject with the Animator)">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+[RequireComponent(typeof(Animator))]
+public class RootMotionLocomotion : MonoBehaviour
+{
+    [SerializeField] CharacterController controller;      // on the parent Player
+    [SerializeField] Transform cameraTransform;
+    [SerializeField] float turnSpeed = 540f;               // degrees per second
+    [SerializeField] float gravity = -20f;
+    [SerializeField] float speedDamping = 0.15f;
+
+    static readonly int SpeedId = Animator.StringToHash("Speed");
+
+    Animator animator;
+    InputAction moveAction, sprintAction;
+    float verticalSpeed;
+
+    void Awake()
+    {
+        animator = GetComponent<Animator>();
+        animator.applyRootMotion = true;
+        if (controller == null) controller = GetComponentInParent<CharacterController>();
+        if (cameraTransform == null && Camera.main != null) cameraTransform = Camera.main.transform;
+    }
+
+    void Start()
+    {
+        moveAction = InputSystem.actions.FindAction("Player/Move", true);
+        sprintAction = InputSystem.actions.FindAction("Player/Sprint", true);
+    }
+
+    void Update()
+    {
+        Vector2 input = Vector2.ClampMagnitude(moveAction.ReadValue<Vector2>(), 1f);
+
+        // Ask the animation for a pace: 0 idle, 1 walk, 2 run. The clips decide how fast that is.
+        float pace = input.magnitude * (sprintAction.IsPressed() ? 2f : 1f);
+        animator.SetFloat(SpeedId, pace, speedDamping, Time.deltaTime);
+
+        // Turning is still ours: face the camera-relative input direction.
+        if (input.sqrMagnitude > 0.01f)
+        {
+            Vector3 forward = Vector3.ProjectOnPlane(cameraTransform.forward, Vector3.up).normalized;
+            Vector3 right = Vector3.ProjectOnPlane(cameraTransform.right, Vector3.up).normalized;
+            Vector3 dir = forward * input.y + right * input.x;
+            Transform body = controller.transform;
+            body.rotation = Quaternion.RotateTowards(body.rotation, Quaternion.LookRotation(dir), turnSpeed * Time.deltaTime);
+        }
+    }
+
+    // Called instead of Unity applying root motion itself.
+    void OnAnimatorMove()
+    {
+        if (controller == null || !controller.enabled) return;
+
+        // Horizontal movement comes from the clip; vertical from our gravity.
+        Vector3 delta = animator.deltaPosition;
+        delta.y = 0f;
+
+        if (controller.isGrounded && verticalSpeed < 0f) verticalSpeed = -2f;
+        verticalSpeed += gravity * Time.deltaTime;
+        delta.y = verticalSpeed * Time.deltaTime;
+
+        controller.Move(delta);
+
+        // The model stays where it is inside the Player: only the parent moves.
+        transform.localPosition = Vector3.zero;
+    }
+}
+```
+</Script>
+
+Remove or disable the lesson 2-1 controller script on the player (the CharacterController component stays) and add this to the model. Play: the character speeds up and slows down exactly as the clips do, with no sliding. The Animator's **Apply Root Motion** checkbox now reads *Handled by Script*.
+
+## <span class="sec-tag">Step 3</span>Feet on the ground
+
+<Steps title="Turn on IK">
+
+1. Open the Animator Controller, click the cog on the **Base Layer** and tick **IK Pass**. Unity now calls `OnAnimatorIK` on scripts on the Animator's GameObject.
+2. In each clip's import settings, tick **Foot IK** under the Animation tab. It makes the humanoid feet follow the original animation more exactly, which the IK below starts from.
+3. Build some stairs (0.2 m steps) and a 25° ramp, if your course from lesson 2-4 doesn't already have them.
+
+</Steps>
+
+<Script file="FootIK.cs" on="the model, next to the Animator">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(Animator))]
+public class FootIK : MonoBehaviour
+{
+    [SerializeField] LayerMask groundMask = 1;
+    [Tooltip("Height of the ankle above the sole, in metres.")]
+    [SerializeField] float footHeight = 0.09f;
+    [SerializeField] float rayStartAbove = 0.5f;
+    [SerializeField] float rayReachBelow = 0.6f;
+    [SerializeField] float pelvisSmoothing = 8f;
+    [Tooltip("Lower IK weight while moving fast, so it doesn't fight the stride.")]
+    [SerializeField] float fullWeightBelowSpeed = 0.5f;
+    [SerializeField] float noWeightAboveSpeed = 4f;
+
+    Animator animator;
+    float pelvisOffset;
+
+    void Awake()
+    {
+        animator = GetComponent<Animator>();
+    }
+
+    void OnAnimatorIK(int layerIndex)
+    {
+        float speed = animator.velocity.magnitude;
+        float weight = 1f - Mathf.InverseLerp(fullWeightBelowSpeed, noWeightAboveSpeed, speed);
+
+        bool leftHit = FindGround(AvatarIKGoal.LeftFoot, out Vector3 leftPos, out Quaternion leftRot);
+        bool rightHit = FindGround(AvatarIKGoal.RightFoot, out Vector3 rightPos, out Quaternion rightRot);
+
+        // How far below the character's root does each foot need to go?
+        float root = transform.position.y;
+        float leftDrop = leftHit ? leftPos.y - root - footHeight : 0f;
+        float rightDrop = rightHit ? rightPos.y - root - footHeight : 0f;
+        float wantedPelvis = Mathf.Min(leftDrop, rightDrop, 0f) * weight;   // only ever lower it
+
+        pelvisOffset = Mathf.Lerp(pelvisOffset, wantedPelvis, pelvisSmoothing * Time.deltaTime);
+        animator.bodyPosition += Vector3.up * pelvisOffset;
+
+        Place(AvatarIKGoal.LeftFoot, leftHit, leftPos, leftRot, weight);
+        Place(AvatarIKGoal.RightFoot, rightHit, rightPos, rightRot, weight);
+    }
+
+    bool FindGround(AvatarIKGoal foot, out Vector3 position, out Quaternion rotation)
+    {
+        Vector3 animated = animator.GetIKPosition(foot);
+        Vector3 origin = new Vector3(animated.x, transform.position.y + rayStartAbove, animated.z);
+
+        if (Physics.Raycast(origin, Vector3.down, out RaycastHit hit, rayStartAbove + rayReachBelow, groundMask, QueryTriggerInteraction.Ignore))
+        {
+            // Keep the animated height above the ground (for steps mid-stride), resting on the hit point.
+            float lift = Mathf.Max(0f, animated.y - transform.position.y - footHeight);
+            position = hit.point + Vector3.up * (footHeight + lift);
+            // Tilt the foot to match the slope.
+            rotation = Quaternion.FromToRotation(Vector3.up, hit.normal) * animator.GetIKRotation(foot);
+            return true;
+        }
+
+        position = animated;
+        rotation = animator.GetIKRotation(foot);
+        return false;
+    }
+
+    void Place(AvatarIKGoal foot, bool found, Vector3 position, Quaternion rotation, float weight)
+    {
+        float w = found ? weight : 0f;
+        animator.SetIKPositionWeight(foot, w);
+        animator.SetIKRotationWeight(foot, w);
+        animator.SetIKPosition(foot, position);
+        animator.SetIKRotation(foot, rotation);
+    }
+}
+```
+</Script>
+
+Set **Ground Mask** to the level's layers (not *Player*). Stand on the stairs: without the script, one foot floats in the air above the lower step; with it, both feet rest on their steps, the hips drop, and the knees bend to make it work. On the ramp, the feet tilt to match the slope.
+
+## <span class="sec-tag">Step 4</span>A head that follows the camera
+
+Lesson 2-3 turned the head with Unity's built-in look-at IK. The **Animation Rigging** package (already used for hands in lesson 3-1) is more flexible: you stack **constraints** on bones, and they're applied on top of whatever animation is playing.
+
+<Steps title="A head aim rig">
+
+1. If you haven't already, install **Animation Rigging** from the Package Manager. Select the model and use **Animation Rigging → Rig Setup**: it adds a **Rig Builder** to the model and a child `Rig 1` with a **Rig** component. Rename it `HeadRig`.
+2. Make an empty `LookTarget` in the scene (not under the player).
+3. Under `HeadRig`, add an empty `HeadAim` with a **Multi-Aim Constraint**: **Constrained Object** `mixamorig:Head`, **Aim Axis** `Z`, **Up Axis** `Y`, **Source Objects** `LookTarget` with weight 1, **Limits** -70 to 70.
+4. Add another, `NeckAim`, on `mixamorig:Neck` with the same target, **weight 0.4** on the constraint and limits -40 to 40. Splitting the turn between neck and head looks far more natural than turning the head alone.
+5. Add the script below to the model.
+
+</Steps>
+
+<Script file="LookAtCamera.cs" on="the model">
+```csharp
+using UnityEngine;
+using UnityEngine.Animations.Rigging;
+
+public class LookAtCamera : MonoBehaviour
+{
+    [SerializeField] Rig headRig;
+    [SerializeField] Transform lookTarget;
+    [SerializeField] Transform body;                     // the Player, for its facing
+    [SerializeField] Transform cameraTransform;
+    [SerializeField] float lookDistance = 10f;
+    [Tooltip("Stop looking when the camera faces further than this from the body's forward.")]
+    [SerializeField, Range(0f, 180f)] float maxAngle = 110f;
+    [SerializeField] float targetSmoothTime = 0.12f;
+    [SerializeField] float weightChangeSpeed = 3f;
+
+    Vector3 targetVelocity;
+
+    void Awake()
+    {
+        if (cameraTransform == null && Camera.main != null) cameraTransform = Camera.main.transform;
+        if (body == null) body = transform.parent;
+    }
+
+    void Update()
+    {
+        // Look at a point some distance along the camera's view.
+        Vector3 wanted = cameraTransform.position + cameraTransform.forward * lookDistance;
+        lookTarget.position = Vector3.SmoothDamp(lookTarget.position, wanted, ref targetVelocity, targetSmoothTime);
+
+        // Looking behind would twist the neck: fade the rig out instead.
+        Vector3 flatView = Vector3.ProjectOnPlane(cameraTransform.forward, Vector3.up);
+        float angle = Vector3.Angle(body.forward, flatView);
+        float wantedWeight = angle < maxAngle ? 1f : 0f;
+        headRig.weight = Mathf.MoveTowards(headRig.weight, wantedWeight, weightChangeSpeed * Time.deltaTime);
+    }
+}
+```
+</Script>
+
+Drag in `HeadRig`, `LookTarget` and the player, and play. Orbit the camera: the character's head and neck turn to look where you're looking, smoothly, on top of the idle, walk and run animations. Swing the camera behind: the head eases back to forward instead of turning unnaturally.
+
+## <span class="sec-tag">Line by line</span>The ideas
+
+### When to use root motion
+
+| Use root motion for | Use in-place and code for |
+|---|---|
+| Realistic, weighty characters (adventure, sports, story games) | Fast, responsive action (shooters, platformers) |
+| Moves whose path matters: a vault, a dodge roll, a sword lunge, a stumble | Anything that must stop or turn instantly |
+| NPCs walking at the animation's natural pace | Movement tuned by designers in numbers |
+
+Many games mix both: in-place locomotion for responsiveness, and root motion only for special moves. You can turn root motion on for a single state with `animator.applyRootMotion` or by handling it differently in `OnAnimatorMove` depending on the state.
+
+### OnAnimatorMove
+
+Each frame, the Animator works out how far the clip's root moved (`deltaPosition`) and turned (`deltaRotation`). Without `OnAnimatorMove`, it moves the GameObject by that amount itself, which bypasses the CharacterController and walks through walls. With `OnAnimatorMove`, you decide: here, the horizontal part goes through `controller.Move` (so collisions work) and gravity is added on top. Because the Animator is on a child, the script moves the *parent's* controller and keeps the model at local zero.
+
+### IK goals and the IK pass
+
+An **IK goal** is a target for a hand or foot. In `OnAnimatorIK`, after the animation has posed the body, you set each goal's position and rotation and a **weight** from 0 (animation only) to 1 (goal fully reached). Unity then bends the leg's joints to reach it. `GetIKPosition` before you change it tells you where the animation put the foot, which is where the ray starts from.
+
+The foot weight is lowered while moving fast, because a running stride lifts the feet high on purpose, and pinning them to the ground would make the run look like a shuffle.
+
+### Lowering the pelvis
+
+If only the feet moved, the lower foot on a step couldn't reach: the leg isn't long enough while the hips are still at flat-ground height. So the script finds which foot must go lowest and lowers the whole body (`bodyPosition`) by that much, smoothly. Only ever lowering, never raising, keeps the character from bouncing upward on bumps.
+
+### Animation Rigging constraints
+
+A **Rig** is a group of constraints with one overall `weight`, so fading the head rig to 0 switches off every constraint in it smoothly. A **Multi-Aim Constraint** turns a bone so one of its axes points at a target, within limits. Others in the package include **Two Bone IK** (hands on a gun, lesson 3-1), **Damped Transform** (a tail or ponytail that lags behind), **Override Transform** and **Twist Correction**. They're evaluated after the Animator every frame, so they work with any animation, including root motion.
+
+<Callout kind="core" title="Built-in IK or Animation Rigging?">
+Unity's built-in humanoid IK (`OnAnimatorIK`, `SetLookAtPosition`) is quick to use from code and good for feet and simple looking. Animation Rigging is set up in the editor, works on any rig (not just humanoids), stacks many constraints with weights, and can be previewed in edit mode. Real projects often use both, as this lesson does: built-in IK for feet, rigging for head and hands.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| The character walks through walls | Root motion moved the Transform directly | Handle it in `OnAnimatorMove` and use `controller.Move` |
+| The model drifts away from its parent | Root motion is applied to the child | Reset `transform.localPosition` in `OnAnimatorMove`, as the script does |
+| Slowly turns or rises while walking | Root rotation or Y position not baked | Tick **Bake Into Pose** for rotation and Y in the clip settings |
+| `OnAnimatorIK` is never called | **IK Pass** is off, or the script isn't on the Animator's GameObject | Tick IK Pass on the layer; move the script |
+| Feet sink into the ground | **Foot Height** too small for this model | Raise it until the soles sit on the floor |
+| Character bounces up and down on flat ground | Pelvis offset follows every tiny height change | Only lower the pelvis (as the script does) and raise **Pelvis Smoothing** less aggressively |
+| Head snaps or twists when looking behind | No limits and no fade-out | Set constraint limits and fade the rig weight by angle |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What is foot skating?', o:['A character sliding on ice','Feet appearing to slide because the code\'s speed does not match the animation\'s stride','Feet sinking into the ground','A root motion error message'], a:1, w:'When the character moves at a different speed from the stride in the clip, the planted feet visibly slide.'},
+  {q:'What happens when a script on the Animator\'s GameObject has an OnAnimatorMove method?', o:['Root motion is switched off completely','Unity stops applying root motion itself and lets the script use deltaPosition and deltaRotation','The Animator stops playing','IK is switched on'], a:1, w:'OnAnimatorMove hands root motion over to your code, so you can apply it through a CharacterController or Rigidbody.'},
+  {q:'Why does FootIK lower the pelvis?', o:['To make the character look tired','So the foot on the lower step can actually reach it','To stop root motion','Because IK needs the pelvis at zero'], a:1, w:'With the hips at flat-ground height, the leg is too short to reach a lower step. Lowering the body lets both feet touch.'},
+  {q:'Why is foot IK weight reduced while running?', o:['IK cannot run while moving','Pinning feet to the ground fights the high steps of a run and makes it look like a shuffle','It saves performance','The Animator ignores IK above walking speed'], a:1, w:'The run animation lifts the feet on purpose. Strong foot IK would drag them down.'},
+  {q:'What does setting a Rig\'s weight to 0 do?', o:['Deletes its constraints','Switches off all its constraints at once, smoothly if faded','Resets the animation','Stops the Animator'], a:1, w:'A Rig\'s weight scales every constraint in it, so fading it fades the whole group.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Turn on the spot
+
+Root-motion characters often have turn-in-place clips. Without them, make an idle character turning more than 90° shuffle round by playing the walk slowly while turning.
+
+<details>
+<summary>Show a solution</summary>
+
+When the input points far from where the body faces, feed a small pace into the blend tree while the rotation catches up:
+
+```csharp
+// in Update, after computing dir:
+float angleToInput = Vector3.Angle(controller.transform.forward, dir);
+if (pace < 0.3f && angleToInput > 90f) pace = 0.3f;     // shuffle the feet while turning
+animator.SetFloat(SpeedId, pace, speedDamping, Time.deltaTime);
+```
+
+A pace of 0.3 blends mostly idle with some walk, so the feet move a little. The small root motion it adds is mostly forward, which a quick turn hides. For a polished game, add proper *Turn Left 90* and *Turn Right 90* clips and play them with a trigger.
+</details>
+
+### 2. A ponytail
+
+Give a character a ponytail or a tail that lags behind and sways when they move, using Animation Rigging.
+
+<details>
+<summary>Show a solution</summary>
+
+No code is needed. Model or import a chain of bones for the tail (or make one from three nested empties with small capsules on them). Under the rig, add a **Damped Transform** constraint for each bone in the chain: **Constrained Object** is the bone, **Source Object** is its parent, **Damp Position** about 0.3 and **Damp Rotation** about 0.6. Each bone now follows its parent with a little lag, so the chain trails and swings as the character runs and turns. Add the whole chain to a separate **Rig** so you can fade it out in cutscenes.
+</details>
+
+### 3. Vault over a low wall with MatchTarget
+
+Play a vault clip and make the character's hand land exactly on the top of the wall, wherever it is.
+
+<details>
+<summary>Show a solution</summary>
+
+`Animator.MatchTarget` bends a root-motion clip so a chosen body part arrives at a chosen point between two moments of the clip. Find the wall's top with a ray, play the vault, and ask for the left hand to land there between 10% and 40% of the clip:
+
+```csharp
+void TryVault()
+{
+    Transform body = controller.transform;
+    if (!Physics.Raycast(body.position + Vector3.up * 0.6f, body.forward, out RaycastHit wall, 1.2f)) return;
+    if (!Physics.Raycast(wall.point + body.forward * 0.15f + Vector3.up * 1.5f, Vector3.down, out RaycastHit top, 1.5f)) return;
+
+    animator.CrossFadeInFixedTime("Vault", 0.1f);
+    vaultTarget = top.point;
+    vaulting = true;
+}
+
+void Update()
+{
+    // ... in addition to the normal update:
+    if (vaulting && !animator.IsInTransition(0) && !animator.isMatchingTarget)
+    {
+        animator.MatchTarget(vaultTarget, controller.transform.rotation, AvatarTarget.LeftHand,
+            new MatchTargetWeightMask(Vector3.one, 0f), 0.1f, 0.4f);
+        vaulting = false;
+    }
+}
+```
+
+`MatchTarget` must be called while the vault state is playing (not during the blend into it). Turn off the CharacterController's collisions with the wall during the vault, or the wall will stop the root motion: a common trick is to switch the controller off and move the Transform directly for the vault's duration.
+</details>

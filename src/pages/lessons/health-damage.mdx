@@ -1,0 +1,532 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Health, damage and death"
+world: p
+module: p7
+meta: about 90 minutes · after lesson 2-6 · 7 scripts · 5-question quiz · 3 exercises
+lede: "You'll build one Health component that works for the player, crates and (in lesson 3-2) targets and enemies: it takes damage through a small interface, gives the player a moment of invulnerability after each hit, slowly regenerates, and announces every change as an event. Then you'll add lava that burns, fall damage, crates that break apart, checkpoints, and a player who dies and respawns at the last one."
+video: 0T5ei9jN63M
+videoNote: "Code Monkey builds a reusable health system with events, so other scripts react to damage and death without the health code knowing about them. This lesson follows the same design."
+more:
+  - BLfNP4Sc_iA
+buildsOn:
+  - movement-course
+next:
+  href: lessons/root-motion-rigging/
+  label: "Next: root motion and Animation Rigging"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>A number and some announcements
+
+<Fig name="p7-health" wide caption="<b>Left:</b> anything that hurts calls <code>TakeDamage</code> through the <code>IDamageable</code> interface, with a <code>DamageInfo</code> saying how much, where and from whom. <b>Middle:</b> Health applies it and raises events. <b>Right:</b> the health bar, the hurt effects, respawning and breaking all listen to those events. None of them know about each other." />
+
+It's tempting to write health straight into the player script: a number, an `if` when it reaches zero, a respawn. Then crates need health, and enemies, and glass, and the player script's death code is no use to any of them. The way out is to split the job:
+
+- **Health** owns the number. It knows how to lose and gain health, and it *announces* what happened through events: *I was damaged*, *I changed*, *I died*.
+- **Listeners** decide what that means. The player respawns; a crate breaks; an enemy ragdolls; the HUD redraws its bar.
+- **Damage sources** (lava, bullets, falls) don't care what they hit. They look for anything that can be hurt, through an interface, and hand it a `DamageInfo`.
+
+## <span class="sec-tag">Step 1</span>Damage as data
+
+<Script file="Damage.cs" on="nothing: it's not a component">
+```csharp
+using UnityEngine;
+
+// Everything a hit needs to tell whoever it hits.
+public struct DamageInfo
+{
+    public float Amount;
+    public Vector3 Point;      // where it hit, in world space
+    public Vector3 Direction;  // which way the damage was travelling
+    public GameObject Source;  // who or what caused it (may be null)
+
+    public DamageInfo(float amount, Vector3 point, Vector3 direction, GameObject source)
+    {
+        Amount = amount;
+        Point = point;
+        Direction = direction;
+        Source = source;
+    }
+}
+
+// Anything that can be hurt: players, enemies, crates, glass.
+public interface IDamageable
+{
+    void TakeDamage(DamageInfo info);
+}
+```
+</Script>
+
+This file is exactly the one lesson 3-2 uses for guns, so bullets will hurt everything you make in this lesson without changes.
+
+## <span class="sec-tag">Step 2</span>Health
+
+<Script file="Health.cs" on="anything that can be hurt">
+```csharp
+using System;
+using UnityEngine;
+using UnityEngine.Events;
+
+public class Health : MonoBehaviour, IDamageable
+{
+    [SerializeField] float maxHealth = 100f;
+    [Tooltip("Seconds of invulnerability after being hurt. 0 for none.")]
+    [SerializeField, Min(0f)] float invulnerableSeconds = 0f;
+
+    [Header("Regeneration")]
+    [SerializeField, Min(0f)] float regenPerSecond = 0f;
+    [Tooltip("Seconds after the last hit before regeneration starts.")]
+    [SerializeField, Min(0f)] float regenDelay = 4f;
+
+    [SerializeField] bool destroyOnDeath;
+    [Tooltip("For designers: wire up effects in the Inspector without code.")]
+    [SerializeField] UnityEvent onDied;
+
+    public float Current { get; private set; }
+    public float Max => maxHealth;
+    public float Fraction => maxHealth > 0f ? Current / maxHealth : 0f;   // 0..1, for bars
+    public bool IsDead => Current <= 0f;
+    public bool IsInvulnerable => Time.time < invulnerableUntil;
+
+    // Subscribe with += in OnEnable and remove with -= in OnDisable.
+    public event Action<DamageInfo> Damaged;
+    public event Action<float> Healed;                 // how much
+    public event Action<float, float> Changed;        // current, max
+    public event Action<Health> Died;
+
+    float invulnerableUntil;
+    float lastHurtTime = -999f;
+
+    void Awake()
+    {
+        Current = maxHealth;
+    }
+
+    void Update()
+    {
+        if (regenPerSecond > 0f && !IsDead && Current < maxHealth && Time.time - lastHurtTime >= regenDelay)
+        {
+            Heal(regenPerSecond * Time.deltaTime);
+        }
+    }
+
+    public void TakeDamage(DamageInfo info)
+    {
+        if (IsDead || IsInvulnerable || info.Amount <= 0f) return;
+
+        Current = Mathf.Max(0f, Current - info.Amount);
+        lastHurtTime = Time.time;
+        invulnerableUntil = Time.time + invulnerableSeconds;
+
+        Damaged?.Invoke(info);
+        Changed?.Invoke(Current, maxHealth);
+
+        if (Current <= 0f)
+        {
+            Died?.Invoke(this);
+            onDied.Invoke();
+            if (destroyOnDeath) Destroy(gameObject);
+        }
+    }
+
+    public void Heal(float amount)
+    {
+        if (IsDead || amount <= 0f || Current >= maxHealth) return;
+        float before = Current;
+        Current = Mathf.Min(maxHealth, Current + amount);
+        Healed?.Invoke(Current - before);
+        Changed?.Invoke(Current, maxHealth);
+    }
+
+    public void ResetHealth()
+    {
+        Current = maxHealth;
+        invulnerableUntil = 0f;
+        Changed?.Invoke(Current, maxHealth);
+    }
+}
+```
+</Script>
+
+Add **Health** to your player with **Max Health** 100, **Invulnerable Seconds** 0.6, **Regen Per Second** 5 and **Regen Delay** 4.
+
+## <span class="sec-tag">Step 3</span>Things that hurt
+
+### Lava, spikes and gas
+
+<Script file="HazardZone.cs" on="a trigger volume: lava, spikes, poison gas">
+```csharp
+using System.Collections.Generic;
+using UnityEngine;
+
+public class HazardZone : MonoBehaviour
+{
+    [SerializeField] float damagePerTick = 15f;
+    [SerializeField, Min(0.05f)] float secondsPerTick = 0.5f;
+
+    // Everything inside, and when we next hurt it.
+    readonly Dictionary<IDamageable, float> inside = new Dictionary<IDamageable, float>();
+    readonly List<IDamageable> due = new List<IDamageable>();
+
+    void OnTriggerEnter(Collider other)
+    {
+        IDamageable target = other.GetComponentInParent<IDamageable>();
+        if (target != null && !inside.ContainsKey(target)) inside.Add(target, Time.time);   // hurt at once
+    }
+
+    void OnTriggerExit(Collider other)
+    {
+        IDamageable target = other.GetComponentInParent<IDamageable>();
+        if (target != null) inside.Remove(target);
+    }
+
+    void Update()
+    {
+        due.Clear();
+        foreach (var pair in inside) if (Time.time >= pair.Value) due.Add(pair.Key);
+
+        foreach (IDamageable target in due)
+        {
+            // A destroyed object still sits in the dictionary: check before using it.
+            if (target is Object unityObject && unityObject == null) { inside.Remove(target); continue; }
+
+            Vector3 at = target is Component c ? c.transform.position : transform.position;
+            target.TakeDamage(new DamageInfo(damagePerTick, at, Vector3.up, gameObject));
+            inside[target] = Time.time + secondsPerTick;
+        }
+    }
+}
+```
+</Script>
+
+Make a flat orange cube `Lava` with a **Box Collider** set to **Is Trigger** and a little taller than the cube, so walking onto it puts you inside. Add **HazardZone**. Walk in: you lose 15 health at once, then 15 every half second, until you step out.
+
+### Falling too far
+
+<Script file="FallDamage.cs" on="the Player, next to the controller and Health">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(Health))]
+public class FallDamage : MonoBehaviour
+{
+    [SerializeField] ThirdPersonController controller;
+    [Tooltip("Falls shorter than this (metres) do no harm.")]
+    [SerializeField] float safeHeight = 4f;
+    [SerializeField] float damagePerMetre = 12f;
+
+    Health health;
+    float highestY;
+    bool wasGrounded = true;
+
+    void Awake()
+    {
+        health = GetComponent<Health>();
+        if (controller == null) controller = GetComponent<ThirdPersonController>();
+    }
+
+    void Update()
+    {
+        bool grounded = controller.IsGrounded;
+
+        if (!grounded)
+        {
+            if (wasGrounded) highestY = transform.position.y;          // just left the ground
+            highestY = Mathf.Max(highestY, transform.position.y);       // track the peak of a jump
+        }
+        else if (!wasGrounded)
+        {
+            float fell = highestY - transform.position.y;
+            if (fell > safeHeight)
+            {
+                float damage = (fell - safeHeight) * damagePerMetre;
+                health.TakeDamage(new DamageInfo(damage, transform.position, Vector3.down, null));
+            }
+        }
+        wasGrounded = grounded;
+    }
+}
+```
+</Script>
+
+This uses the `ThirdPersonController` from lesson 2-4; for the first-person player, use its own grounded check in the same way.
+
+## <span class="sec-tag">Step 4</span>Dying and respawning
+
+<Script file="Checkpoint.cs" on="a trigger at each checkpoint">
+```csharp
+using UnityEngine;
+
+public class Checkpoint : MonoBehaviour
+{
+    [SerializeField] Transform spawnPoint;    // where to appear, facing which way
+    [SerializeField] Light lamp;              // optional: lights up when reached
+
+    void OnTriggerEnter(Collider other)
+    {
+        if (!other.TryGetComponent(out PlayerRespawn player)) return;
+        player.SetCheckpoint(spawnPoint != null ? spawnPoint : transform);
+        if (lamp != null) lamp.enabled = true;
+    }
+}
+```
+</Script>
+
+<Script file="PlayerRespawn.cs" on="the Player">
+```csharp
+using System.Collections;
+using UnityEngine;
+
+[RequireComponent(typeof(Health))]
+public class PlayerRespawn : MonoBehaviour
+{
+    [SerializeField] float respawnDelay = 2f;
+    [Tooltip("Scripts to switch off while dead: movement, interaction, shooting.")]
+    [SerializeField] Behaviour[] disableWhileDead;
+
+    Health health;
+    CharacterController controller;
+    Vector3 spawnPosition;
+    Quaternion spawnRotation;
+
+    void Awake()
+    {
+        health = GetComponent<Health>();
+        controller = GetComponent<CharacterController>();
+        spawnPosition = transform.position;          // start as the first checkpoint
+        spawnRotation = transform.rotation;
+    }
+
+    void OnEnable()  { health.Died += OnDied; }
+    void OnDisable() { health.Died -= OnDied; }
+
+    public void SetCheckpoint(Transform point)
+    {
+        spawnPosition = point.position;
+        spawnRotation = point.rotation;
+    }
+
+    void OnDied(Health h)
+    {
+        StartCoroutine(RespawnAfterDelay());
+    }
+
+    IEnumerator RespawnAfterDelay()
+    {
+        foreach (Behaviour b in disableWhileDead) b.enabled = false;
+        yield return new WaitForSeconds(respawnDelay);
+
+        // A CharacterController overwrites the position you set while it's enabled,
+        // so switch it off, move, and switch it on again.
+        if (controller != null) controller.enabled = false;
+        transform.SetPositionAndRotation(spawnPosition, spawnRotation);
+        if (controller != null) controller.enabled = true;
+
+        health.ResetHealth();
+        foreach (Behaviour b in disableWhileDead) b.enabled = true;
+    }
+}
+```
+</Script>
+
+Drag the player's controller and Interactor into **Disable While Dead**. Place two or three checkpoints along your course (lesson 2-4): a glowing post with a trigger box around it and an empty `SpawnPoint` child where the player should reappear. Now die in the lava: the controls stop, and two seconds later you're back at the last checkpoint you touched, at full health.
+
+<Callout kind="tip" title="Coroutines in one paragraph">
+`RespawnAfterDelay` is a **coroutine**: a method that can pause. `StartCoroutine` runs it until the first `yield return`; `new WaitForSeconds(2f)` tells Unity to carry on from that line two seconds later. It's the easiest way to write "do this, wait, then do that" without a timer field. Lesson 5-4 and Key of C#'s Unity track explain them properly.
+</Callout>
+
+## <span class="sec-tag">Step 5</span>Crates that break
+
+<Script file="Breakable.cs" on="a crate, next to Health">
+```csharp
+using UnityEngine;
+
+[RequireComponent(typeof(Health))]
+public class Breakable : MonoBehaviour
+{
+    [Tooltip("A prefab of the pieces: several small cubes with Rigidbodies.")]
+    [SerializeField] GameObject brokenPrefab;
+    [SerializeField] float pushForce = 4f;
+    [SerializeField] float piecesLifetime = 6f;
+
+    Health health;
+    Vector3 lastHitDirection = Vector3.up;
+
+    void Awake() { health = GetComponent<Health>(); }
+
+    void OnEnable()
+    {
+        health.Damaged += OnDamaged;
+        health.Died += OnDied;
+    }
+
+    void OnDisable()
+    {
+        health.Damaged -= OnDamaged;
+        health.Died -= OnDied;
+    }
+
+    void OnDamaged(DamageInfo info) { lastHitDirection = info.Direction; }
+
+    void OnDied(Health h)
+    {
+        if (brokenPrefab != null)
+        {
+            GameObject pieces = Instantiate(brokenPrefab, transform.position, transform.rotation);
+            foreach (Rigidbody rb in pieces.GetComponentsInChildren<Rigidbody>())
+            {
+                // Throw the pieces the way the hit was going, plus a little at random.
+                Vector3 push = (lastHitDirection + Random.insideUnitSphere * 0.5f).normalized * pushForce;
+                rb.AddForce(push, ForceMode.VelocityChange);
+            }
+            Destroy(pieces, piecesLifetime);
+        }
+        Destroy(gameObject);
+    }
+}
+```
+</Script>
+
+Make a crate cube with **Health** (Max 30) and **Breakable**. For the pieces, make a prefab of eight small cubes (half the crate's size) with Rigidbodies, arranged like the crate. Push a crate into the lava: it takes damage, breaks and scatters. (In lesson 3-2 your gun will break them too.)
+
+## <span class="sec-tag">Line by line</span>The design, explained
+
+### Why events
+
+`Health` raises `Damaged`, `Healed`, `Changed` and `Died` and then gets on with its life. It doesn't know who's listening: maybe nobody, maybe five scripts. Each listener subscribes with `+=` in `OnEnable` and unsubscribes with `-=` in `OnDisable`. Adding a new reaction (a camera shake when hurt, an achievement for dying in lava) means writing a new listener, never editing `Health`. `?.Invoke` means "call it if anyone is subscribed".
+
+### Invulnerability frames
+
+Without them, standing in fire for one second with damage every frame would remove health 60 times. After a hit, `invulnerableUntil` blocks further damage for a moment. Players see it as fairness: one mistake costs one hit. Show it, too: flash the character or make it blink (exercise 1), so the player knows they're briefly safe.
+
+### Regeneration
+
+Health creeps back up only after `regenDelay` seconds without being hurt. That's the "get to cover and recover" loop of most modern shooters. Set `regenPerSecond` to 0 for a game where health only comes back from pickups.
+
+### The hazard's dictionary
+
+A trigger reports when something enters and leaves, not every frame. So the hazard remembers who's inside and *when to hurt them next*, in a `Dictionary<IDamageable, float>`. Each object has its own timer, so two players entering at different times are hurt on their own schedules. Objects destroyed while inside (a crate that broke) never send `OnTriggerExit`, so the update checks for Unity's "destroyed" null before using them. The pattern `target is Object o && o == null` uses Unity's own null check, which knows about destroyed objects.
+
+### Moving a CharacterController
+
+A CharacterController keeps its own idea of where it is. Setting `transform.position` while it's enabled is often undone on the next `Move`. Disable it, move, enable it again: the standard way to teleport one.
+
+<Callout kind="core" title="Behaviour[] for 'switch these off'">
+`Behaviour` is the base class of every component with an **enabled** checkbox (all scripts, colliders excepted). A `Behaviour[]` field lets you drag in any mix of components to switch off while dead, without the respawn script knowing their types. It's another small way to keep scripts from depending on each other.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Lava kills instantly | No invulnerability and damage every frame | Use ticks, as HazardZone does, and some invulnerable seconds |
+| Lava never hurts | The player's collider isn't inside the trigger, or no Rigidbody/CharacterController is involved | Make the trigger taller than the floor; a CharacterController counts for triggers |
+| Respawn puts you back where you died | Position was set while the CharacterController was enabled | Disable it, move, enable it again |
+| Fall damage on every jump | Measuring from the jump's start instead of the highest point, or safe height too low | Track the peak height; raise **Safe Height** |
+| Errors after an object is destroyed | A listener didn't unsubscribe | Always pair `+=` in `OnEnable` with `-=` in `OnDisable` |
+| Health bar doesn't update after healing | The bar listens to `Damaged` only | Listen to `Changed`, which fires for every change |
+| Broken pieces fly off at huge speed | Pieces spawn overlapping each other and the floor | Leave small gaps between pieces; spawn slightly above the floor |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why does Health raise events instead of calling the respawn and UI code itself?', o:['Events are faster','So the same Health works on players, crates and enemies, each reacting in its own way','Unity requires events on components','To save memory'], a:1, w:'Health stays reusable because it does not know what its owner does on death; listeners decide.'},
+  {q:'What do invulnerability seconds prevent?', o:['Healing','Taking damage many times in quick succession from one source','Dying from falls','Respawning'], a:1, w:'After a hit, further damage is ignored briefly, so one mistake costs one hit.'},
+  {q:'Why does PlayerRespawn disable the CharacterController before moving the player?', o:['To stop the death animation','Because an enabled CharacterController can overwrite a position set on the Transform','Because Health requires it','It is not needed'], a:1, w:'The controller keeps its own position. Disabling it while teleporting makes the move stick.'},
+  {q:'What does `yield return new WaitForSeconds(2f)` do inside a coroutine?', o:['Freezes the game for 2 seconds','Pauses that coroutine for 2 seconds while the game carries on','Waits 2 frames','Destroys the object after 2 seconds'], a:1, w:'Only the coroutine waits. Everything else keeps running, and the coroutine resumes after the delay.'},
+  {q:'A crate breaks while inside a HazardZone. Why does the zone check `target is Object o && o == null`?', o:['To heal the crate','A destroyed object never sends OnTriggerExit, so the zone must notice it is gone before using it','Dictionaries cannot hold destroyed objects','To find the crate\'s parent'], a:1, w:'Destroyed objects stay in the dictionary. Unity\'s null check tells the zone to drop them.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Blink while invulnerable
+
+Make the player's renderers blink on and off while `Health.IsInvulnerable` is true.
+
+<details>
+<summary>Show a solution</summary>
+
+A listener script toggles the renderers ten times a second while invulnerable, and makes sure they end up visible:
+
+```csharp
+[RequireComponent(typeof(Health))]
+public class HurtBlink : MonoBehaviour
+{
+    [SerializeField] Renderer[] renderers;
+    [SerializeField] float blinksPerSecond = 10f;
+    Health health;
+
+    void Awake() { health = GetComponent<Health>(); }
+
+    void Update()
+    {
+        bool visible = !health.IsInvulnerable || Mathf.Repeat(Time.time * blinksPerSecond, 1f) < 0.5f;
+        foreach (Renderer r in renderers) r.enabled = visible;
+    }
+}
+```
+
+`Mathf.Repeat(x, 1)` gives the fractional part, going 0 to 1 and back to 0 repeatedly, so comparing with 0.5 switches on and off evenly.
+</details>
+
+### 2. Health pickups
+
+Make a heart that heals 25 when touched, and doesn't get used up if your health is already full.
+
+<details>
+<summary>Show a solution</summary>
+
+```csharp
+public class HealthPickup : MonoBehaviour
+{
+    [SerializeField] float amount = 25f;
+
+    void OnTriggerEnter(Collider other)
+    {
+        Health health = other.GetComponentInParent<Health>();
+        if (health == null || health.IsDead || health.Current >= health.Max) return;
+        health.Heal(amount);
+        Destroy(gameObject);
+    }
+}
+```
+
+Checking `Current >= Max` first means a full-health player walks past without wasting it, which players appreciate. Give it a spinning, bobbing look with the `Pickup` script from lesson 1-3.
+</details>
+
+### 3. Knockback from damage
+
+When hit, push the player away from where the damage came from, using `Launch` from lesson 2-4.
+
+<details>
+<summary>Show a solution</summary>
+
+`DamageInfo.Direction` says which way the damage was travelling, so push along it, flattened, plus a little upward:
+
+```csharp
+[RequireComponent(typeof(Health))]
+public class Knockback : MonoBehaviour
+{
+    [SerializeField] ThirdPersonController controller;
+    [SerializeField] float strength = 6f;
+    Health health;
+
+    void Awake() { health = GetComponent<Health>(); }
+    void OnEnable()  { health.Damaged += OnDamaged; }
+    void OnDisable() { health.Damaged -= OnDamaged; }
+
+    void OnDamaged(DamageInfo info)
+    {
+        Vector3 away = Vector3.ProjectOnPlane(info.Direction, Vector3.up).normalized;
+        controller.Launch(away * strength + Vector3.up * 3f);
+    }
+}
+```
+
+The lava's direction is straight up, so its flat part is zero and you only hop. A bullet's direction pushes you back. Scale `strength` by `info.Amount` for bigger hits.
+</details>

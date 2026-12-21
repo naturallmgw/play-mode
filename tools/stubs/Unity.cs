@@ -192,6 +192,10 @@ namespace UnityEngine
         public static Quaternion LookRotation(Vector3 forward, Vector3 upwards) => default;
         public static Quaternion AngleAxis(float angle, Vector3 axis) => default;
         public static Quaternion Slerp(Quaternion a, Quaternion b, float t) => default;
+        public static Quaternion FromToRotation(Vector3 fromDirection, Vector3 toDirection) => default;
+        public static float Dot(Quaternion a, Quaternion b) => 0;
+        public static Quaternion SlerpUnclamped(Quaternion a, Quaternion b, float t) => default;
+        public Quaternion normalized => default; public void ToAngleAxis(out float angle, out Vector3 axis) { angle = 0; axis = default; }
         public static Quaternion Lerp(Quaternion a, Quaternion b, float t) => default;
         public static Quaternion RotateTowards(Quaternion from, Quaternion to, float maxDegreesDelta) => default;
         public static Quaternion Inverse(Quaternion rotation) => default;
@@ -237,7 +241,7 @@ namespace UnityEngine
         public static float Sin(float f) => 0; public static float Cos(float f) => 0; public static float Tan(float f) => 0; public static float Atan2(float y, float x) => 0;
         public static float Asin(float f) => 0; public static float Acos(float f) => 0; public static float Atan(float f) => 0; public static float Log(float f) => 0;
         public static float Sqrt(float f) => 0; public static float Abs(float f) => 0; public static int Abs(int v) => 0;
-        public static float Min(float a, float b) => 0; public static int Min(int a, int b) => 0; public static float Max(float a, float b) => 0; public static int Max(int a, int b) => 0;
+        public static float Min(float a, float b) => 0; public static int Min(int a, int b) => 0; public static float Max(float a, float b) => 0; public static int Max(int a, int b) => 0; public static float Min(params float[] values) => 0; public static float Max(params float[] values) => 0; public static int Min(params int[] values) => 0; public static int Max(params int[] values) => 0;
         public static float Clamp(float value, float min, float max) => 0; public static int Clamp(int value, int min, int max) => 0; public static float Clamp01(float value) => 0;
         public static float Lerp(float a, float b, float t) => 0; public static float LerpAngle(float a, float b, float t) => 0; public static float InverseLerp(float a, float b, float value) => 0;
         public static float MoveTowards(float current, float target, float maxDelta) => 0;
@@ -472,7 +476,21 @@ namespace UnityEngine
         public void SetIKPositionWeight(AvatarIKGoal goal, float value) { } public void SetIKRotationWeight(AvatarIKGoal goal, float value) { }
         public void SetIKPosition(AvatarIKGoal goal, Vector3 goalPosition) { } public void SetIKRotation(AvatarIKGoal goal, Quaternion goalRotation) { }
         public void SetLookAtWeight(float weight) { } public void SetLookAtPosition(Vector3 lookAtPosition) { }
+        public void SetLookAtWeight(float weight, float bodyWeight, float headWeight = 1f, float eyesWeight = 0f, float clampWeight = 0.5f) { }
+        public Vector3 GetIKPosition(AvatarIKGoal goal) => default; public Quaternion GetIKRotation(AvatarIKGoal goal) => default;
+        public Vector3 bodyPosition { get; set; } public Quaternion bodyRotation { get; set; } public Vector3 rootPosition { get; set; } public Quaternion rootRotation { get; set; }
+        public float humanScale => 1f; public float leftFeetBottomHeight => 0f; public float rightFeetBottomHeight => 0f; public bool isHuman => true;
+        public Vector3 velocity => default; public Vector3 angularVelocity => default; public bool IsInTransition(int layerIndex) => false;
+        public AnimatorStateInfo GetNextAnimatorStateInfo(int layerIndex) => default;
+        public AnimatorUpdateMode updateMode { get; set; } public AnimatorCullingMode cullingMode { get; set; }
+        public void MatchTarget(Vector3 matchPosition, Quaternion matchRotation, AvatarTarget targetBodyPart, MatchTargetWeightMask weightMask, float startNormalizedTime, float targetNormalizedTime = 1f) { }
+        public bool isMatchingTarget => false; public void InterruptMatchTarget(bool completeMatch = true) { }
+        public void CrossFadeInFixedTime(int stateHashName, float fixedTransitionDuration) { } public void Play(int stateNameHash, int layer = -1, float normalizedTime = float.NegativeInfinity) { }
     }
+    public enum AnimatorUpdateMode { Normal, Fixed, UnscaledTime }
+    public enum AnimatorCullingMode { AlwaysAnimate, CullUpdateTransforms, CullCompletely }
+    public enum AvatarTarget { Root, Body, LeftFoot, RightFoot, LeftHand, RightHand }
+    public struct MatchTargetWeightMask { public MatchTargetWeightMask(Vector3 positionXYZWeight, float rotationWeight) { } }
     public class AnimationClip : Object { public float length => 0; }
     public struct AnimatorClipInfo { public AnimationClip clip => null; public float weight => 0; }
     public sealed class AnimationEvent { public string stringParameter; public float floatParameter; public int intParameter; public AnimatorClipInfo animatorClipInfo => default; }

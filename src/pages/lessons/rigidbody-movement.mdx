@@ -1,0 +1,425 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Physics-based movement with a Rigidbody"
+world: p
+module: p5
+meta: about 80 minutes · after lesson 2-4 · 3 scripts · 5-question quiz · 3 exercises
+lede: "You'll build a capsule player moved by physics instead of a CharacterController: it walks, turns, jumps, climbs gentle slopes and stops cleanly, but it also gets thrown through the air by explosions, shoves crates by its weight and is shoved back. You'll learn the difference between pushing with forces and setting velocity, how to detect the ground with a sphere cast, what drag and friction do, and when this kind of player is the right choice."
+video: cybOhrDgM4M
+videoNote: "sixbit shows a short, clean physics-based movement script and explains why each force is there. It's a good second view of the velocity-steering idea in the picture below."
+more:
+  - V5x9q433rmE
+  - f473C43s8nE
+next:
+  href: lessons/interaction/
+  label: "Next: interaction with raycasts, doors and pickups"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Steer, don't teleport
+
+<Fig name="p5-rigidbody" wide caption="<b>Left:</b> each physics step, the script works out the velocity the input asks for and pushes the body toward it, but never by more than its acceleration allows. Anything else that pushes the body (an explosion, a slope, a crate) keeps working in between. <b>Right:</b> when each kind of player suits." />
+
+The CharacterController from lessons 2-1 and 2-4 isn't part of physics. It moves exactly where you tell it, stopping at walls, which makes it precise and easy to control, but nothing can push it unless you write the code. A player with a **Rigidbody** is a physics object like any crate: gravity pulls it, explosions throw it, it shoves lighter things and gets shoved by heavier ones, all without extra code. The price is that you no longer *set* where it goes. You push it, and physics decides.
+
+The secret to a Rigidbody player that still feels controllable is in the picture: every physics step, compare the velocity the player *has* with the velocity the input *wants*, and push toward it with a limited force. With no input, the wanted velocity is zero, so the player brakes. After an explosion, the player's velocity is huge, and the limited push slowly takes back control.
+
+## <span class="sec-tag">Step 1</span>Set up the player
+
+<Steps title="A physics capsule">
+
+1. New scene with a ground plane, a couple of ramps (20° and 50°), and a stack of **Cube** crates, each with a **Rigidbody** of **Mass** 5.
+2. Create an empty `PhysicsPlayer` at `0, 0, 0`. Add a **Capsule** child `Body` at `0, 1, 0` for looks, and remove the child's collider.
+3. On `PhysicsPlayer`, add a **Capsule Collider** with **Center** `0, 1, 0`, **Height** 2, **Radius** 0.4.
+4. Add a **Rigidbody**: **Mass** 70, **Linear Damping** 0, **Angular Damping** 0, **Interpolate** *Interpolate*, **Collision Detection** *Continuous*. Under **Constraints**, tick **Freeze Rotation** X and Z, so it can turn but never topple.
+5. Create **Create → Physics Material** named `PlayerNoFriction`: **Dynamic** and **Static Friction** 0, **Friction Combine** *Minimum*. Drag it onto the capsule collider. The script will do the braking; friction would only make the player stick to walls.
+6. Put the player on a `Player` layer, tag it `Player`, and place a camera behind it (a Cinemachine follow camera from lesson 1-8 is ideal).
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>The movement script
+
+<Script file="RigidbodyPlayer.cs" on="PhysicsPlayer">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+[RequireComponent(typeof(Rigidbody), typeof(CapsuleCollider))]
+public class RigidbodyPlayer : MonoBehaviour
+{
+    [Header("Movement")]
+    [SerializeField] float walkSpeed = 5f;
+    [SerializeField] float sprintSpeed = 8f;
+    [Tooltip("How quickly we can change velocity on the ground, in m/s per second.")]
+    [SerializeField] float groundAcceleration = 50f;
+    [SerializeField] float airAcceleration = 12f;
+    [SerializeField] float turnSpeed = 720f;              // degrees per second
+
+    [Header("Jumping")]
+    [SerializeField] float jumpHeight = 1.3f;
+    [SerializeField, Min(1f)] float fallGravityMultiplier = 1.6f;
+    [SerializeField] float coyoteTime = 0.12f;
+
+    [Header("Ground")]
+    [SerializeField] LayerMask groundMask = 1;
+    [SerializeField, Range(0f, 89f)] float maxSlope = 40f;
+    [SerializeField] float groundProbeDistance = 0.25f;
+
+    [SerializeField] Transform cameraTransform;
+
+    public bool IsGrounded { get; private set; }
+    public float StunnedUntil { get; private set; }       // set by explosions
+
+    Rigidbody body;
+    CapsuleCollider capsule;
+    InputAction moveAction, jumpAction, sprintAction;
+    Vector2 moveInput;
+    bool jumpQueued;
+    float lastGroundedTime = -999f;
+    Vector3 groundNormal = Vector3.up;
+
+    void Awake()
+    {
+        body = GetComponent<Rigidbody>();
+        capsule = GetComponent<CapsuleCollider>();
+        if (cameraTransform == null && Camera.main != null) cameraTransform = Camera.main.transform;
+    }
+
+    void Start()
+    {
+        moveAction = InputSystem.actions.FindAction("Player/Move", true);
+        jumpAction = InputSystem.actions.FindAction("Player/Jump", true);
+        sprintAction = InputSystem.actions.FindAction("Player/Sprint", true);
+    }
+
+    void Update()
+    {
+        // Read input every frame; physics uses it in FixedUpdate.
+        moveInput = Vector2.ClampMagnitude(moveAction.ReadValue<Vector2>(), 1f);
+        if (jumpAction.WasPressedThisFrame()) jumpQueued = true;
+    }
+
+    void FixedUpdate()
+    {
+        float dt = Time.fixedDeltaTime;
+        ProbeGround();
+
+        // 1. Which way does the input point, flat on the ground, relative to the camera?
+        Vector3 forward = Vector3.ProjectOnPlane(cameraTransform.forward, Vector3.up).normalized;
+        Vector3 right = Vector3.ProjectOnPlane(cameraTransform.right, Vector3.up).normalized;
+        Vector3 moveDir = forward * moveInput.y + right * moveInput.x;
+
+        // On a slope, run along the surface instead of into it.
+        if (IsGrounded) moveDir = Vector3.ProjectOnPlane(moveDir, groundNormal);
+
+        float topSpeed = sprintAction.IsPressed() ? sprintSpeed : walkSpeed;
+        Vector3 wantedVelocity = moveDir * topSpeed;
+
+        // 2. Steer the horizontal velocity toward the wanted one, with limited acceleration.
+        Vector3 velocity = body.linearVelocity;
+        Vector3 current = IsGrounded ? Vector3.ProjectOnPlane(velocity, groundNormal) : new Vector3(velocity.x, 0f, velocity.z);
+        if (!IsGrounded) wantedVelocity.y = 0f;
+
+        float accel = IsGrounded ? groundAcceleration : airAcceleration;
+        if (Time.time < StunnedUntil) accel *= 0.1f;      // knocked about: little control
+
+        Vector3 change = Vector3.ClampMagnitude(wantedVelocity - current, accel * dt);
+        body.AddForce(change, ForceMode.VelocityChange);
+
+        // 3. Jumping, with a little coyote time.
+        if (jumpQueued)
+        {
+            jumpQueued = false;
+            if (Time.time - lastGroundedTime <= coyoteTime)
+            {
+                lastGroundedTime = -999f;
+                Vector3 v = body.linearVelocity;
+                v.y = Mathf.Sqrt(2f * -Physics.gravity.y * jumpHeight);
+                body.linearVelocity = v;
+            }
+        }
+
+        // 4. Heavier falls, and stick to the ground on slopes.
+        if (!IsGrounded && body.linearVelocity.y < 0f)
+        {
+            body.AddForce(Physics.gravity * (fallGravityMultiplier - 1f), ForceMode.Acceleration);
+        }
+        body.useGravity = !(IsGrounded && moveInput.sqrMagnitude < 0.01f);   // no sliding down gentle slopes while idle
+
+        // 5. Face the way we're moving.
+        Vector3 flat = new Vector3(wantedVelocity.x, 0f, wantedVelocity.z);
+        if (flat.sqrMagnitude > 0.01f)
+        {
+            Quaternion target = Quaternion.LookRotation(flat);
+            body.MoveRotation(Quaternion.RotateTowards(body.rotation, target, turnSpeed * dt));
+        }
+    }
+
+    void ProbeGround()
+    {
+        float r = capsule.radius * 0.95f;
+        Vector3 origin = body.position + Vector3.up * (capsule.radius + 0.05f);
+        IsGrounded = false;
+        groundNormal = Vector3.up;
+
+        if (Physics.SphereCast(origin, r, Vector3.down, out RaycastHit hit, groundProbeDistance, groundMask, QueryTriggerInteraction.Ignore))
+        {
+            if (Vector3.Angle(hit.normal, Vector3.up) <= maxSlope && body.linearVelocity.y < 3f)
+            {
+                IsGrounded = true;
+                groundNormal = hit.normal;
+                lastGroundedTime = Time.time;
+            }
+        }
+    }
+
+    public void Stun(float seconds)
+    {
+        StunnedUntil = Mathf.Max(StunnedUntil, Time.time + seconds);
+    }
+}
+```
+</Script>
+
+Set **Ground Mask** to every layer except *Player*, and play. Walk into the crates: you push them, harder when sprinting, and the heavy ones push back. Walk up the 20° ramp and stop halfway: you stay put. Try the 50° ramp: it's steeper than **Max Slope**, so you're "in the air" there, get no grip and slide off.
+
+## <span class="sec-tag">Step 3</span>Explosions
+
+<Script file="Explosion.cs" on="an explosion prefab, or anything that explodes">
+```csharp
+using UnityEngine;
+
+public class Explosion : MonoBehaviour
+{
+    [SerializeField] float radius = 6f;
+    [SerializeField] float force = 900f;
+    [Tooltip("Lifts things a little, which makes explosions look much better.")]
+    [SerializeField] float upwardsModifier = 1.5f;
+    [SerializeField] float stunSeconds = 1.2f;
+    [SerializeField] LayerMask affects = ~0;
+    [SerializeField] bool explodeOnStart = true;
+
+    static readonly Collider[] hits = new Collider[64];   // reused: no garbage per explosion
+
+    void Start()
+    {
+        if (explodeOnStart) Explode();
+    }
+
+    public void Explode()
+    {
+        int count = Physics.OverlapSphereNonAlloc(transform.position, radius, hits, affects, QueryTriggerInteraction.Ignore);
+        for (int i = 0; i < count; i++)
+        {
+            Rigidbody rb = hits[i].attachedRigidbody;
+            if (rb == null || rb.isKinematic) continue;
+
+            // Several colliders can share one Rigidbody: push each body once.
+            bool seen = false;
+            for (int j = 0; j < i; j++) if (hits[j].attachedRigidbody == rb) { seen = true; break; }
+            if (seen) continue;
+
+            // Impulse: a sudden kick, weaker for heavier objects and further away.
+            rb.AddExplosionForce(force, transform.position, radius, upwardsModifier, ForceMode.Impulse);
+
+            if (rb.TryGetComponent(out RigidbodyPlayer player)) player.Stun(stunSeconds);
+        }
+        Destroy(gameObject, 2f);   // leave time for effects and sounds
+    }
+
+    void OnDrawGizmosSelected()
+    {
+        Gizmos.color = new Color(1f, 0.5f, 0f, 0.4f);
+        Gizmos.DrawWireSphere(transform.position, radius);
+    }
+}
+```
+</Script>
+
+To set off explosions where you click, add this to the camera:
+
+<Script file="ClickToExplode.cs" on="Main Camera">
+```csharp
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class ClickToExplode : MonoBehaviour
+{
+    [SerializeField] Explosion explosionPrefab;
+    [SerializeField] LayerMask clickable = ~0;
+
+    Camera cam;
+
+    void Awake()
+    {
+        cam = GetComponent<Camera>();
+    }
+
+    void Update()
+    {
+        var mouse = Mouse.current;
+        if (mouse == null || !mouse.leftButton.wasPressedThisFrame) return;
+
+        // A ray from the camera through the mouse pointer into the world.
+        Ray ray = cam.ScreenPointToRay(mouse.position.ReadValue());
+        if (Physics.Raycast(ray, out RaycastHit hit, 200f, clickable, QueryTriggerInteraction.Ignore))
+        {
+            Instantiate(explosionPrefab, hit.point + hit.normal * 0.2f, Quaternion.identity);
+        }
+    }
+}
+```
+</Script>
+
+Make an empty prefab `Explosion` with the `Explosion` script (add a particle burst and a sound later, in lesson 3-6). Drag it into the camera's field, play, and click near the crates and the player. Crates scatter; the player is flung, flails without control for a moment, then takes control back as the steering catches up.
+
+## <span class="sec-tag">Line by line</span>What to understand
+
+### Forces, velocity and steering
+
+You can move a Rigidbody three ways:
+
+| Way | What happens | Use for |
+|---|---|---|
+| `AddForce(f)` over many steps | Accelerates by `f / mass` per second | Engines, wind, buoyancy |
+| `AddForce(dv, ForceMode.VelocityChange)` | Changes velocity by `dv` now | Steering toward a wanted velocity, as here |
+| `linearVelocity = v` | Throws away the old velocity | Jumps (set the vertical part only), resets |
+
+Setting the whole velocity every step works but erases everything else: explosions, slopes and pushes would last only one step. The **steering** approach adds a capped change, so outside forces stay in the velocity until the steering wears them down. `ClampMagnitude(wanted - current, accel * dt)` is the whole trick: it's the same idea as `MoveTowards`, applied to velocity.
+
+### Ground detection with a SphereCast
+
+A Rigidbody has no `isGrounded`. A thin ray straight down misses when you stand on an edge, so a **sphere** cast is used instead: a sphere almost as wide as the capsule, swept a short way down from inside it. It finds any ground under any part of your feet, and its `hit.normal` says how steep it is. The check `velocity.y < 3` stops it from calling you grounded in the first moment of a jump.
+
+### Slopes and sliding
+
+Two things keep slopes under control. Moving along the surface (`ProjectOnPlane(moveDir, groundNormal)`) means walking uphill doesn't push you into the slope and downhill doesn't launch you off it. And switching gravity off while grounded and idle stops the slow slide down gentle slopes that a frictionless body would otherwise do. On a slope steeper than `maxSlope` you're not "grounded", so you get gravity and only air control: you slide off.
+
+### Drag and friction
+
+**Linear Damping** (called *drag* in older Unity) slows a body all the time, even in the air, like moving through syrup. It's tempting for braking, but it also makes falls and explosions feel floaty, which is why this player uses 0 and brakes by steering. **Friction** comes from Physics Materials and only acts while touching. The zero-friction material on the player avoids two classic bugs: sticking to walls while jumping into them, and stuttering on the ground as friction fights the steering.
+
+### Turning a Rigidbody
+
+`body.MoveRotation` turns the body in the physics step, so collisions stay correct and interpolation stays smooth. Setting `transform.rotation` on a moving Rigidbody works too, but can break interpolation and cause jitter. Freezing rotation on X and Z in the constraints stops the capsule from tipping over when something hits it, while still letting us turn it on Y.
+
+### OverlapSphereNonAlloc
+
+`Physics.OverlapSphere` returns a new array every call, which makes garbage. The `NonAlloc` version fills an array you give it and returns how many it found. Make the array once (here `static readonly`, shared by every explosion) and reuse it. This is the standard pattern for anything that runs often, such as checks in `FixedUpdate`.
+
+### ScreenPointToRay
+
+`Camera.ScreenPointToRay(position)` turns a point on the screen (in pixels) into a ray starting at the camera and going into the world through that pixel. Raycasting along it finds what's under the mouse. You'll use it for clicking on things, aiming at the mouse and placing objects.
+
+<Callout kind="core" title="Which should your game use?">
+Choose the **CharacterController** for most third- and first-person action games: it's precise, predictable and handles stairs and slopes for you, and knockback is easy to add by hand (lesson 2-4's `Launch`). Choose a **Rigidbody** when physics *is* the game: rolling balls, physics puzzles, ragdoll comedy, objects you ride or stack, or a world full of things that must push and be pushed. Vehicles are always Rigidbodies (lesson 6-6).
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| The player falls over | Rotation isn't frozen on X and Z | Tick **Freeze Rotation X** and **Z** in the Rigidbody constraints |
+| Sticks to walls when jumping into them | Friction between the player and the wall | Give the player's collider a zero-friction material with *Minimum* combine |
+| Jittery movement on screen | No interpolation, or moving the Transform directly | Turn on **Interpolate**; move only through the Rigidbody |
+| Always grounded, or never | Ground Mask includes the player, or the probe distance is wrong | Leave *Player* out of the mask; check the probe starts inside the capsule |
+| Slides down gentle slopes while standing still | Gravity pulls along a frictionless slope | Switch gravity off while grounded and idle, as in the script |
+| Explosions barely move the player | Force too small for 70 kg | Raise the force, or use `ForceMode.VelocityChange` for the player so mass doesn't matter |
+| Launched into space on hitting a ramp | Moving horizontally into an upward slope | Project the movement onto the ground plane, as in the script |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why does the script add a capped velocity change instead of setting linearVelocity every step?', o:['Setting velocity is slower','Setting the velocity every step would erase explosions, pushes and slopes after one step','AddForce is the only way to move a Rigidbody','Velocity cannot be set in FixedUpdate'], a:1, w:'A capped change steers toward the wanted velocity while leaving outside forces in place until steering wears them down.'},
+  {q:'Why is ground detected with a SphereCast rather than a single ray?', o:['Rays cannot hit the ground','A sphere almost as wide as the capsule finds ground under any part of the feet, including edges','SphereCast is faster','Rays do not return a normal'], a:1, w:'A thin ray down the middle misses when standing on an edge. A wide sphere catches it.'},
+  {q:'What do the Freeze Rotation X and Z constraints do for the player?', o:['Stop it moving sideways','Stop it from tipping over while still letting it turn around Y','Stop it falling','Make it heavier'], a:1, w:'Freezing rotation on X and Z keeps the capsule upright; Y is left free so the script can turn it.'},
+  {q:'Why use OverlapSphereNonAlloc with a reused array?', o:['It finds more colliders','It avoids allocating a new array every call, so no garbage','It ignores triggers','It works without a layer mask'], a:1, w:'The NonAlloc version fills your array instead of creating a new one each time.'},
+  {q:'Which game is the best fit for a Rigidbody player?', o:['A precise first-person shooter','A physics puzzle where the player rolls, gets pushed and stacks crates','A turn-based strategy game','A menu screen'], a:1, w:'When pushing and being pushed by physics is the point of the game, a Rigidbody player gives it for free.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A wind tunnel
+
+Make a trigger zone that blows the player (and crates) upward while they're inside it, strongly enough to float.
+
+<details>
+<summary>Show a solution</summary>
+
+`OnTriggerStay` runs every physics step for each collider inside. `ForceMode.Acceleration` ignores mass, so heavy and light objects float alike:
+
+```csharp
+public class WindZone3D : MonoBehaviour
+{
+    [SerializeField] Vector3 wind = new Vector3(0f, 14f, 0f);   // world space, m/s²
+
+    void OnTriggerStay(Collider other)
+    {
+        Rigidbody rb = other.attachedRigidbody;
+        if (rb != null && !rb.isKinematic) rb.AddForce(wind, ForceMode.Acceleration);
+    }
+}
+```
+
+Gravity is 9.81 m/s² down, so anything above that lifts; 14 rises steadily. For the player, the steering only fights horizontal velocity in the air, so the wind's vertical push isn't cancelled.
+</details>
+
+### 2. Push heavier when sprinting
+
+Make sprinting into a crate push it noticeably harder, by giving the player more effective mass while sprinting.
+
+<details>
+<summary>Show a solution</summary>
+
+Physics shares out collisions by mass. Raising the player's mass while sprinting makes crates give way more easily:
+
+```csharp
+[SerializeField] float normalMass = 70f, sprintMass = 140f;
+
+// in FixedUpdate:
+body.mass = sprintAction.IsPressed() ? sprintMass : normalMass;
+```
+
+Because the steering uses `VelocityChange` (which ignores mass) and the jump sets velocity directly, changing mass doesn't affect how the player itself moves; it only affects how collisions between the player and other bodies come out.
+</details>
+
+### 3. Ground pound
+
+In the air, pressing **Crouch** slams the player down and sets off a small explosion where they land.
+
+<details>
+<summary>Show a solution</summary>
+
+Remember the slam and trigger the explosion on the next grounded frame:
+
+```csharp
+[SerializeField] Explosion poundPrefab;
+[SerializeField] float slamSpeed = 25f;
+InputAction crouchAction;
+bool slamming;
+
+// Start: crouchAction = InputSystem.actions.FindAction("Player/Crouch", true);
+// Update: if (!IsGrounded && crouchAction.WasPressedThisFrame()) slamming = true;
+
+// FixedUpdate, after ProbeGround:
+if (slamming)
+{
+    if (IsGrounded)
+    {
+        slamming = false;
+        Instantiate(poundPrefab, body.position, Quaternion.identity);
+    }
+    else
+    {
+        Vector3 v = body.linearVelocity;
+        body.linearVelocity = new Vector3(v.x * 0.5f, -slamSpeed, v.z * 0.5f);
+    }
+}
+```
+
+Put the player's layer outside the explosion's **Affects** mask, or the player will launch themselves with their own ground pound (which might be fun, but probably isn't the plan).
+</details>

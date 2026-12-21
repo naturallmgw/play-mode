@@ -1,0 +1,478 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Jumping, crouching, sprinting and slopes"
+world: p
+module: p4
+meta: about 90 minutes · after lesson 2-3 · 2 scripts · 5-question quiz · 3 exercises
+lede: "You'll take the third-person controller from lessons 2-1 and 2-3 and make it feel like a finished game: jumps that forgive a late or early press, a short hop when you tap and a big jump when you hold, crouching under a beam that won't let you stand up into it, sliding off slopes that are too steep, climbing stairs, riding moving platforms and being flung by jump pads. Then you'll build a test course to try it all."
+video: RFix_Kg2Di0
+videoNote: "bendux explains coyote time and jump buffering in a few minutes, with a 2D platformer. The two tricks are exactly the same in 3D; this lesson's controller uses them as shown."
+more:
+  - pKK9Z8fOXa8
+next:
+  href: lessons/rigidbody-movement/
+  label: "Next: physics-based movement with a Rigidbody"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Forgiving controls, solid world
+
+<Fig name="p4-movement" wide caption="<b>Top left:</b> coyote time lets a jump work just after walking off a ledge; jump buffering remembers a press made just before landing. <b>Top middle:</b> surfaces steeper than the slope limit aren't floor, so the player slides down them. <b>Top right:</b> after crouching, stand up only if the full-height capsule has room. <b>Bottom:</b> on a moving platform, the player moves by however far their spot on the platform moved." />
+
+Players don't press buttons at exact moments. They press jump a few hundredths of a second after running off a ledge, or just before they land. A controller that follows the rules exactly ("you can only jump while touching the ground") feels broken, even though it's "correct". Good controllers quietly bend the rules toward what the player meant. They also deal with everything a level throws at them: slopes, stairs, low ceilings and floors that move.
+
+This lesson replaces `ThirdPersonController.cs` with a complete version. It keeps everything lessons 2-1 and 2-3 rely on (`Speed`, `IsGrounded`, `VerticalSpeed`, the `Jumped` and `Landed` events), so your animator script keeps working.
+
+## <span class="sec-tag">Step 1</span>Build the test course
+
+<Steps title="A course with every kind of obstacle">
+
+1. Open your scene from lesson 2-3 with the animated player, or make a new one with a capsule player using the controller from lesson 2-1. The player's **CharacterController** should have **Center** `0, 0.9, 0`, **Height** 1.8, **Radius** 0.3, **Slope Limit** 45 and **Step Offset** 0.3, with the player's pivot at its feet.
+2. Put the player on its own layer: add a layer `Player` and set the player to it (children too). Ground and obstacles stay on `Default`.
+3. **Stairs:** six cubes `1.5, 0.2, 0.4`, each 0.2 higher and 0.4 further than the last. Then a second set with 0.4 steps, which should be too tall to walk up.
+4. **Ramps:** a cube rotated 30° on X (walkable) and another rotated 55° (too steep).
+5. **Low beam:** two posts and a crossbar whose underside is 1.3 m above the ground. Standing height is 1.8 m, so you'll have to crouch.
+6. **Gap:** two platforms with a 3 m gap between them, to practise coyote jumps off the edge.
+7. **Moving platform:** reuse `MovingPlatform` from lesson 1-4 on a cube `3, 0.3, 3`, with a route that goes sideways and up.
+8. **Jump pad:** a flat cylinder with a tall trigger collider, for Step 4.
+
+</Steps>
+
+<Callout kind="tip" title="Greybox first">
+Courses like this, made of plain cubes, are how real studios test movement. Make every obstacle a measured size (step heights, gap widths, beam heights) and write them down: those numbers become the rules your level designers follow. Lesson 6-1 covers greyboxing whole levels.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>The finished controller
+
+Replace the contents of `ThirdPersonController.cs` with this:
+
+<Script file="ThirdPersonController.cs" on="Player">
+```csharp
+using System;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+// Runs after default scripts, so moving platforms have already moved this frame.
+[DefaultExecutionOrder(100)]
+[RequireComponent(typeof(CharacterController))]
+public class ThirdPersonController : MonoBehaviour
+{
+    [Header("Movement")]
+    [SerializeField] float walkSpeed = 4f;
+    [SerializeField] float sprintSpeed = 7f;
+    [SerializeField] float crouchSpeed = 2f;
+    [SerializeField] float acceleration = 20f;
+    [Tooltip("How much of the normal acceleration you get in the air (0..1).")]
+    [SerializeField, Range(0f, 1f)] float airControl = 0.4f;
+    [SerializeField] float turnSmoothTime = 0.1f;
+
+    [Header("Jumping and gravity")]
+    [SerializeField] float jumpHeight = 1.2f;
+    [SerializeField] float gravity = -20f;
+    [Tooltip("Falling uses stronger gravity: jumps feel snappier, less floaty.")]
+    [SerializeField, Min(1f)] float fallGravityMultiplier = 1.6f;
+    [Tooltip("Seconds after leaving the ground when a jump still works.")]
+    [SerializeField, Min(0f)] float coyoteTime = 0.15f;
+    [Tooltip("Seconds a jump press is remembered before landing.")]
+    [SerializeField, Min(0f)] float jumpBufferTime = 0.15f;
+    [Tooltip("Releasing jump while rising multiplies the upward speed by this.")]
+    [SerializeField, Range(0f, 1f)] float jumpCutMultiplier = 0.45f;
+
+    [Header("Crouching")]
+    [SerializeField] float standHeight = 1.8f;
+    [SerializeField] float crouchHeight = 1.1f;
+    [SerializeField] float heightChangeSpeed = 6f;      // metres per second
+    [Tooltip("What can block standing up. Leave out the Player layer.")]
+    [SerializeField] LayerMask ceilingMask = 1;          // Default
+
+    [Header("Ground and slopes")]
+    [SerializeField] LayerMask groundMask = 1;           // Default
+    [SerializeField] float slideSpeed = 7f;
+
+    [Header("References")]
+    [SerializeField] Transform cameraTransform;
+
+    public event Action Jumped;
+    public event Action Landed;
+
+    public float Speed => speed;
+    public bool IsGrounded => controller.isGrounded;
+    public float VerticalSpeed => verticalSpeed;
+    public bool IsCrouching { get; private set; }
+    public bool IsSliding { get; private set; }
+
+    CharacterController controller;
+    InputAction moveAction, jumpAction, sprintAction, crouchAction;
+
+    float speed;
+    float verticalSpeed;
+    float turnVelocity;
+    bool wasGrounded = true;
+    float lastGroundedTime = -999f;
+    float lastJumpPressTime = -999f;
+    Vector3 groundNormal = Vector3.up;
+    Vector3 pushVelocity;                                // jump pads, knockback
+
+    Transform platform;                                  // what we're standing on
+    Vector3 platformLocalPoint;
+    Quaternion platformLastRotation;
+
+    void Awake()
+    {
+        controller = GetComponent<CharacterController>();
+        if (cameraTransform == null && Camera.main != null) cameraTransform = Camera.main.transform;
+        SetHeight(standHeight);
+    }
+
+    void Start()
+    {
+        moveAction = InputSystem.actions.FindAction("Player/Move", true);
+        jumpAction = InputSystem.actions.FindAction("Player/Jump", true);
+        sprintAction = InputSystem.actions.FindAction("Player/Sprint", true);
+        crouchAction = InputSystem.actions.FindAction("Player/Crouch", true);
+    }
+
+    void Update()
+    {
+        float dt = Time.deltaTime;
+        RideWithPlatform();
+
+        // ---------- ground ----------
+        bool grounded = controller.isGrounded;
+        if (grounded) lastGroundedTime = Time.time;
+        if (grounded && !wasGrounded) Landed?.Invoke();
+        wasGrounded = grounded;
+        ProbeGround(grounded);
+
+        // ---------- crouch ----------
+        bool wantsCrouch = crouchAction.IsPressed();
+        if (!wantsCrouch && IsCrouching && !HasRoomToStand()) wantsCrouch = true;   // stay down
+        IsCrouching = wantsCrouch;
+        SetHeight(Mathf.MoveTowards(controller.height, IsCrouching ? crouchHeight : standHeight, heightChangeSpeed * dt));
+
+        // ---------- horizontal ----------
+        Vector2 input = Vector2.ClampMagnitude(moveAction.ReadValue<Vector2>(), 1f);
+        bool hasInput = input.sqrMagnitude > 0.01f;
+        float topSpeed = IsCrouching ? crouchSpeed : sprintAction.IsPressed() ? sprintSpeed : walkSpeed;
+        float wanted = hasInput ? topSpeed * input.magnitude : 0f;
+        float accel = grounded ? acceleration : acceleration * airControl;
+        speed = Mathf.MoveTowards(speed, wanted, accel * dt);
+
+        if (hasInput)
+        {
+            float targetAngle = Mathf.Atan2(input.x, input.y) * Mathf.Rad2Deg + cameraTransform.eulerAngles.y;
+            float angle = Mathf.SmoothDampAngle(transform.eulerAngles.y, targetAngle, ref turnVelocity, turnSmoothTime);
+            transform.rotation = Quaternion.Euler(0f, angle, 0f);
+        }
+
+        // ---------- jumping ----------
+        if (jumpAction.WasPressedThisFrame()) lastJumpPressTime = Time.time;
+
+        bool jumpRequested = Time.time - lastJumpPressTime <= jumpBufferTime;                 // buffering
+        bool canJump = Time.time - lastGroundedTime <= coyoteTime && !IsSliding && !IsCrouching; // coyote time
+        if (grounded && verticalSpeed < 0f) verticalSpeed = -2f;
+
+        if (jumpRequested && canJump && verticalSpeed <= 0f)
+        {
+            verticalSpeed = Mathf.Sqrt(2f * -gravity * jumpHeight);
+            lastJumpPressTime = -999f;           // use the press up
+            lastGroundedTime = -999f;            // no second coyote jump
+            Jumped?.Invoke();
+        }
+
+        if (verticalSpeed > 0f && jumpAction.WasReleasedThisFrame())
+        {
+            verticalSpeed *= jumpCutMultiplier;   // short hop
+        }
+
+        verticalSpeed += gravity * (verticalSpeed < 0f ? fallGravityMultiplier : 1f) * dt;
+
+        // ---------- slopes and pushes ----------
+        Vector3 slide = Vector3.zero;
+        if (IsSliding)
+        {
+            slide = Vector3.ProjectOnPlane(Vector3.down, groundNormal).normalized * slideSpeed;
+        }
+        pushVelocity = Vector3.MoveTowards(pushVelocity, Vector3.zero, (grounded ? 25f : 3f) * dt);
+
+        // ---------- move ----------
+        Vector3 velocity = transform.forward * speed + slide + pushVelocity + Vector3.up * verticalSpeed;
+        controller.Move(velocity * dt);
+
+        RememberPlatform();
+    }
+
+    // Jump pads and explosions call this.
+    public void Launch(Vector3 velocity)
+    {
+        verticalSpeed = velocity.y;
+        pushVelocity = new Vector3(velocity.x, 0f, velocity.z);
+        lastGroundedTime = -999f;
+    }
+
+    void SetHeight(float height)
+    {
+        controller.height = height;
+        controller.center = new Vector3(0f, height * 0.5f, 0f);
+    }
+
+    bool HasRoomToStand()
+    {
+        float r = controller.radius;
+        Vector3 bottom = transform.position + Vector3.up * (r + 0.1f);
+        Vector3 top = transform.position + Vector3.up * (standHeight - r);
+        return !Physics.CheckCapsule(bottom, top, r * 0.95f, ceilingMask, QueryTriggerInteraction.Ignore);
+    }
+
+    void ProbeGround(bool grounded)
+    {
+        groundNormal = Vector3.up;
+        IsSliding = false;
+        if (!grounded) return;
+
+        float r = controller.radius;
+        Vector3 origin = transform.position + Vector3.up * (r + 0.05f);
+        if (Physics.SphereCast(origin, r * 0.9f, Vector3.down, out RaycastHit hit, 0.3f, groundMask, QueryTriggerInteraction.Ignore))
+        {
+            groundNormal = hit.normal;
+            IsSliding = Vector3.Angle(hit.normal, Vector3.up) > controller.slopeLimit;
+        }
+    }
+
+    void RememberPlatform()
+    {
+        platform = null;
+        if (!controller.isGrounded) return;
+        if (Physics.Raycast(transform.position + Vector3.up * 0.1f, Vector3.down, out RaycastHit hit, 0.4f, groundMask, QueryTriggerInteraction.Ignore))
+        {
+            platform = hit.transform;
+            platformLocalPoint = platform.InverseTransformPoint(transform.position);
+            platformLastRotation = platform.rotation;
+        }
+    }
+
+    void RideWithPlatform()
+    {
+        if (platform == null) return;
+
+        // Where our spot on the platform is now, compared with where we are.
+        Vector3 delta = platform.TransformPoint(platformLocalPoint) - transform.position;
+        if (delta.sqrMagnitude > 0f) controller.Move(delta);
+
+        // Turn with a rotating platform, around the vertical axis only.
+        Quaternion turn = platform.rotation * Quaternion.Inverse(platformLastRotation);
+        transform.Rotate(0f, turn.eulerAngles.y, 0f, Space.World);
+    }
+}
+```
+</Script>
+
+<Steps title="Fill in the new fields">
+
+1. Set **Ceiling Mask** and **Ground Mask** to *Default* (and any other layer your level uses), but **not** *Player*. Otherwise the checks would find the player's own collider.
+2. Leave the other values as they are for now. Press Play and run the course.
+
+</Steps>
+
+Try each obstacle: walk off the gap's edge and press jump a beat late (it still jumps). Press jump just before you land (it jumps as soon as you touch down). Tap jump for a hop, hold it for the full height. Crouch with **C** (the default asset's keyboard binding for *Crouch*; check its gamepad binding in the actions editor) under the beam and let go halfway: you stay crouched until you're clear. Walk up the 30° ramp; try the 55° one and slide back down. Ride the platform up and turn while on it.
+
+## <span class="sec-tag">Step 3</span>Stairs
+
+You didn't write any code for stairs, and the 0.2 m stairs already work. The **CharacterController** handles steps by itself: any edge lower than **Step Offset** (0.3 here) is climbed automatically. The 0.4 m stairs are too tall and block you, as they should.
+
+Stair-climbing with steps can look jerky, with the camera bobbing on every step. The trick every game uses: put an invisible ramp over the stairs. Add a thin, rotated cube covering the steps, untick its **Mesh Renderer**, and put the real stairs' colliders on a layer the player ignores (or remove them). The player now walks up a smooth slope while the player sees steps. Animation foot placement on real steps comes in lesson 2-8.
+
+## <span class="sec-tag">Step 4</span>Jump pads
+
+<Script file="JumpPad.cs" on="the jump pad (a trigger collider)">
+```csharp
+using UnityEngine;
+
+public class JumpPad : MonoBehaviour
+{
+    [Tooltip("Launch velocity in the pad's own space: up, plus some forward if you like.")]
+    [SerializeField] Vector3 launchVelocity = new Vector3(0f, 14f, 4f);
+    [SerializeField] AudioSource boing;
+
+    void OnTriggerEnter(Collider other)
+    {
+        // A CharacterController counts as a collider for trigger messages.
+        if (!other.TryGetComponent(out ThirdPersonController player)) return;
+
+        player.Launch(transform.TransformDirection(launchVelocity));
+        if (boing != null) boing.Play();
+    }
+
+    void OnDrawGizmosSelected()
+    {
+        // Show the launch direction in the Scene view.
+        Gizmos.color = Color.magenta;
+        Gizmos.DrawRay(transform.position, transform.TransformDirection(launchVelocity) * 0.3f);
+    }
+}
+```
+</Script>
+
+Rotate the pad to aim it: `TransformDirection` turns the launch velocity from the pad's own space into world space, so "forward" means the way the pad faces.
+
+## <span class="sec-tag">Line by line</span>What each trick does
+
+### Coyote time and jump buffering
+
+Both are about remembering a moment. `lastGroundedTime` is updated every frame we're on the ground, so for `coyoteTime` seconds after leaving it, `canJump` is still true. `lastJumpPressTime` remembers a press, so for `jumpBufferTime` seconds it still counts as a request. A jump happens when *both* are true. After a jump, both are set far into the past so one press can't make two jumps.
+
+0.1 to 0.15 seconds is typical for both. Players never notice them; they only notice when they're missing.
+
+### Variable jump height and heavier falls
+
+Releasing jump while still going up multiplies the upward speed by `jumpCutMultiplier`, so a quick tap gives a small hop and holding gives the full jump. And gravity is stronger when falling (`fallGravityMultiplier`): real jumps are symmetric, but in games a quick fall feels better and less floaty. Mario has done this since 1985.
+
+### Air control
+
+`airControl` scales acceleration while airborne. At 0, you can't steer once you've jumped, like real physics; at 1, you can stop and turn in mid-air. Most action games sit around 0.3 to 0.6. Because `speed` keeps its value, you also keep your momentum through a jump.
+
+### Ground probing
+
+`controller.isGrounded` tells you *whether* you touched something below, but not what it's like. A `SphereCast` down from inside the capsule finds the ground's **normal**, the direction straight out of the surface. The angle between that normal and straight up is the slope's steepness. Steeper than `slopeLimit` and you're sliding: `ProjectOnPlane(Vector3.down, normal)` gives "downhill along this surface", which is the way to slide.
+
+### Crouching and the ceiling check
+
+Crouching just shrinks the controller's `height` and moves its `center` down to keep the feet on the ground. Standing up is the risky part: shrink under a beam, stand up, and the capsule would be inside the beam. `Physics.CheckCapsule` asks "would a capsule this size, here, touch anything?" before allowing it. That's why the masks must leave out the player's own layer: otherwise the check always finds the player.
+
+### Riding platforms
+
+After moving, `RememberPlatform` records *where on the platform* we're standing, as a point in the platform's own space (`InverseTransformPoint`). Next frame, the platform may have moved, and `TransformPoint` turns that remembered point back into a world position: wherever it is now is where we should be. The difference is moved with `controller.Move`, so walls still block it. Rotation works the same way. `[DefaultExecutionOrder(100)]` makes the controller's `Update` run after normal scripts, so platforms have moved before we follow them.
+
+<Callout kind="core" title="Why not parent the player to the platform?">
+A common shortcut is `transform.SetParent(platform)` when the player lands on it. It works for simple cases, but a scaled platform scales the player, the player's position then lives in the platform's space (confusing other scripts), and parenting a CharacterController to a moving object can make it skip collisions. Following a remembered point avoids all three.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| Can never stand up after crouching | The ceiling check finds the player's own collider | Remove the *Player* layer from **Ceiling Mask**; put the player and all its children on *Player* |
+| Slides on gentle slopes, or never slides | **Ground Mask** includes the player, or misses the ramp's layer | Ground Mask: level layers only |
+| Double jumps happen | A press is reused, or coyote time is still running after a jump | Reset both times when jumping, as in the script |
+| Jitter while riding a platform | The platform moves in `FixedUpdate` or after the player | Move platforms in `Update`; keep the controller's later execution order |
+| Player falls through a platform moving up fast | The platform's collider moved into the player | Move the platform with a kinematic Rigidbody and `MovePosition`, or slow it down |
+| Bouncing down slopes instead of running | Horizontal speed throws you off the slope each frame | Keep the small downward `verticalSpeed` of -2 while grounded (or raise it), and make sure Step Offset isn't 0 |
+| The jump pad doesn't fire | The pad's collider isn't a trigger, or the controller isn't on the object with the collider | Tick **Is Trigger**; `TryGetComponent` looks on the object that entered |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'The player runs off a ledge and presses jump 0.08 s later. With coyoteTime = 0.15, what happens?', o:['Nothing, they are in the air','They jump, because they left the ground less than 0.15 s ago','They jump twice','They fall faster'], a:1, w:'canJump stays true for coyoteTime seconds after the last grounded frame.'},
+  {q:'What makes a quick tap give a smaller jump than holding?', o:['Coyote time','Jump buffering','Multiplying the upward speed by jumpCutMultiplier when jump is released while rising','fallGravityMultiplier'], a:2, w:'Releasing early cuts the remaining upward speed, so the jump peaks lower.'},
+  {q:'Why does HasRoomToStand need a mask without the Player layer?', o:['CheckCapsule is slow on the Player layer','Otherwise the capsule check finds the player\'s own collider and always says no','Player colliders are triggers','Masks are required by CheckCapsule'], a:1, w:'The test capsule overlaps the player itself. Leaving the Player layer out of the mask ignores it.'},
+  {q:'What does Vector3.ProjectOnPlane(Vector3.down, groundNormal) give on a slope?', o:['Straight down','The direction of the slope\'s surface pointing downhill','The ground normal','Straight up'], a:1, w:'Projecting "down" onto the surface removes the part going into the ground, leaving the downhill direction along it.'},
+  {q:'Which CharacterController setting lets the player climb 0.2 m steps without code?', o:['Slope Limit','Skin Width','Step Offset','Min Move Distance'], a:2, w:'Edges lower than Step Offset are climbed automatically.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Keep the platform's speed when jumping off
+
+Jump off a fast sideways-moving platform: you stop dead in the air, which looks wrong. Make the player keep the platform's velocity when they leave it.
+
+<details>
+<summary>Show a solution</summary>
+
+Measure how far the platform carried you each frame, as a velocity, and hand it to `pushVelocity` when you jump:
+
+```csharp
+Vector3 platformVelocity;
+
+// in RideWithPlatform, after computing delta:
+platformVelocity = delta / Mathf.Max(Time.deltaTime, 0.0001f);
+
+// when platform is lost (in RememberPlatform, if nothing is found), clear it:
+platformVelocity = Vector3.zero;
+
+// where the jump happens:
+pushVelocity += new Vector3(platformVelocity.x, 0f, platformVelocity.z);
+verticalSpeed += Mathf.Max(0f, platformVelocity.y);
+```
+
+`pushVelocity` already fades out slowly in the air and quickly on the ground, so the carried speed lasts the whole jump and stops when you land.
+</details>
+
+### 2. A double jump
+
+Allow one extra jump in mid-air, which resets when you land.
+
+<details>
+<summary>Show a solution</summary>
+
+Count jumps left. Ground resets it; an air jump uses it.
+
+```csharp
+[SerializeField] int airJumps = 1;
+int airJumpsLeft;
+
+// where grounded is checked:
+if (grounded) airJumpsLeft = airJumps;
+
+// replace the jump condition:
+bool airJump = !canJump && airJumpsLeft > 0 && jumpAction.WasPressedThisFrame();
+if ((jumpRequested && canJump && verticalSpeed <= 0f) || airJump)
+{
+    if (airJump) airJumpsLeft--;
+    verticalSpeed = Mathf.Sqrt(2f * -gravity * jumpHeight);
+    // ... as before
+}
+```
+
+The air jump uses `WasPressedThisFrame` rather than the buffer, so a press just before landing gives a normal jump, not a wasted air jump.
+</details>
+
+### 3. A course timer
+
+Add start and finish trigger gates. Crossing the start begins a timer, crossing the finish stops it and shows your time and your best time.
+
+<details>
+<summary>Show a solution</summary>
+
+One script on each gate, telling a shared timer:
+
+```csharp
+public class CourseGate : MonoBehaviour
+{
+    public enum Kind { Start, Finish }
+    [SerializeField] Kind kind;
+    [SerializeField] CourseTimer timer;
+
+    void OnTriggerEnter(Collider other)
+    {
+        if (!other.TryGetComponent(out ThirdPersonController _)) return;
+        if (kind == Kind.Start) timer.Begin(); else timer.End();
+    }
+}
+
+public class CourseTimer : MonoBehaviour
+{
+    float startTime = -1f, last = -1f, best = float.MaxValue;
+
+    public void Begin() { startTime = Time.time; }
+    public void End()
+    {
+        if (startTime < 0f) return;
+        last = Time.time - startTime;
+        best = Mathf.Min(best, last);
+        startTime = -1f;
+    }
+
+    void OnGUI()
+    {
+        float running = startTime >= 0f ? Time.time - startTime : last;
+        GUI.Label(new Rect(20, 20, 300, 30), $"Time {running:0.00}  Best {(best < float.MaxValue ? best.ToString("0.00") : "-")}");
+    }
+}
+```
+
+Lesson 5-6 saves the best time so it's still there next time you play.
+</details>

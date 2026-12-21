@@ -1,0 +1,416 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Interaction: raycasts, doors and pickups"
+world: p
+module: p6
+meta: about 80 minutes · after lesson 2-5 · 4 scripts · 5-question quiz · 3 exercises
+lede: "You'll build the interaction system almost every 3D game has: look at something, see a prompt such as \"[E] Open door\", press a button and it happens. You'll make doors that swing open, a key you can pick up and a locked door that needs it, all through one small interface, so adding a new kind of interactable thing later takes a few lines and no changes to the player."
+video: JID7YaHAtKA
+videoNote: "samyam shows how to raycast to an object and call a method on it through an interface, so the caller doesn't care what kind of object it is. That's the heart of this lesson's system."
+more:
+  - gPPGnpV1Y1c
+next:
+  href: lessons/health-damage/
+  label: "Next: health, damage and death"
+---
+import Fig from '../../components/Fig.astro';
+import Script from '../../components/Script.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>One interface, many things
+
+<Fig name="p6-interaction" wide caption="<b>Left:</b> every frame, the player's Interactor casts a short ray from the camera and asks whatever it hits for its prompt. <b>Right:</b> doors, keys and switches all implement the same small interface, so the Interactor treats them alike and never needs to know what they are." />
+
+Games are full of things you can use: doors, switches, keys, chests, ladders, people to talk to. If the player script had an `if` for each one (`if it's a door, open it; if it's a key, take it…`), it would grow forever and every new object would mean editing the player.
+
+An **interface** fixes that. It's a promise, written in C#, that a class has certain members. Here the promise is: *"I have a prompt, I can tell you whether I can be used right now, and I can be used."* The player's code only talks to that promise. A door keeps it by opening; a key keeps it by being picked up. The player can't tell them apart and doesn't need to.
+
+## <span class="sec-tag">Step 1</span>The promise and the player's side
+
+Create the interface in its own file. It isn't a component, just a type:
+
+<Script file="IInteractable.cs" on="nothing: it's an interface">
+```csharp
+// Anything the player can look at and use.
+public interface IInteractable
+{
+    // What the prompt says, such as "Open door". Can change: "Close door" once it's open.
+    string Prompt { get; }
+
+    // Can this player use it right now? A locked door says no.
+    bool CanInteract(Interactor who);
+
+    void Interact(Interactor who);
+}
+```
+</Script>
+
+Now the player's side. It lives on the player (first or third person) and looks from the camera:
+
+<Script file="Interactor.cs" on="the Player">
+```csharp
+using System.Collections.Generic;
+using TMPro;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class Interactor : MonoBehaviour
+{
+    [SerializeField] Transform viewPoint;               // usually the camera
+    [SerializeField] float reach = 3f;
+    [Tooltip("Things that can be used, plus things that block the view (walls).")]
+    [SerializeField] LayerMask mask = ~0;
+    [Tooltip("Optional: a TextMeshPro text on the HUD. Without one, the prompt is drawn with OnGUI.")]
+    [SerializeField] TMP_Text promptText;
+
+    readonly HashSet<string> keys = new HashSet<string>();
+    InputAction interactAction;
+    IInteractable current;
+    string prompt = "";
+
+    public IInteractable Current => current;
+
+    void Awake()
+    {
+        if (viewPoint == null && Camera.main != null) viewPoint = Camera.main.transform;
+    }
+
+    void Start()
+    {
+        interactAction = InputSystem.actions.FindAction("Player/Interact", true);
+    }
+
+    void Update()
+    {
+        current = FindTarget();
+        UpdatePrompt();
+
+        // WasPressedThisFrame reacts to the press itself, even if the action has a Hold interaction.
+        if (current != null && interactAction.WasPressedThisFrame() && current.CanInteract(this))
+        {
+            current.Interact(this);
+            UpdatePrompt();                             // e.g. "Open" becomes "Close" at once
+        }
+    }
+
+    IInteractable FindTarget()
+    {
+        Ray ray = new Ray(viewPoint.position, viewPoint.forward);
+        if (!Physics.Raycast(ray, out RaycastHit hit, reach, mask, QueryTriggerInteraction.Collide)) return null;
+
+        // The collider we hit may be a child (a door's panel): look up through its parents.
+        return hit.collider.GetComponentInParent<IInteractable>();
+    }
+
+    void UpdatePrompt()
+    {
+        if (current == null) prompt = "";
+        else if (current.CanInteract(this)) prompt = $"[{interactAction.GetBindingDisplayString()}] {current.Prompt}";
+        else prompt = current.Prompt;                    // e.g. "Locked: needs the red key"
+
+        if (promptText != null) promptText.text = prompt;
+    }
+
+    // ---------- the key ring ----------
+    public void AddKey(string keyId) => keys.Add(keyId);
+    public bool HasKey(string keyId) => string.IsNullOrEmpty(keyId) || keys.Contains(keyId);
+    public bool UseKey(string keyId) => keys.Remove(keyId);
+
+    void OnGUI()
+    {
+        if (promptText != null || string.IsNullOrEmpty(prompt)) return;
+        var size = new Vector2(320, 30);
+        GUI.Label(new Rect((Screen.width - size.x) / 2, Screen.height * 0.6f, size.x, size.y), prompt);
+    }
+}
+```
+</Script>
+
+<Steps title="Set up the player">
+
+1. Use your first-person player from lesson 2-2 (looking along the camera is most natural for interaction) or the third-person one. Add **Interactor** to it and drag the camera into **View Point**.
+2. Make a layer `Interactable`. Set the Interactor's **Mask** to *Default* and *Interactable*, but not *Player*, so the ray doesn't hit the player's own collider and walls still block it.
+3. The default input asset already has an **Interact** action (the **E** key and a gamepad face button).
+
+</Steps>
+
+<Callout kind="tip" title="A centre dot">
+Players aim interactions with the centre of the screen, so give them something to aim with: a small dot in the middle. Lesson 3-4 builds a proper crosshair; for now, `GUI.Label(new Rect(Screen.width / 2f - 4, Screen.height / 2f - 10, 20, 20), "•");` in any `OnGUI` will do.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>A door
+
+<Script file="Door.cs" on="DoorHinge (the door's parent)">
+```csharp
+using UnityEngine;
+
+public class Door : MonoBehaviour, IInteractable
+{
+    [SerializeField] float openAngle = 100f;            // degrees around the hinge's up axis
+    [SerializeField] float swingSpeed = 180f;           // degrees per second
+    [Tooltip("Leave empty for an unlocked door. Otherwise, the id of the key that opens it.")]
+    [SerializeField] string requiredKey = "";
+    [SerializeField] string keyName = "the red key";    // for the prompt
+    [SerializeField] bool keyIsUsedUp = false;
+    [SerializeField] AudioSource sound;
+
+    Quaternion closedRotation;
+    bool isOpen;
+    bool unlocked;
+
+    public bool IsOpen => isOpen;
+
+    public string Prompt
+    {
+        get
+        {
+            if (!unlocked && !string.IsNullOrEmpty(requiredKey)) return $"Locked: needs {keyName}";
+            return isOpen ? "Close door" : "Open door";
+        }
+    }
+
+    void Awake()
+    {
+        closedRotation = transform.localRotation;
+        unlocked = string.IsNullOrEmpty(requiredKey);
+    }
+
+    public bool CanInteract(Interactor who) => unlocked || who.HasKey(requiredKey);
+
+    public void Interact(Interactor who)
+    {
+        if (!unlocked)
+        {
+            unlocked = true;
+            if (keyIsUsedUp) who.UseKey(requiredKey);
+        }
+        isOpen = !isOpen;
+        if (sound != null) sound.Play();
+    }
+
+    void Update()
+    {
+        Quaternion target = isOpen ? closedRotation * Quaternion.Euler(0f, openAngle, 0f) : closedRotation;
+        transform.localRotation = Quaternion.RotateTowards(transform.localRotation, target, swingSpeed * Time.deltaTime);
+    }
+}
+```
+</Script>
+
+<Steps title="Build a door that swings on its hinge">
+
+1. Build a doorway in a wall, 1 m wide and 2.1 m tall.
+2. Create an empty `DoorHinge` at the **edge** of the doorway, where real hinges go, at floor height. Rotation zero.
+3. Under it, add a **Cube** `Panel` scaled `1, 2.1, 0.06`, positioned so its edge sits on the hinge: local position `0.5, 1.05, 0`.
+4. Put `DoorHinge` and `Panel` on the `Interactable` layer. Add **Door** to `DoorHinge`.
+5. Play, look at the door and press **E**. The prompt said *[E] Open door*; the door swings round its hinge; now the prompt says *Close door*.
+
+</Steps>
+
+Because the hinge is the parent at the door's edge, rotating the parent swings the panel around that edge. If the door spins around its middle instead, the hinge is in the wrong place. If it swings the wrong way, use a negative **Open Angle**.
+
+## <span class="sec-tag">Step 3</span>A key and a locked door
+
+<Script file="KeyPickup.cs" on="a key object">
+```csharp
+using UnityEngine;
+
+public class KeyPickup : MonoBehaviour, IInteractable
+{
+    [SerializeField] string keyId = "red";
+    [SerializeField] string displayName = "red key";
+    [SerializeField] float spinSpeed = 90f;
+
+    public string Prompt => $"Pick up {displayName}";
+
+    public bool CanInteract(Interactor who) => true;
+
+    public void Interact(Interactor who)
+    {
+        who.AddKey(keyId);
+        Debug.Log($"Picked up {displayName}");
+        Destroy(gameObject);
+    }
+
+    void Update()
+    {
+        transform.Rotate(0f, spinSpeed * Time.deltaTime, 0f, Space.World);
+    }
+}
+```
+</Script>
+
+<Steps title="Lock a door">
+
+1. Make a second door like the first. On its **Door**, set **Required Key** to `red` and **Key Name** to *the red key*.
+2. Make a small key (two thin cubes and a cylinder, red material) on the `Interactable` layer, somewhere in the level, with a **Box Collider** and **KeyPickup** (Key Id `red`).
+3. Play. Look at the locked door: the prompt says *Locked: needs the red key*, with no button shown, and **E** does nothing. Find the key, pick it up, come back: now it says *[E] Open door*.
+
+</Steps>
+
+## <span class="sec-tag">Line by line</span>How the system fits together
+
+### Interfaces in Unity
+
+`public class Door : MonoBehaviour, IInteractable` means a Door *is a* MonoBehaviour (a component) *and* keeps the IInteractable promise. A class can inherit from only one class but can implement any number of interfaces. The compiler checks the promise: leave out `Prompt` and the class won't compile.
+
+Unity's `GetComponent<T>` and `GetComponentInParent<T>` accept interfaces too. `GetComponentInParent<IInteractable>()` returns the first component on the hit object or any of its parents that implements it, whatever its class. This is how a collider on the panel finds the `Door` on the hinge above it.
+
+### Raycasting from the camera
+
+`new Ray(origin, direction)` starting at the camera and pointing along `camera.forward` is "what the player is looking at". `reach` limits it to arm's length. The **mask** matters twice: the ray must hit walls (so you can't open a door through one) and must miss the player's own collider (or it would always hit yourself). `QueryTriggerInteraction.Collide` lets the ray hit trigger colliders too, so an interactable can use a large trigger as an easy-to-hit target.
+
+### Prompts come from the object
+
+The Interactor doesn't know what to say about a door; it asks. That's why `Prompt` is a property on the interface: each object describes itself, and a door can say "Close" once it's open. The button's name comes from `GetBindingDisplayString` (lesson 1-7), so a gamepad player sees the right button and a rebound key shows correctly.
+
+### CanInteract
+
+Separating "can I use it?" from "use it" lets the Interactor show a locked door's prompt without the button, and stops pressing **E** at it from doing anything. Each object decides its own rule: the door checks for its key; a chest might check whether it's already empty.
+
+### The key ring
+
+A `HashSet<string>` is a collection with no duplicates and a very fast `Contains`. Keys are stored by id, so a key and a door only have to agree on a string like `"red"`. Lesson 5-7 replaces strings with item assets, which can't be misspelt.
+
+<Callout kind="core" title="Why not FindObjectOfType or a giant switch?">
+An alternative is one script that knows every interactable type: `if (hit.collider.TryGetComponent(out Door d)) d.Open(); else if (…Key…)`. It works for two types and becomes painful at ten, and every new type means editing that script. With an interface, new types are added *without touching existing code*. That property, "open for extension, closed for change", is the main reason interfaces exist. Key of C#'s lesson on interfaces goes deeper.
+</Callout>
+
+## <span class="sec-tag">When things go wrong</span>Common problems
+
+| What you see | Why | Fix |
+|---|---|---|
+| No prompt ever appears | The ray hits the player's own collider first | Leave the *Player* layer out of the Interactor's mask |
+| Can interact through walls | Walls aren't in the mask, so the ray passes through them | Include the walls' layer in the mask |
+| The door spins around its centre | The script is on the panel, or the hinge isn't at the edge | Put **Door** on an empty at the door's edge, with the panel as its child |
+| Prompt shows but **E** does nothing | `CanInteract` returns false, or the Interact action isn't enabled | Check the door's key setting; check the action exists in your asset |
+| **E** only works when held | Reading `performed` on an action with a Hold interaction | Use `WasPressedThisFrame()`, or remove the Hold interaction |
+| Hard to aim at small objects like keys | The ray must hit the small collider exactly | Give small items a bigger trigger collider; the ray hits triggers |
+| Prompt flickers between two objects | Two colliders overlap where you look | Make interactable colliders not overlap, or check the nearest one |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does the Interactor need to know about a door?', o:['Its class name, Door','That it implements IInteractable','Its position in the Hierarchy','Its key id'], a:1, w:'The Interactor only talks to the interface. Any class that implements it can be used.'},
+  {q:'The ray hits the door\'s Panel, but Door is on DoorHinge, its parent. How is the Door found?', o:['GetComponent<IInteractable>() on the panel','GetComponentInParent<IInteractable>() on the hit collider','GameObject.Find("DoorHinge")','It cannot be found'], a:1, w:'GetComponentInParent checks the object and then each parent, and works with interfaces.'},
+  {q:'Why must the Interactor\'s mask include the walls\' layer?', o:['So walls can be opened','So the ray stops at walls instead of reaching doors behind them','Masks must always include Default','To make the ray longer'], a:1, w:'A ray only hits layers in its mask. Including walls means they block it, as they should.'},
+  {q:'Why separate CanInteract from Interact?', o:['C# requires two methods','So a prompt can be shown for something that cannot be used right now, without letting the press do anything','Interact cannot return bool','To make it faster'], a:1, w:'A locked door can still describe itself, while CanInteract stops the use until you have the key.'},
+  {q:'Which collection is best for the keys a player holds, when you often ask "do I have the red key?"', o:['An array','A List<string>','A HashSet<string>','A string with commas'], a:2, w:'A HashSet keeps no duplicates and answers Contains almost instantly, however many keys there are.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A lever that does anything
+
+Make a lever whose prompt is *Pull lever* and which, when used, calls whatever you hook up in the Inspector: open a gate, switch a light, start a platform.
+
+<details>
+<summary>Show a solution</summary>
+
+A `UnityEvent` field shows a list in the Inspector where you drag in objects and pick a method to call:
+
+```csharp
+using UnityEngine;
+using UnityEngine.Events;
+
+public class Lever : MonoBehaviour, IInteractable
+{
+    [SerializeField] UnityEvent onPulled;
+    [SerializeField] bool oneUse = true;
+    bool used;
+
+    public string Prompt => used ? "Lever (used)" : "Pull lever";
+    public bool CanInteract(Interactor who) => !(oneUse && used);
+
+    public void Interact(Interactor who)
+    {
+        used = true;
+        transform.localRotation *= Quaternion.Euler(-60f, 0f, 0f);   // show it moved
+        onPulled.Invoke();
+    }
+}
+```
+
+A UnityEvent can only call methods it can supply arguments for, and it has no `Interactor` to pass to `Door.Interact`. So add a simple public method to `Door`:
+
+```csharp
+public void Open() { isOpen = true; }
+```
+
+In the Inspector, press **+** under **On Pulled**, drag in the door's hinge and choose **Door → Open**. Lesson 5-8 covers events and UnityEvents in depth.
+</details>
+
+### 2. Hold to open
+
+Make a heavy door need the button held for one second, with the prompt showing progress such as *Opening… 60%*.
+
+<details>
+<summary>Show a solution</summary>
+
+Give the interface an optional hold time, and let the Interactor count while the button is held on the same target:
+
+```csharp
+// IInteractable: add
+float HoldSeconds { get; }       // 0 = instant
+
+// Door: add
+[SerializeField] float holdSeconds = 1f;
+public float HoldSeconds => holdSeconds;
+// (KeyPickup: public float HoldSeconds => 0f;)
+
+// Interactor.Update, replacing the press check:
+float holdProgress;
+IInteractable holdingTarget;
+
+if (current != null && current.CanInteract(this) && interactAction.IsPressed())
+{
+    if (current != holdingTarget) { holdingTarget = current; holdProgress = 0f; }
+    holdProgress += Time.deltaTime;
+    if (current.HoldSeconds > 0f) prompt = $"{current.Prompt}… {Mathf.Clamp01(holdProgress / current.HoldSeconds):P0}";
+    if (holdProgress >= current.HoldSeconds) { current.Interact(this); holdingTarget = null; holdProgress = -999f; }
+}
+else { holdingTarget = null; holdProgress = 0f; }
+```
+
+Setting `holdProgress` to a big negative number after using it means the player must let go and press again; otherwise the door would open and close repeatedly while held. Every class implementing the interface must now add `HoldSeconds`: that's the cost of changing an interface, which is why they're kept small.
+</details>
+
+### 3. Highlight what you're looking at
+
+Make whatever the player is looking at glow slightly, so it's clear what **E** will use.
+
+<details>
+<summary>Show a solution</summary>
+
+When the target changes, switch the glow off on the old one and on for the new one, using a `MaterialPropertyBlock` (lesson 1-9) so materials stay shared:
+
+```csharp
+static readonly int EmissionId = Shader.PropertyToID("_EmissionColor");
+readonly MaterialPropertyBlock block = new MaterialPropertyBlock();
+Component lastHighlighted;
+
+void Highlight(IInteractable target)
+{
+    Component c = target as Component;          // interfaces on MonoBehaviours are Components
+    if (c == lastHighlighted) return;
+    SetGlow(lastHighlighted, Color.black);
+    SetGlow(c, new Color(0.25f, 0.25f, 0.25f));
+    lastHighlighted = c;
+}
+
+void SetGlow(Component c, Color color)
+{
+    if (c == null) return;
+    foreach (Renderer r in c.GetComponentsInChildren<Renderer>())
+    {
+        r.GetPropertyBlock(block);
+        block.SetColor(EmissionId, color);
+        r.SetPropertyBlock(block);
+    }
+}
+```
+
+Call `Highlight(current)` in `Update` after finding the target. The materials need **Emission** ticked (set to black) for this to show in builds.
+</details>
