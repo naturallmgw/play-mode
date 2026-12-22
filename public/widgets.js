@@ -54,6 +54,8 @@
     });
   });
   paint();
+  // repaint when progress changes in another tab or arrives from the learner's account
+  window.addEventListener('storage', function (e) { if (e.key === 'pm-done') paint(); });
 
   // search: every word typed must appear in a module's title, topics, intro, headings or script names
   var find = $('#find'), out = $('#findResults'), fc = $('#findCount');
